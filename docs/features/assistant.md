@@ -413,6 +413,34 @@ it, like starting work on a ticket or archiving a workspace: it asks about
 those every time. On a spoken turn, saving an answer shows the approval prompt
 first, so a misheard "yes" isn't kept.
 
+### People and things memories name
+
+When the assistant or a Claude Code session saves a memory, it can also list who
+and what the memory names. Quick notes aren't linked this way. Each one is a person, organization, project, repo,
+app (a website or service counts too), feature, ticket or document (a spec, page
+or design). Ask "what do we know about Samantha?" or "what is ABC-123 about?" and
+the assistant looks the name up, with its newest memories and the other people
+and things those name.
+
+- A name can come with a ticket key, an `owner/name` repo or a link. Yarvis
+  matches on that before the name. It never opens the link, and it stores it
+  without any sign-in details, query string or fragment, since those can hold a
+  secret. The memory's own text is saved as written.
+- A name is linked by itself only when it can mean one thing. When two people
+  are called Sam, or a new "Atlas" is an app and the one Yarvis knows is a
+  project, the name stays unlinked. In chat, the assistant gets the possible
+  matches, and picks one, makes a new one or asks you. A Claude Code session
+  can't settle it, and a fact [saved for you](#decision-specialists) doesn't ask.
+  To settle one of those, look the name up in chat and say which one it is.
+- Close names, such as Sam and Samantha, are suggested but never joined.
+- If a name is linked to the wrong person or thing, tell the assistant in chat,
+  and it moves that memory's name to the right one.
+- Memories saved without a list, older ones included, aren't linked. A lookup
+  still shows the ones that hold the name, marked as not linked.
+- Forgetting a memory also forgets any name only that memory used.
+
+A correction keeps what the old memory named, unless it lists its own.
+
 ### When a memory holds
 
 Some facts only hold for a while. Tell the assistant "GitHub is down" and it
@@ -591,8 +619,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
 - **Reading your browsing history** asks in the side panel, in a chat that has
   heard a meeting, and once the turn has read a tab, a web page or other text
   someone else wrote. After it, the rest of that turn asks as it does after a web
-  page, and before saving or correcting a memory, taking a note, creating or
-  changing a task, putting something in the bell, or saving a suggestion. See
+  page, and before saving or correcting a memory, changing who or what a memory
+  names, taking a note, creating or changing a task, putting something in the bell, or saving a suggestion. See
   [Browsing history](browser.md#browsing-history).
 - **Spoken turns** ask before anything irreversible: deleting a task, archiving
   a workspace, starting work, adding a repo to a workspace, filing, editing,
@@ -602,8 +630,8 @@ your keys there are meant for the page you're on. On the Agent Field page it's
   verification report, forgetting a memory, or delegating.
   A transcript can be misheard, or picked up from the room.
 - **Meeting turns**, sent as people on a call talk, ask before the same list,
-  and before saving or correcting a memory or taking a note, since anyone there
-  can ask for one. See [Listen to a meeting](browser.md#listen-to-a-meeting).
+  and before saving or correcting a memory, changing who or what one names, or
+  taking a note, since anyone there can ask for one. See [Listen to a meeting](browser.md#listen-to-a-meeting).
 - **Scheduled tasks** can't ask, because nobody is watching them. They only
   get tools that read. See [Scheduled tasks](#scheduled-tasks).
 
@@ -629,7 +657,7 @@ Always available:
 - **Tasks.** Create, list, update, complete, delete, roll over and find
   finished tasks.
 - **Memory.** Remember, recall, correct, confirm, list, forget, take notes,
-  and check or record how you answered a question before.
+  look up a person or thing, change who or what a name in a memory means, and check or record how you answered a question before.
 - **Projects.** Create, read and update projects, and track, list and untrack
   tickets with priorities.
 - **Todos.** The tasks the assistant owns.
@@ -1057,7 +1085,8 @@ its answer on the approval prompt instead.
   - After each message you type in chat or in Telegram, `memory-save` says
     whether it holds a fact worth keeping. If it does, and the assistant didn't
     try to save, change or forget a memory on that turn, your chat model writes
-    the fact down in one sentence and it is saved. The chat doesn't mention it;
+    the fact down in one sentence, with
+    [who and what it names](#people-and-things-memories-name), and it is saved. The chat doesn't mention it;
     **Show past decisions** lists it as acted on, and you can delete it under
     Memory → Memories.
   - Spoken messages, the Chrome side panel, meetings, scheduled tasks and

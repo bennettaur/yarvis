@@ -189,7 +189,10 @@ Status of the build against the original vision. The full V1 plan lives at
   supersede rather than contradict. Memories carry validity windows (expired
   ones are flagged for re-checking, and recall can ask `asOf` a past time), and
   recall ranks by similarity and matching words (Postgres full-text search),
-  scaled by how long a memory has gone unconfirmed.
+  scaled by how long a memory has gone unconfirmed. A memory can list
+  the people, projects and other things it names, and `lookup_entity` finds the
+  memories about one. Merging two that turn out to be the same, and a screen to
+  browse them, are still to do (#401).
 - **Google Calendar** — desktop OAuth (`calendar.events`: read plus create, with
   no update or delete anywhere in the client or the tools) + a date-range events
   fetch backing a

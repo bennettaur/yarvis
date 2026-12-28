@@ -12,6 +12,7 @@ use yarvis_db::Timestamp;
 
 use super::debug::{DebugScope, memory_debug, preview};
 use super::embedder::{Embedder, EmbedderIdentity};
+use super::entities::{self, copy_mentions, delete_memory};
 use super::ranking::{MemoryScoreInput, score_memory};
 use super::validity::{Validity, validity_at};
 use super::{MemoryError, MemoryKind, utf16_len};
@@ -129,6 +130,8 @@ pub struct MemoryListOptions {
     pub offset: Option<i64>,
     /// Include memories the user has since corrected.
     pub include_superseded: bool,
+    /// Only memories that name this entity.
+    pub about: Option<Uuid>,
 }
 
 /// How a search picks memories, and which it leaves out.
@@ -225,6 +228,14 @@ macro_rules! embedded_text_sql {
     () => {
         "CASE WHEN jsonb_typeof(metadata->'searchText') = 'string' \
          THEN metadata->>'searchText' ELSE content END"
+    };
+}
+
+/// A memory's words, in SQL. It must stay the same as the expression in
+/// `memories_words_idx`, or Postgres can't use the index.
+macro_rules! indexed_words_sql {
+    () => {
+        "to_tsvector('simple', translate(left(content, 100000), '/<', '  '))"
     };
 }
 
@@ -490,9 +501,7 @@ impl MemoryStore {
         // The 'english' configuration is used only to drop words such as
         // "what" and "the". It keeps the pieces of "I'm" and "didn't", so
         // those are listed, except "won", "haven" and "shan", which are words
-        // or names of their own. The words themselves are matched as written. The
-        // `to_tsvector` on `content` must stay the same as the one in
-        // `memories_words_idx`, or Postgres can't use the index.
+        // or names of their own. The words themselves are matched as written.
         let mut sql = QueryBuilder::<Postgres>::new(
             "WITH words AS MATERIALIZED (\
              SELECT word, quote_literal(word)::tsquery AS query \
@@ -500,14 +509,15 @@ impl MemoryStore {
         );
         // Slashes and `<` become spaces here as they do in the index. Postgres
         // rejects text holding a NUL.
-        sql.push_bind(query.replace(['/', '<', '\0'], " ")).push(
-            "))) AS word WHERE to_tsvector('english', word) <> '' \
+        sql.push_bind(query.replace(['/', '<', '\0'], " "))
+            .push(concat!(
+                "))) AS word WHERE to_tsvector('english', word) <> '' \
              AND word <> ALL ('{d,ll,m,re,ve,ain,aren,couldn,didn,doesn,hadn,\
              hasn,isn,mightn,mustn,needn,shouldn,wasn,weren,wouldn}')), \
-             hits AS MATERIALIZED (SELECT id, word FROM words JOIN memories \
-             ON to_tsvector('simple', translate(left(content, 100000), '/<', '  ')) \
-             @@ query WHERE true",
-        );
+             hits AS MATERIALIZED (SELECT id, word FROM words JOIN memories ON ",
+                indexed_words_sql!(),
+                " @@ query WHERE true",
+            ));
         Self::push_search_conditions(&mut sql, options);
         sql.push(
             "), weights AS MATERIALIZED (\
@@ -562,6 +572,45 @@ impl MemoryStore {
         if !options.include_superseded {
             sql.push(" AND superseded_at IS NULL");
         }
+        if let Some(entity) = options.about {
+            sql.push(" AND id IN (SELECT memory_id FROM memory_entities WHERE entity_id = ")
+                .push_bind(entity)
+                .push(")");
+        }
+    }
+
+    /// Current memories with one of `names` left unclear, and ones that hold it
+    /// in their text, newest first. The text ones skip memories linked to one
+    /// of `entities`, and those where the name is linked to another entity.
+    pub async fn unlinked_with_names(
+        &self,
+        names: &[String],
+        entities: &[Uuid],
+        limit: i64,
+    ) -> Result<Vec<MemoryRecord>, MemoryError> {
+        let rows: Vec<MemoryRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            record_columns!(),
+            " FROM memories WHERE superseded_at IS NULL AND id IN (\
+             SELECT memory_id FROM memory_entities WHERE entity_id IS NULL \
+             AND lower(name) IN (SELECT lower(n) FROM unnest($1::text[]) AS n) \
+             UNION SELECT id FROM memories WHERE ",
+            indexed_words_sql!(),
+            " @@ ANY(ARRAY(SELECT phraseto_tsquery('simple', translate(n, '/<', '  ')) \
+             FROM unnest($1::text[]) AS n)) \
+             AND NOT EXISTS (SELECT FROM memory_entities e \
+             WHERE e.memory_id = memories.id AND (e.entity_id = ANY($2) \
+             OR (e.entity_id IS NOT NULL AND lower(e.name) IN \
+             (SELECT lower(n) FROM unnest($1::text[]) AS n))))) \
+             ORDER BY created_at DESC LIMIT $3"
+        ))
+        .bind(names)
+        .bind(entities)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
+        let now = self.now();
+        rows.into_iter().map(|r| r.into_record(now)).collect()
     }
 
     /// Newest first.
@@ -644,7 +693,8 @@ impl MemoryStore {
 
     /// Replaces a memory's claim with a corrected one: the new text is stored
     /// as its own memory and the old row is marked superseded and pointed at
-    /// it. `None` for a missing memory, or one already corrected.
+    /// it. The new one names the same entities until it is given its own.
+    /// `None` for a missing memory, or one already corrected.
     pub async fn supersede(
         &self,
         embedder: &Embedder,
@@ -659,6 +709,9 @@ impl MemoryStore {
             .await?;
         let now = self.now();
         let mut tx = self.pool.begin().await?;
+        // An entity this memory names must not be deleted while the name is
+        // being copied.
+        entities::lock(&mut tx).await?;
         // Locked, so two corrections of one memory racing (parallel tool
         // calls, or two instances sharing the database) can't both pass the
         // check and leave two live replacements.
@@ -709,6 +762,7 @@ impl MemoryStore {
         ))
         .execute(&mut *tx)
         .await?;
+        copy_mentions(&mut tx, id, replacement.id).await?;
         tx.commit().await?;
         memory_debug(DebugScope::Memory, || {
             format!("supersede id={id} → {}", replacement.id)
@@ -764,11 +818,10 @@ impl MemoryStore {
     }
 
     pub async fn delete(&self, id: Uuid) -> Result<bool, MemoryError> {
-        let result = sqlx::query("DELETE FROM memories WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() > 0)
+        let mut tx = self.pool.begin().await?;
+        let deleted = delete_memory(&mut tx, id).await?;
+        tx.commit().await?;
+        Ok(deleted)
     }
 
     /// The active embedder and whether any stored memories were made by

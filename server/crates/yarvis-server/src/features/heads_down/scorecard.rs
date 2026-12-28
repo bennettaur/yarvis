@@ -114,6 +114,7 @@ pub const IDLE_TOOLS: &[&str] = &[
     "heads_down_status",
     "inspect_browser_page",
     "link_to_work_stream",
+    "lookup_entity",
     "mount_tools",
     "read_web_page",
     "recall",

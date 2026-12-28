@@ -1,6 +1,7 @@
 //! Memory: typed memories in Postgres found by pgvector similarity and, for
-//! recall, by the words in them, the embedder that makes their vectors,
-//! document ingest, the recap, and the routes under `/api/memory`.
+//! recall, by the words in them, the people and things they name, the embedder
+//! that makes their vectors, document ingest, the recap, and the routes under
+//! `/api/memory`.
 //!
 //! The chat and MCP tools over memory are in [`tools`].
 
@@ -9,6 +10,8 @@ pub mod debug;
 pub mod decisions;
 pub mod embedder;
 pub mod embeddings_config;
+pub mod entities;
+pub mod entity_views;
 pub mod ingest;
 pub mod ranking;
 pub mod recap;

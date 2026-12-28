@@ -21,10 +21,10 @@ use super::origin::QuestionOrigin;
 use super::tools::{
     Access, AddWorktreeArgs, AskHumanArgs, CompleteStepArgs, CompleteTaskArgs, CreateTaskArgs,
     FactoryAccess, ForgetArgs, GetFailedCiLogArgs, LinkPullRequestArgs, ListMemoriesArgs,
-    ListQuestionsArgs, ListReviewCommentsArgs, ListTasksArgs, MAX_PURPOSE_CHARS, OffloadAssistant,
-    OffloadCancelArgs, OffloadStatusArgs, OffloadTaskArgs, PURPOSE_FIELD, RecallArgs, RememberArgs,
-    ResolveReviewCommentArgs, TakeNoteArgs, TaskScopeArg, TaskStageArg, TaskStatusArg,
-    TrackCurrentBranchArgs, UpdateTaskArgs, offered,
+    ListQuestionsArgs, ListReviewCommentsArgs, ListTasksArgs, LookupEntityArgs, MAX_PURPOSE_CHARS,
+    OffloadAssistant, OffloadCancelArgs, OffloadStatusArgs, OffloadTaskArgs, PURPOSE_FIELD,
+    RecallArgs, RememberArgs, ResolveReviewCommentArgs, TakeNoteArgs, TaskScopeArg, TaskStageArg,
+    TaskStatusArg, TrackCurrentBranchArgs, UpdateTaskArgs, offered,
 };
 use super::{MCP_SERVER_NAME, MCP_SERVER_VERSION};
 use crate::AppState;
@@ -36,6 +36,10 @@ use crate::features::factory::steps::BoundStep;
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
 use crate::features::memory::MemoryKind;
 use crate::features::memory::embedder::choose_embedder;
+use crate::features::memory::entities::EntityStore;
+use crate::features::memory::entity_views::{
+    DEFAULT_LOOKUP_LIMIT, LOOKUP_NEEDS_A_NAME, lookup, save_entities,
+};
 use crate::features::memory::store::{
     MemoryListOptions, MemoryRecord, MemorySearchOptions, MemoryStore, MemoryWrite,
 };
@@ -250,6 +254,7 @@ impl ServerHandler for YarvisMcp {
             "remember" => call.remember(parse(args)?).await,
             "take_note" => call.take_note(parse(args)?).await,
             "list_memories" => call.list_memories(parse(args)?).await,
+            "lookup_entity" => call.lookup_entity(parse(args)?).await,
             "forget" => call.forget(parse(args)?).await,
             "ask_user" => {
                 let (wait, args) = take_wait(args);
@@ -741,10 +746,27 @@ impl Call {
             )
             .await
             .map_err(internal)?;
-        Ok(Value::Object(with_validity(
-            object(json!({ "id": record.id })),
-            &record,
-        )))
+        let mut out = Value::Object(with_validity(object(json!({ "id": record.id })), &record));
+        let entities = EntityStore::new(self.db()?.clone());
+        save_entities(&entities, record.id, args.entities, RECALLED_TAG, &mut out).await;
+        Ok(out)
+    }
+
+    async fn lookup_entity(&self, args: LookupEntityArgs) -> Outcome {
+        if args.name.is_none() && args.entity_id.is_none() {
+            return Err(Failure::Caller(LOOKUP_NEEDS_A_NAME.into()));
+        }
+        let db = self.db()?;
+        lookup(
+            &MemoryStore::new(db.clone()),
+            &EntityStore::new(db.clone()),
+            args.name.as_deref(),
+            args.entity_id,
+            args.limit.unwrap_or(DEFAULT_LOOKUP_LIMIT),
+            RECALLED_TAG,
+        )
+        .await
+        .map_err(internal)
     }
 
     async fn take_note(&self, args: TakeNoteArgs) -> Outcome {

@@ -304,7 +304,206 @@ mod memory {
         let asks: Vec<String> = always_confirm(&[tools::tools(&meeting)])
             .into_iter()
             .collect();
-        assert_eq!(asks, ["correct_memory", "remember", "take_note"]);
+        assert_eq!(
+            asks,
+            ["correct_memory", "link_entity", "remember", "take_note"]
+        );
+    }
+
+    #[tokio::test]
+    async fn remember_links_what_it_names_and_lookup_entity_finds_it() {
+        let api = Api::new().await;
+        let tools = new_turn(&api);
+        let first = call(
+            &tools,
+            "remember",
+            json!({
+                "content": "Samantha runs Atlas",
+                "entities": [
+                    { "name": "Samantha", "type": "person" },
+                    { "name": "Atlas", "type": "project", "key": "acme/atlas" }
+                ]
+            }),
+        )
+        .await;
+        assert_eq!(first["entities"][0]["status"], "new");
+        let samantha = &first["entities"][0]["entityId"];
+        let loose = call(
+            &tools,
+            "remember",
+            json!({ "content": "Lunch with Samantha went well" }),
+        )
+        .await;
+        assert_eq!(loose.get("entities"), None);
+
+        let second = call(
+            &tools,
+            "remember",
+            json!({
+                "content": "Samantha is away",
+                "entities": [{ "name": "Samantha", "type": "person", "key": "a secret?" }]
+            }),
+        )
+        .await;
+        let linked = &second["entities"][0];
+        assert_eq!(linked["status"], "linked");
+        assert_eq!(&linked["entity"]["entityId"], samantha);
+        assert!(linked["keyIgnored"].is_string());
+        let example = linked["entity"]["example"].as_str().unwrap();
+        assert!(example.starts_with("<recalled-content-"), "{example}");
+        assert!(second["warning"].is_string());
+
+        let found = call(&tools, "lookup_entity", json!({ "name": "samantha" })).await;
+        assert_eq!(found["entities"].as_array().unwrap().len(), 1);
+        let entity = &found["entities"][0];
+        assert_eq!(&entity["entityId"], samantha);
+        assert_eq!(entity["memoryCount"], 2);
+        assert_eq!(entity["memories"][0]["id"], second["id"]);
+        assert_eq!(
+            entity["memories"][0]["mentions"][0]["mentionId"],
+            linked["mentionId"]
+        );
+        assert_eq!(entity["namedWith"][0]["type"], "project");
+        assert_eq!(found["unlinkedMemories"][0]["id"], loose["id"]);
+
+        let by_key = call(&tools, "lookup_entity", json!({ "name": "ACME/atlas" })).await;
+        assert_eq!(by_key["entities"][0]["type"], "project");
+        let by_id = call(&tools, "lookup_entity", json!({ "entityId": samantha })).await;
+        assert_eq!(&by_id["entities"][0]["entityId"], samantha);
+        let close = call(&tools, "lookup_entity", json!({ "name": "Sam" })).await;
+        assert_eq!(&close["similar"][0]["entityId"], samantha);
+        assert!(
+            call(&tools, "lookup_entity", json!({})).await["error"].is_string(),
+            "needs a name or an id"
+        );
+    }
+
+    #[tokio::test]
+    async fn link_entity_settles_a_name_that_was_left_unclear() {
+        let api = Api::new().await;
+        let tools = new_turn(&api);
+        let remember = async |content: &str, kind: &str| {
+            call(
+                &tools,
+                "remember",
+                json!({ "content": content, "entities": [{ "name": "Atlas", "type": kind }] }),
+            )
+            .await
+        };
+        let project = remember("Atlas ships in May", "project").await;
+        let unclear = remember("Atlas is down", "app").await;
+        let name = &unclear["entities"][0];
+        assert_eq!(name["status"], "unclear");
+        assert_eq!(
+            name["candidates"][0]["entityId"],
+            project["entities"][0]["entityId"]
+        );
+
+        // A later turn finds what to settle by looking the name up.
+        let found = call(&tools, "lookup_entity", json!({ "name": "Atlas" })).await;
+        assert_eq!(found["unlinkedMemories"][0]["id"], unclear["id"]);
+        assert_eq!(
+            found["unlinkedMemories"][0]["mentions"][0]["mentionId"],
+            name["mentionId"]
+        );
+
+        let made = call(
+            &tools,
+            "link_entity",
+            json!({ "mentionId": name["mentionId"] }),
+        )
+        .await;
+        assert_eq!(made["entity"]["type"], "app");
+        assert_ne!(
+            made["entity"]["entityId"],
+            project["entities"][0]["entityId"]
+        );
+        // Its name belongs to the app, so it isn't loose text about the project.
+        let project_id = &project["entities"][0]["entityId"];
+        let found = call(&tools, "lookup_entity", json!({ "entityId": project_id })).await;
+        assert_eq!(found["unlinkedMemories"], json!([]));
+
+        let unknown = call(
+            &tools,
+            "link_entity",
+            json!({ "mentionId": uuid::Uuid::new_v4() }),
+        )
+        .await;
+        assert!(unknown["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn remember_keeps_the_memory_when_it_cannot_record_what_it_names() {
+        let api = Api::new().await;
+        sqlx::query("DROP TABLE memory_entities")
+            .execute(api.db())
+            .await
+            .unwrap();
+        let saved = call(
+            &new_turn(&api),
+            "remember",
+            json!({
+                "content": "Sam owns billing",
+                "entities": [{ "name": "Sam", "type": "person" }]
+            }),
+        )
+        .await;
+        assert!(saved["entitiesError"].is_string());
+        assert_eq!(count(&api, vec![MemoryKind::Fact]).await, 1);
+    }
+
+    #[tokio::test]
+    async fn remember_says_when_an_entity_id_is_unknown() {
+        let api = Api::new().await;
+        let saved = call(
+            &new_turn(&api),
+            "remember",
+            json!({
+                "content": "Sam owns billing",
+                "entities": [{ "name": "Sam", "type": "person", "entityId": uuid::Uuid::new_v4() }]
+            }),
+        )
+        .await;
+        assert_eq!(saved["entities"][0]["status"], "unclear");
+        assert!(saved["entities"][0]["entityIdIgnored"].is_string());
+    }
+
+    #[tokio::test]
+    async fn correct_memory_replaces_what_the_old_memory_named_when_given_a_list() {
+        let api = Api::new().await;
+        let tools = new_turn(&api);
+        let old = call(
+            &tools,
+            "remember",
+            json!({
+                "content": "Sam owns billing",
+                "entities": [{ "name": "Sam", "type": "person" }]
+            }),
+        )
+        .await;
+        let kept = call(
+            &tools,
+            "correct_memory",
+            json!({ "id": old["id"], "content": "Sam owns payments" }),
+        )
+        .await;
+        let sam = call(&tools, "lookup_entity", json!({ "name": "Sam" })).await;
+        assert_eq!(sam["entities"][0]["memories"][0]["id"], kept["id"]);
+
+        call(
+            &tools,
+            "correct_memory",
+            json!({
+                "id": kept["id"],
+                "content": "Priya owns payments",
+                "entities": [{ "name": "Priya", "type": "person" }]
+            }),
+        )
+        .await;
+        let sam = call(&tools, "lookup_entity", json!({ "name": "Sam" })).await;
+        assert_eq!(sam["entities"][0]["memoryCount"], 0);
+        let priya = call(&tools, "lookup_entity", json!({ "name": "Priya" })).await;
+        assert_eq!(priya["entities"][0]["memoryCount"], 1);
     }
 
     async fn add(api: &Api, content: &str, write: MemoryWrite) -> uuid::Uuid {

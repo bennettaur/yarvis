@@ -592,11 +592,17 @@ mod memory {
             answer(&app, "save");
             let model = ScriptedModel::new(vec![
                 Step::text("Nothing much."),
-                Step::text(&format!("fact: {NEW}")),
+                Step::text(&format!("fact: {NEW}\norganization: payments team")),
             ]);
             say(&app, model, MESSAGE, None).await;
             let record = recorded(&app, SAVE).await;
             assert_eq!(record["acted"], true);
+            let named: Vec<(String, String)> =
+                sqlx::query_as("SELECT type, name FROM memory_entities")
+                    .fetch_all(app.api.db())
+                    .await
+                    .unwrap();
+            assert_eq!(named, [("organization".into(), "payments team".into())]);
             assert_eq!(record["subject"], MESSAGE);
             assert_eq!(record["detail"], NEW);
             assert_eq!(record["outcome"], "not-saved");

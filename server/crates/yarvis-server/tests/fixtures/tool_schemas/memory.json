@@ -65,6 +65,49 @@
           "type": "string",
           "description": "What is true now, as a self-contained sentence"
         },
+        "entities": {
+          "description": "What the corrected memory names, as in remember. Leave out to keep what the old one named",
+          "type": "array",
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "description": "Its name as the memory gives it, e.g. Samantha",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "type": {
+                "description": "person; organization: a company or team; project: a piece of work; repo: a code repository; app: an app, website or service; feature: a part of an app or project; ticket; document: a spec, page or design",
+                "type": "string",
+                "enum": [
+                  "person",
+                  "organization",
+                  "project",
+                  "repo",
+                  "app",
+                  "feature",
+                  "ticket",
+                  "document"
+                ]
+              },
+              "key": {
+                "description": "What identifies it, if you know it: a ticket key (ABC-123), a repo as owner/name, or its full link",
+                "type": "string",
+                "maxLength": 2000
+              },
+              "entityId": {
+                "description": "The entity's id, when you know which one is meant from lookup_entity or an earlier result",
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": ["name", "type"],
+            "additionalProperties": false
+          }
+        },
         "validFrom": {
           "description": "When the claim starts holding, if not now (ISO 8601 datetime; without an offset it is the user's local time) — e.g. the start of a vacation next week, or when a change actually happened",
           "type": "string",
@@ -130,6 +173,57 @@
           "maximum": 50
         }
       },
+      "additionalProperties": false
+    }
+  },
+  "lookup_entity": {
+    "description": "Find what is known about one person, organization, project, repo, app, feature, ticket or document. Returns every entity with that name, key or link, each with its newest memories and what else those name (namedWith). Two people with the same name come back apart, so check which is meant. With no exact match, similar lists close names. unlinkedMemories hold the name but aren't linked, so they may be about something else; their mentions are the names left unclear. Use recall for a question rather than a name.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "A name, ticket key, owner/name repo or link",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "entityId": {
+          "description": "The entity's id, when you have it. Give this or name",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "limit": {
+          "description": "The most memories to return for each entity (default 10)",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "link_entity": {
+    "description": "Say which person, project or other entity a name in a memory means: to settle an 'unclear' name, or to move one that was linked to the wrong entity. Go by what the user said or the memories themselves. When neither settles it, ask the user. It changes only that memory, and never joins two entities.",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "mentionId": {
+          "description": "The mentionId of the name to link, from remember, correct_memory or lookup_entity",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "entityId": {
+          "description": "The entity it means. Leave out only when it is none of the ones offered, which makes a new entity",
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": ["mentionId"],
       "additionalProperties": false
     }
   },
@@ -235,7 +329,7 @@
     }
   },
   "remember": {
-    "description": "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Pick the kind that fits: 'preference' for how they like to work, 'project' for the state of a project, 'decision' for a choice worth keeping (an answer to a question you asked goes through record_decision instead, so it can be weighed later), 'agent-feedback' for guidance about how an agent should behave, 'fact' otherwise. When the claim only holds for a while — an outage, someone out this week, a temporary workaround — give it a window (validFor or validUntil) so a later recall knows to re-check it.",
+    "description": "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Pick the kind that fits: 'preference' for how they like to work, 'project' for the state of a project, 'decision' for a choice worth keeping (an answer to a question you asked goes through record_decision instead, so it can be weighed later), 'agent-feedback' for guidance about how an agent should behave, 'fact' otherwise. When the claim only holds for a while — an outage, someone out this week, a temporary workaround — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. The result says what each name was linked to. Check that a 'linked' one is who you meant from its example, and use link_entity when it isn't, when a 'new' one is really one of its similar ones, or when a name is 'unclear' and you can tell which candidate it is. If you can't tell, ask the user or leave it.",
     "inputSchema": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "type": "object",
@@ -248,6 +342,49 @@
           "default": "fact",
           "type": "string",
           "enum": ["fact", "preference", "project", "decision", "agent-feedback"]
+        },
+        "entities": {
+          "description": "The people (not the user), organizations, projects, repos, apps, features, tickets and documents the fact names",
+          "type": "array",
+          "maxItems": 30,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "description": "Its name as the memory gives it, e.g. Samantha",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "type": {
+                "description": "person; organization: a company or team; project: a piece of work; repo: a code repository; app: an app, website or service; feature: a part of an app or project; ticket; document: a spec, page or design",
+                "type": "string",
+                "enum": [
+                  "person",
+                  "organization",
+                  "project",
+                  "repo",
+                  "app",
+                  "feature",
+                  "ticket",
+                  "document"
+                ]
+              },
+              "key": {
+                "description": "What identifies it, if you know it: a ticket key (ABC-123), a repo as owner/name, or its full link",
+                "type": "string",
+                "maxLength": 2000
+              },
+              "entityId": {
+                "description": "The entity's id, when you know which one is meant from lookup_entity or an earlier result",
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": ["name", "type"],
+            "additionalProperties": false
+          }
         },
         "validFrom": {
           "description": "When the claim starts holding, if not now (ISO 8601 datetime; without an offset it is the user's local time) — e.g. the start of a vacation next week, or when a change actually happened",

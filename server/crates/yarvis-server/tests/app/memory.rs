@@ -593,6 +593,571 @@ mod store {
     }
 }
 
+/// What memories name, and how a name is linked to a person or thing.
+mod entities {
+    use uuid::Uuid;
+    use yarvis_server::features::memory::entities::{
+        Entity, EntityInput, EntityLink, EntityStore, EntityType, NamedEntity,
+    };
+
+    use super::*;
+
+    struct Setup {
+        api: Api,
+        memories: MemoryStore,
+        entities: EntityStore,
+    }
+
+    async fn setup() -> Setup {
+        let api = Api::new().await;
+        Setup {
+            memories: MemoryStore::new(api.db().clone()),
+            entities: EntityStore::new(api.db().clone()),
+            api,
+        }
+    }
+
+    impl Setup {
+        async fn memory(&self, content: &str) -> Uuid {
+            self.memories
+                .add(&Embedder::Hash, content, MemoryWrite::default())
+                .await
+                .unwrap()
+                .id
+        }
+
+        /// Saves a memory that names one thing.
+        async fn save(&self, content: &str, input: EntityInput) -> NamedEntity {
+            let id = self.memory(content).await;
+            self.name(id, vec![input]).await.remove(0)
+        }
+
+        async fn name(&self, memory: Uuid, inputs: Vec<EntityInput>) -> Vec<NamedEntity> {
+            self.entities.set_for_memory(memory, inputs).await.unwrap()
+        }
+
+        async fn find(&self, text: &str) -> Vec<Entity> {
+            self.entities.find(text).await.unwrap().entities
+        }
+
+        async fn entity_count(&self) -> i64 {
+            sqlx::query_scalar("SELECT count(*) FROM entities")
+                .fetch_one(self.api.db())
+                .await
+                .unwrap()
+        }
+    }
+
+    fn named(kind: EntityType, name: &str) -> EntityInput {
+        EntityInput {
+            name: name.into(),
+            kind,
+            key: None,
+            entity_id: None,
+        }
+    }
+
+    fn person(name: &str) -> EntityInput {
+        named(EntityType::Person, name)
+    }
+
+    fn keyed(kind: EntityType, name: &str, key: &str) -> EntityInput {
+        EntityInput {
+            key: Some(key.into()),
+            ..named(kind, name)
+        }
+    }
+
+    #[track_caller]
+    fn new_id(named: &NamedEntity) -> Uuid {
+        match &named.link {
+            EntityLink::New { id, .. } => *id,
+            other => panic!("expected a new entity, got {other:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn known_id(named: &NamedEntity) -> Uuid {
+        match &named.link {
+            EntityLink::Known(entity) => entity.id,
+            other => panic!("expected a known entity, got {other:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn candidates(named: &NamedEntity) -> Vec<Uuid> {
+        match &named.link {
+            EntityLink::Unclear(found) => found.iter().map(|e| e.id).collect(),
+            other => panic!("expected an unclear name, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn links_the_same_name_and_type_whatever_its_case_and_spacing() {
+        let s = setup().await;
+        let first = s
+            .save("Samantha Lee owns billing", person("Samantha Lee"))
+            .await;
+        let id = new_id(&first);
+        let again = s
+            .save("Samantha is on call", person(" samantha  LEE "))
+            .await;
+        assert_eq!(known_id(&again), id);
+        let EntityLink::Known(entity) = &again.link else {
+            unreachable!()
+        };
+        // The other memory, not the one just saved.
+        assert_eq!(entity.example.as_deref(), Some("Samantha Lee owns billing"));
+        assert_eq!(s.entity_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn offers_an_entity_of_another_type_instead_of_making_a_second() {
+        let s = setup().await;
+        let project = new_id(
+            &s.save("Atlas ships in May", named(EntityType::Project, "Atlas"))
+                .await,
+        );
+        let app = s
+            .save("Atlas is down", named(EntityType::App, "atlas"))
+            .await;
+        assert_eq!(candidates(&app), [project]);
+        assert_eq!(s.entity_count().await, 1);
+
+        // The model says it is the same thing. From then on it goes by both types.
+        s.entities
+            .link(app.mention_id, Some(project))
+            .await
+            .unwrap()
+            .unwrap();
+        let again = s
+            .save("Atlas is back up", named(EntityType::App, "Atlas"))
+            .await;
+        assert_eq!(known_id(&again), project);
+    }
+
+    #[tokio::test]
+    async fn makes_a_new_entity_for_a_name_that_is_none_of_the_ones_offered() {
+        let s = setup().await;
+        let project = new_id(
+            &s.save("Atlas ships in May", named(EntityType::Project, "Atlas"))
+                .await,
+        );
+        let app = s
+            .save("Atlas is down", named(EntityType::App, "Atlas"))
+            .await;
+        let made = s
+            .entities
+            .link(app.mention_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_ne!(made.id, project);
+        assert_eq!(made.kind, "app");
+        assert_eq!(s.find("Atlas").await.len(), 2);
+        // With one Atlas of each type, the type tells them apart.
+        let again = s
+            .save("Atlas is back up", named(EntityType::App, "Atlas"))
+            .await;
+        assert_eq!(known_id(&again), made.id);
+    }
+
+    #[tokio::test]
+    async fn leaves_a_name_two_people_share_unlinked() {
+        let s = setup().await;
+        let first = s.save("Sam runs design", person("Sam")).await;
+        let second = s.save("Sam runs sales", person("Sam")).await;
+        let other = s
+            .entities
+            .link(second.mention_id, None)
+            .await
+            .unwrap()
+            .unwrap();
+        let third = s.save("Sam is away", person("Sam")).await;
+        let mut offered = candidates(&third);
+        offered.sort();
+        let mut both = vec![new_id(&first), other.id];
+        both.sort();
+        assert_eq!(offered, both);
+    }
+
+    #[tokio::test]
+    async fn a_key_decides_when_the_name_is_another_ones() {
+        let s = setup().await;
+        let ticket = |name, key| keyed(EntityType::Ticket, name, key);
+        s.save("ABC-1 is open", ticket("Login bug", "ABC-1")).await;
+        let second = new_id(&s.save("ABC-2 is open", ticket("Signup bug", "ABC-2")).await);
+        let saved = s.save("ABC-2 is done", ticket("Login bug", "ABC-2")).await;
+        assert_eq!(known_id(&saved), second);
+
+        // The key's owner is offered when it has another type, too.
+        let project = keyed(EntityType::Project, "Signups", "ABC-2");
+        assert_eq!(candidates(&s.save("Signups grew", project).await), [second]);
+    }
+
+    #[tokio::test]
+    async fn a_key_can_be_added_to_an_entity_that_had_none() {
+        let s = setup().await;
+        let bare = named(EntityType::Ticket, "Login bug");
+        let id = new_id(&s.save("The login bug is open", bare).await);
+        let with_key = keyed(EntityType::Ticket, "Login bug", "ABC-1");
+        assert_eq!(known_id(&s.save("ABC-1 is done", with_key).await), id);
+        assert_eq!(s.find("abc-1").await[0].id, id);
+    }
+
+    #[tokio::test]
+    async fn links_that_differ_only_by_case_stay_apart() {
+        let s = setup().await;
+        let doc = |name, link| keyed(EntityType::Document, name, link);
+        s.save("The plan is final", doc("Plan", "https://x.co/aB"))
+            .await;
+        new_id(
+            &s.save("The budget is a draft", doc("Budget", "https://x.co/Ab"))
+                .await,
+        );
+        assert_eq!(s.find("https://x.co/aB").await[0].names, ["Plan"]);
+    }
+
+    #[tokio::test]
+    async fn a_link_given_as_the_name_loses_its_secrets_too() {
+        let s = setup().await;
+        let link = "https://sam:hunter2@figma.com/x1?t=s3cret";
+        let id = new_id(
+            &s.save("The design is final", named(EntityType::Document, link))
+                .await,
+        );
+        let found = s.find(link).await;
+        assert_eq!(found[0].id, id);
+        assert_eq!(found[0].names, ["https://figma.com/x1"]);
+        assert_eq!(found[0].keys, ["https://figma.com/x1"]);
+    }
+
+    #[tokio::test]
+    async fn two_people_with_one_name_can_be_in_the_same_memory() {
+        let s = setup().await;
+        let first = new_id(&s.save("Sam runs design", person("Sam")).await);
+        let second = s.save("Sam runs sales", person("Sam")).await;
+        let second = s.entities.link(second.mention_id, None).await.unwrap();
+        let second = second.unwrap().id;
+        let both = [first, second].map(|id| EntityInput {
+            entity_id: Some(id),
+            ..person("Sam")
+        });
+        let id = s.memory("Sam from design met Sam from sales").await;
+        let named = s.name(id, both.to_vec()).await;
+        assert_eq!(
+            named.iter().map(known_id).collect::<Vec<_>>(),
+            [first, second]
+        );
+    }
+
+    #[tokio::test]
+    async fn matches_a_key_before_a_name() {
+        let s = setup().await;
+        let id = new_id(
+            &s.save(
+                "ABC-123 is blocked",
+                keyed(EntityType::Ticket, "Login bug", "ABC-123"),
+            )
+            .await,
+        );
+        let renamed = s
+            .save(
+                "ABC-123 is done",
+                keyed(EntityType::Ticket, "Sign-in bug", "abc-123"),
+            )
+            .await;
+        assert_eq!(known_id(&renamed), id);
+
+        // The same name with another key can be another ticket.
+        let other = s
+            .save(
+                "ABC-200 is new",
+                keyed(EntityType::Ticket, "Login bug", "ABC-200"),
+            )
+            .await;
+        assert_eq!(candidates(&other), [id]);
+        let found = s.find("ABC-123").await;
+        assert_eq!(found[0].names, ["Sign-in bug", "Login bug"]);
+    }
+
+    #[tokio::test]
+    async fn stores_a_link_without_what_could_be_secret_in_it() {
+        let s = setup().await;
+        let link = "https://sam:hunter2@figma.com/design/x1?node-id=1&t=s3cret";
+        let doc = s
+            .save(
+                "The checkout design is final",
+                keyed(EntityType::Document, "Checkout design", link),
+            )
+            .await;
+        assert!(!doc.key_ignored);
+        assert_eq!(s.find(link).await[0].keys, ["https://figma.com/design/x1"]);
+        let again = keyed(EntityType::Document, "Checkout design", link);
+        let again = s.save("The checkout design changed", again).await;
+        assert_eq!(known_id(&again), new_id(&doc));
+
+        // The part left out may have named another page of the same file.
+        let page = s
+            .save(
+                "The refund design is a draft",
+                keyed(
+                    EntityType::Document,
+                    "Refund design",
+                    "https://figma.com/design/x1?node-id=2",
+                ),
+            )
+            .await;
+        assert_eq!(candidates(&page), [new_id(&doc)]);
+
+        let odd = s
+            .save(
+                "The ledger is in Postgres",
+                keyed(EntityType::App, "Ledger", "postgres://sam:pw@db/ledger"),
+            )
+            .await;
+        assert!(odd.key_ignored);
+        let keys: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT key FROM memory_entities WHERE name = 'Ledger'")
+                .fetch_all(s.api.db())
+                .await
+                .unwrap();
+        assert_eq!(keys, [None]);
+    }
+
+    #[tokio::test]
+    async fn an_id_settles_which_one_is_meant_and_an_unknown_one_links_nothing() {
+        let s = setup().await;
+        let id = new_id(&s.save("Samantha owns billing", person("Samantha")).await);
+        let with_id = |id| EntityInput {
+            entity_id: Some(id),
+            ..person("Sam")
+        };
+        assert_eq!(known_id(&s.save("Sam is away", with_id(id)).await), id);
+        // "Sam" is one of the person's names from then on.
+        assert_eq!(known_id(&s.save("Sam is back", person("Sam")).await), id);
+        assert_eq!(
+            candidates(&s.save("Sam left", with_id(Uuid::new_v4())).await),
+            [id]
+        );
+    }
+
+    #[tokio::test]
+    async fn suggests_close_names_without_linking_them() {
+        let s = setup().await;
+        let id = new_id(&s.save("Samantha owns billing", person("Samantha")).await);
+        s.save("The sampler broke", named(EntityType::App, "Sampler"))
+            .await;
+        let sam = s.save("Sam is away", person("Sam")).await;
+        let EntityLink::New { similar, .. } = &sam.link else {
+            panic!("expected a new entity, got {:?}", sam.link)
+        };
+        assert_eq!(similar.iter().map(|e| e.id).collect::<Vec<_>>(), [id]);
+        // Only the start of a word counts.
+        assert!(s.entities.find("man").await.unwrap().similar.is_empty());
+    }
+
+    #[tokio::test]
+    async fn moving_a_name_takes_it_away_from_the_wrong_entity() {
+        let s = setup().await;
+        let first = s.save("Sam runs design", person("Sam")).await;
+        let wrong = s.save("Sam runs sales", person("Sam")).await;
+        let samuel = new_id(&s.save("Samuel joined", person("Samuel")).await);
+        let linked = s
+            .entities
+            .link(wrong.mention_id, Some(samuel))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(linked.names, ["Samuel", "Sam"]);
+
+        // Its last name gone, the first entity goes too.
+        s.entities
+            .link(first.mention_id, Some(samuel))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(s.entity_count().await, 1);
+        assert_eq!(
+            s.entities
+                .link(first.mention_id, Some(Uuid::new_v4()))
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn a_correction_keeps_what_the_old_memory_named_until_given_its_own() {
+        let s = setup().await;
+        let old = s.memory("Sam owns billing").await;
+        let sam = s.name(old, vec![person("Sam")]).await.remove(0);
+        let new = s
+            .memories
+            .supersede(
+                &Embedder::Hash,
+                old,
+                "Sam owns payments",
+                MemoryWrite::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let copied = s.entities.mentions_in(&[new]).await.unwrap();
+        assert_eq!(copied[0].entity_id, Some(new_id(&sam)));
+
+        // Moving the name on the current memory moves it on the corrected one,
+        // which would otherwise keep it on the wrong person.
+        let moved = s.entities.link(copied[0].id, None).await.unwrap().unwrap();
+        assert_ne!(moved.id, new_id(&sam));
+        let found: Vec<Uuid> = s.find("Sam").await.iter().map(|e| e.id).collect();
+        assert_eq!(found, [moved.id]);
+
+        s.name(new, vec![person("Samantha")]).await;
+        let names: Vec<String> = s
+            .entities
+            .mentions_in(&[new])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(names, ["Samantha"]);
+    }
+
+    /// A memory with one name left unclear between two people, and the memory
+    /// that corrects it.
+    async fn corrected_with_an_unclear_name(s: &Setup) -> (NamedEntity, Uuid, Uuid) {
+        let first = new_id(&s.save("Sam runs design", person("Sam")).await);
+        let second = s.save("Sam runs sales", person("Sam")).await;
+        s.entities.link(second.mention_id, None).await.unwrap();
+        let old = s.memory("Sam owns billing").await;
+        let unclear = s.name(old, vec![person("Sam")]).await.remove(0);
+        assert_eq!(candidates(&unclear).len(), 2);
+        let new = s
+            .memories
+            .supersede(
+                &Embedder::Hash,
+                old,
+                "Sam owns payments",
+                MemoryWrite::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        (unclear, new, first)
+    }
+
+    #[tokio::test]
+    async fn settling_a_name_reaches_the_memory_that_replaced_it() {
+        let s = setup().await;
+        let (unclear, new, sam) = corrected_with_an_unclear_name(&s).await;
+        s.entities
+            .link(unclear.mention_id, Some(sam))
+            .await
+            .unwrap()
+            .unwrap();
+        let current = s.entities.mentions_in(&[new]).await.unwrap();
+        assert_eq!(current[0].entity_id, Some(sam));
+    }
+
+    #[tokio::test]
+    async fn a_name_that_was_settled_stays_settled_in_a_correction() {
+        let s = setup().await;
+        let (unclear, new, sam) = corrected_with_an_unclear_name(&s).await;
+        s.entities
+            .link(unclear.mention_id, Some(sam))
+            .await
+            .unwrap()
+            .unwrap();
+        let again = s.name(new, vec![person("Sam")]).await.remove(0);
+        assert_eq!(known_id(&again), sam);
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_corrected_memory_forgets_what_the_old_one_named() {
+        let s = setup().await;
+        let old = s.memory("Priya runs design").await;
+        s.name(old, vec![person("Priya")]).await;
+        let new = s
+            .memories
+            .supersede(
+                &Embedder::Hash,
+                old,
+                "Priya runs sales",
+                MemoryWrite::default(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(s.memories.delete(new.id).await.unwrap());
+        assert!(s.find("Priya").await.is_empty());
+        assert_eq!(s.entity_count().await, 0);
+    }
+
+    #[tokio::test]
+    async fn forgetting_a_memory_forgets_what_only_it_named() {
+        let s = setup().await;
+        let first = s.memory("Sam and Priya run design").await;
+        s.name(first, vec![person("Sam"), person("Priya")]).await;
+        let second = s.memory("Sam is away").await;
+        s.name(second, vec![person("Sam")]).await;
+        assert!(s.memories.delete(first).await.unwrap());
+        assert_eq!(s.find("Sam").await.len(), 1);
+        assert!(s.find("Priya").await.is_empty());
+        assert_eq!(s.entity_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn names_a_thing_once_however_often_it_is_listed() {
+        let s = setup().await;
+        let id = s.memory("Sam runs design").await;
+        let named = s
+            .name(id, vec![person("Sam"), person(" sam "), person("  ")])
+            .await;
+        assert_eq!(named.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_memories_saved_at_once_share_the_entity_they_both_name() {
+        let s = setup().await;
+        let mut ids = Vec::new();
+        for n in 0..8 {
+            ids.push(s.memory(&format!("Sam fact {n}")).await);
+        }
+        let saves = ids.iter().map(|id| s.name(*id, vec![person("Sam")]));
+        futures_util::future::join_all(saves).await;
+        assert_eq!(s.entity_count().await, 1);
+    }
+
+    #[tokio::test]
+    async fn finds_memories_that_hold_a_name_without_being_linked() {
+        let s = setup().await;
+        let linked = s.save("Sam Lee runs design", person("Sam Lee")).await;
+        let loose = s.memory("Lunch with Sam Lee went well").await;
+        s.memory("Lee met Sam").await;
+        let found = s
+            .memories
+            .unlinked_with_names(&["Sam Lee".into()], &[new_id(&linked)], 10)
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), [loose]);
+
+        // A name left unclear is found even when the text words it differently.
+        let app = named(EntityType::App, "sam lee");
+        let unclear = s.memory("The assistant is down").await;
+        assert_eq!(candidates(&s.name(unclear, vec![app]).await[0]).len(), 1);
+        let found = s
+            .memories
+            .unlinked_with_names(&["Sam Lee".into()], &[new_id(&linked)], 10)
+            .await
+            .unwrap();
+        assert_eq!(ids(&found), [unclear, loose]);
+    }
+}
+
 mod store_edges {
     use super::*;
 

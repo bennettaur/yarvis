@@ -574,6 +574,7 @@ mod endpoint {
                 "list_memories",
                 "list_questions",
                 "list_tasks",
+                "lookup_entity",
                 "offload_cancel",
                 "offload_status",
                 "offload_task",
@@ -871,9 +872,10 @@ mod endpoint {
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut ours = schemas();
         // The fixture has no add_worktree: its server had no proven terminal.
-        // The factory, offload and task tools are Yarvis's own and were never
-        // the sidecar's.
+        // The factory, offload, task and entity tools are Yarvis's own and were
+        // never the sidecar's.
         for name in [
+            "lookup_entity",
             "add_worktree",
             "track_current_branch",
             "list_tasks",
@@ -955,6 +957,37 @@ mod memory {
         // Its similarity to the query is 0, so any score comes from the word.
         let recalled = mcp.ok("recall", json!({ "query": "Samantha" }), &[]).await;
         assert!(recalled["results"][0]["score"].as_f64().unwrap() > 0.0);
+    }
+
+    #[tokio::test]
+    async fn remembers_what_a_fact_names_and_looks_it_up() {
+        let mcp = Mcp::new().await;
+        let remember = async |content: &str, kind: &str| {
+            mcp.ok(
+                "remember",
+                json!({ "content": content, "entities": [{ "name": "Atlas", "type": kind }] }),
+                &[],
+            )
+            .await
+        };
+        let first = remember("Atlas ships in May", "project").await;
+        assert_eq!(first["entities"][0]["status"], "new");
+        let second = remember("Atlas is down", "app").await;
+        assert_eq!(second["entities"][0]["status"], "unclear");
+
+        let found = mcp
+            .ok("lookup_entity", json!({ "name": "atlas" }), &[])
+            .await;
+        let entity = &found["entities"][0];
+        assert_eq!(entity["entityId"], first["entities"][0]["entityId"]);
+        assert_eq!(entity["memories"][0]["source"], "mcp");
+        assert!(
+            entity["memories"][0]["content"]
+                .as_str()
+                .unwrap()
+                .starts_with("<recalled-content-")
+        );
+        assert_eq!(found["unlinkedMemories"][0]["id"], second["id"]);
     }
 
     #[tokio::test]
