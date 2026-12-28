@@ -800,9 +800,10 @@ after a restart.
 - It checks the `Host` header. A web page that points a name it controls at
   127.0.0.1 can't reach it.
 - Memory contents are treated as untrusted data on the way out. `recall`,
-  `list_memories`, `lookup_entity` and `remember` (which shows a memory about
-  each name it linked) wrap stored text in tags that carry a per-request nonce, and
-  name that nonce in the warning that comes with them. Content that writes its
+  `list_memories`, `lookup_entity` and `remember` (which can show a memory about
+  each person or thing a name was linked to or might mean) wrap stored text in
+  tags that carry a per-request nonce, and name that nonce in the warning that
+  comes with them. Content that writes its
   own closing tag can't end the block and give the calling agent instructions.
 - Memories written through this endpoint are stamped `source: "mcp"` and
   reported that way, so a reading agent can tell what it wrote itself from

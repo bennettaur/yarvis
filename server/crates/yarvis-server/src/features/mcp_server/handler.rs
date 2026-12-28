@@ -97,7 +97,7 @@ const MAX_OPEN_QUESTIONS: i64 = 20;
 const LIST_NEEDS_SESSION: &str = "list_questions only works from a terminal Yarvis launched, which proves its session. Check a question you asked with wait_for_answer and its questionId instead.";
 
 /// Marks memories written through this endpoint rather than by the user directly.
-const MCP_SOURCE: &str = "mcp";
+pub const MCP_SOURCE: &str = "mcp";
 
 const RECALLED_TAG: &str = "recalled-content";
 const OFFLOAD_RESULT_TAG: &str = "offload-result";

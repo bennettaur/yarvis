@@ -28,7 +28,9 @@ const MAX_NAME_CHARS: u32 = 200;
 const MAX_SIMILAR: i64 = 5;
 
 // Not doc comments, which would become the schema's description. A new type
-// also goes in `ALL` and in the description of `EntityInput::kind`.
+// also goes in `ALL` and in the tool text that lists the types: `kind` on
+// `EntityInput`, `entities` on both `remember` tools and
+// `LOOKUP_ENTITY_DESCRIPTION`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum EntityType {
@@ -119,14 +121,23 @@ impl EntityKey {
                 shortened,
             }
         } else {
+            let is_number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+            let is_ticket = raw.split_once('-').is_some_and(|(project, number)| {
+                project.starts_with(|c: char| c.is_ascii_alphabetic())
+                    && project
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    && is_number(number)
+            });
             let (path, number) = raw.split_once('#').unwrap_or((raw, "0"));
-            let plain = path.starts_with(|c: char| c.is_ascii_alphanumeric())
+            let is_repo = path.contains('/')
+                && path.starts_with(|c: char| c.is_ascii_alphanumeric())
                 && path
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || "-_./".contains(c))
-                && !number.is_empty()
-                && number.chars().all(|c| c.is_ascii_digit());
-            if !plain {
+                && is_number(number);
+            // A bare number or word would match the same one in another repo.
+            if !is_ticket && !is_repo {
                 return None;
             }
             Self {
@@ -201,6 +212,8 @@ struct Match {
     /// A memory with the matching name or key gave it the same type.
     same_type: bool,
     has_key: bool,
+    /// It matched only by a link that had lost its query or fragment.
+    shortened: bool,
 }
 
 /// A name a memory already had, and the entity it was linked to.
@@ -210,6 +223,7 @@ struct LinkedName {
     kind: String,
     name: String,
     key: Option<String>,
+    key_shortened: bool,
     entity_id: Uuid,
 }
 
@@ -242,7 +256,8 @@ impl EntityStore {
         lock(&mut tx).await?;
         let previous: Vec<LinkedName> = sqlx::query_as(
             "WITH gone AS (DELETE FROM memory_entities WHERE memory_id = $1 RETURNING *) \
-             SELECT type, name, key, entity_id FROM gone WHERE entity_id IS NOT NULL",
+             SELECT type, name, key, key_shortened, entity_id FROM gone \
+             WHERE entity_id IS NOT NULL",
         )
         .bind(memory_id)
         .fetch_all(&mut *tx)
@@ -255,17 +270,17 @@ impl EntityStore {
                 continue;
             }
             let given_key = input.key.as_deref().filter(|k| !k.trim().is_empty());
-            let key = match given_key {
+            let mut key = match given_key {
                 Some(key) => EntityKey::parse(key),
                 // A document can be named by its link alone.
-                None if name.contains("://") => EntityKey::parse(&input.name),
+                None if holds_link(&name) => EntityKey::parse(&input.name),
                 None => None,
             };
-            let mut key_text = key.as_ref().map(|k| k.text.clone());
+            let key_ignored = given_key.is_some() && key.is_none();
             if !seen.insert((
                 input.kind.as_str(),
                 name.to_lowercase(),
-                key_text.clone(),
+                key.as_ref().map(|k| k.text.clone()),
                 input.entity_id,
             )) {
                 continue;
@@ -279,10 +294,25 @@ impl EntityStore {
             let resolved = match kept {
                 // Matching the name again could undo what link_entity settled.
                 Some(kept) => {
-                    key_text = key_text.or_else(|| kept.key.clone());
+                    key = key.or_else(|| {
+                        kept.key.clone().map(|text| EntityKey {
+                            text,
+                            shortened: kept.key_shortened,
+                        })
+                    });
                     Resolved::Known(kept.entity_id)
                 }
-                None => resolve(&mut tx, &name, input.kind, key.as_ref(), input.entity_id).await?,
+                None => {
+                    resolve(
+                        &mut tx,
+                        &name,
+                        input.kind,
+                        key.as_ref(),
+                        key_ignored,
+                        input.entity_id,
+                    )
+                    .await?
+                }
             };
             let (entity_id, link) = match resolved {
                 Resolved::Known(id) => {
@@ -302,21 +332,23 @@ impl EntityStore {
                 }
             };
             let mention_id: Uuid = sqlx::query_scalar(
-                "INSERT INTO memory_entities (memory_id, entity_id, type, name, key) \
-                 VALUES ($1, $2, $3, $4, $5) RETURNING id",
+                "INSERT INTO memory_entities \
+                 (memory_id, entity_id, type, name, key, key_shortened) \
+                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",
             )
             .bind(memory_id)
             .bind(entity_id)
             .bind(input.kind.as_str())
             .bind(&name)
-            .bind(key_text)
+            .bind(key.as_ref().map(|k| k.text.as_str()))
+            .bind(key.as_ref().is_some_and(|k| k.shortened))
             .fetch_one(&mut *tx)
             .await?;
             named.push(NamedEntity {
                 mention_id,
                 name,
                 kind: input.kind,
-                key_ignored: given_key.is_some() && key.is_none(),
+                key_ignored,
                 id_unknown: input.entity_id.is_some() && entity_id != input.entity_id,
                 link,
             });
@@ -425,8 +457,9 @@ pub(super) async fn copy_mentions(
     to: Uuid,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO memory_entities (memory_id, entity_id, type, name, key) \
-         SELECT $2, entity_id, type, name, key FROM memory_entities WHERE memory_id = $1",
+        "INSERT INTO memory_entities (memory_id, entity_id, type, name, key, key_shortened) \
+         SELECT $2, entity_id, type, name, key, key_shortened \
+         FROM memory_entities WHERE memory_id = $1",
     )
     .bind(from)
     .bind(to)
@@ -467,20 +500,46 @@ pub(super) async fn lock(db: &mut PgConnection) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-/// A name on one line, with any link in it held to the same rules as a key.
-/// Postgres rejects text holding a NUL.
+/// A name on one line, with any link in it held to the same rules as a key,
+/// and without a word that is a credential. Postgres rejects text holding a
+/// NUL.
 fn clean_name(name: &str) -> String {
     name.replace('\0', " ")
         .split_whitespace()
         .filter_map(|word| {
-            if word.contains("://") {
+            if holds_link(word) {
                 EntityKey::parse(word).map(|k| k.text)
+            } else if is_bare_link(word) {
+                let link = EntityKey::parse(&format!("https://{word}"))?;
+                Some(link.text.trim_start_matches("https://").to_string())
             } else {
                 Some(word.to_string())
             }
         })
+        .filter(|word| redact_secrets(word) == *word)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+fn holds_link(text: &str) -> bool {
+    text.contains("://")
+}
+
+/// A link written without its scheme that has a part which can hold a secret,
+/// such as `figma.com/x?t=abc` or `sam:pw@acme.com/x`.
+fn is_bare_link(word: &str) -> bool {
+    word.split_once('/')
+        .is_some_and(|(host, _)| host.contains('.'))
+        && word.contains(['?', '#', '@'])
+        && EntityKey::parse(word).is_none()
+}
+
+/// What to look for to find a memory that names `text`: as typed, and as a
+/// name and a key are stored.
+pub(super) fn search_terms(text: &str) -> Vec<String> {
+    let mut terms = vec![text.replace('\0', " "), clean_name(text)];
+    terms.extend(EntityKey::parse(text).map(|k| k.text));
+    terms
 }
 
 fn same_text(a: &str, b: &str) -> bool {
@@ -494,6 +553,7 @@ async fn resolve(
     name: &str,
     kind: EntityType,
     key: Option<&EntityKey>,
+    key_ignored: bool,
     entity_id: Option<Uuid>,
 ) -> Result<Resolved, sqlx::Error> {
     if let Some(id) = entity_id
@@ -512,8 +572,11 @@ async fn resolve(
             .iter()
             .filter(|m| m.same_type)
             // A shortened link can be another page's too, so the name has to
-            // agree.
-            .filter(|m| !key.shortened || by_name.iter().any(|n| n.entity_id == m.entity_id))
+            // agree. A name that is a link was shortened with it.
+            .filter(|m| {
+                !(key.shortened || m.shortened)
+                    || (!holds_link(name) && by_name.iter().any(|n| n.entity_id == m.entity_id))
+            })
             .collect();
         if let [only] = same[..] {
             return Ok(Resolved::Known(only.entity_id));
@@ -524,9 +587,11 @@ async fn resolve(
     }
     let same: Vec<&Match> = by_name.iter().filter(|m| m.same_type).collect();
     Ok(match same[..] {
-        // No entity holds this key, so one that has another key may be a
+        // No entity holds the key given, so one that has another key may be a
         // different thing with the same name.
-        [only] if key.is_none() || !only.has_key => Resolved::Known(only.entity_id),
+        [only] if !holds_link(name) && !((key.is_some() || key_ignored) && only.has_key) => {
+            Resolved::Known(only.entity_id)
+        }
         [] if by_name.is_empty() => Resolved::New,
         _ => Resolved::Unclear(ids(&by_name)),
     })
@@ -543,7 +608,7 @@ async fn name_matches(
 ) -> Result<Vec<Match>, sqlx::Error> {
     sqlx::query_as(
         "SELECT entity_id, bool_or(type IS NOT DISTINCT FROM $2) AS same_type, EXISTS (SELECT FROM memory_entities k \
-         WHERE k.entity_id = m.entity_id AND k.key IS NOT NULL) AS has_key \
+         WHERE k.entity_id = m.entity_id AND k.key IS NOT NULL) AS has_key, false AS shortened \
          FROM memory_entities m WHERE lower(name) = lower($1) AND entity_id IS NOT NULL \
          GROUP BY entity_id",
     )
@@ -560,8 +625,8 @@ async fn key_matches(
     kind: Option<EntityType>,
 ) -> Result<Vec<Match>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT entity_id, bool_or(type IS NOT DISTINCT FROM $2) AS same_type, true AS has_key \
-         FROM memory_entities WHERE lower(key) = lower($1) \
+        "SELECT entity_id, bool_or(type IS NOT DISTINCT FROM $2) AS same_type, true AS has_key, \
+         bool_and(key_shortened) AS shortened FROM memory_entities WHERE lower(key) = lower($1) \
          AND (key = $1 OR strpos(key, '://') = 0) AND entity_id IS NOT NULL GROUP BY entity_id",
     )
     .bind(&key.text)
@@ -690,10 +755,27 @@ mod tests {
             "sam:pw@acme.com/x",
             "acme.com/x#access",
             "#12",
+            "12",
+            "billing",
             "https://acme.com/ghp_abcdefghijklmnopqrstuvwxyz0123",
             "ghp_abcdefghijklmnopqrstuvwxyz0123",
         ] {
             assert_eq!(key(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn cleans_the_links_and_credentials_out_of_a_name() {
+        for (raw, cleaned) in [
+            (" Samantha\n Lee ", "Samantha Lee"),
+            ("C# at acme/billing#12", "C# at acme/billing#12"),
+            ("sam@acme.com", "sam@acme.com"),
+            ("Spec https://a:b@x.co/s?t=1", "Spec https://x.co/s"),
+            ("figma.com/x?token=abc", "figma.com/x"),
+            ("sam:pw@acme.com/x", "acme.com/x"),
+            ("bot ghp_abcdefghijklmnopqrstuvwxyz0123", "bot"),
+        ] {
+            assert_eq!(clean_name(raw), cleaned);
         }
     }
 

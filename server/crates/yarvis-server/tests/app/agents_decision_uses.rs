@@ -536,13 +536,29 @@ mod memory {
             answer(&app, "m1");
             let deps = crate::tool_families::deps(&app.api, "s");
             let family = yarvis_server::features::memory::tools::tools(&deps);
+            sqlx::query(
+                "INSERT INTO memory_entities (memory_id, type, name) \
+                 VALUES ($1, 'organization', 'Acme')",
+            )
+            .bind(old)
+            .execute(app.api.db())
+            .await
+            .unwrap();
             let out = crate::tool_families::call(
                 &family,
                 "remember",
-                json!({ "content": NEW, "kind": "fact" }),
+                json!({ "content": NEW, "kind": "fact", "entities": [] }),
             )
             .await;
             assert_eq!(out["supersededId"], old.to_string());
+            // It keeps what the replaced memory named when it lists nothing.
+            let names: Vec<String> =
+                sqlx::query_scalar("SELECT name FROM memory_entities WHERE memory_id::text = $1")
+                    .bind(out["id"].as_str())
+                    .fetch_all(app.api.db())
+                    .await
+                    .unwrap();
+            assert_eq!(names, ["Acme"]);
             assert_eq!(current(&app).await, [NEW]);
         }
     }

@@ -17,9 +17,11 @@ CREATE TABLE memory_entities (
     -- What this memory calls it, which can differ from the entity's type.
     type text NOT NULL,
     name text NOT NULL,
-    -- A ticket key, an owner/name repo or a link, with nothing secret in it
-    -- (EntityKey).
-    key text
+    -- A ticket key, an owner/name repo or a link without the parts that can
+    -- hold a secret (EntityKey).
+    key text,
+    -- The link lost its query or fragment, so another page can have this key.
+    key_shortened boolean NOT NULL DEFAULT false
 );
 
 CREATE INDEX memory_entities_memory_idx ON memory_entities (memory_id);

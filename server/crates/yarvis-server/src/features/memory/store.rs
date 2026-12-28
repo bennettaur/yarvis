@@ -579,9 +579,10 @@ impl MemoryStore {
         }
     }
 
-    /// Current memories with one of `names` left unclear, and ones that hold it
-    /// in their text, newest first. The text ones skip memories linked to one
-    /// of `entities`, and those where the name is linked to another entity.
+    /// Current memories with one of `names` (or keys) left unclear, and ones
+    /// that hold it in their text, newest first. The text ones skip memories
+    /// linked to one of `entities`, and those where the name is linked to
+    /// another entity.
     pub async fn unlinked_with_names(
         &self,
         names: &[String],
@@ -593,7 +594,8 @@ impl MemoryStore {
             record_columns!(),
             " FROM memories WHERE superseded_at IS NULL AND id IN (\
              SELECT memory_id FROM memory_entities WHERE entity_id IS NULL \
-             AND lower(name) IN (SELECT lower(n) FROM unnest($1::text[]) AS n) \
+             AND (lower(name) = ANY(ARRAY(SELECT lower(n) FROM unnest($1::text[]) AS n)) \
+             OR lower(key) = ANY(ARRAY(SELECT lower(n) FROM unnest($1::text[]) AS n))) \
              UNION SELECT id FROM memories WHERE ",
             indexed_words_sql!(),
             " @@ ANY(ARRAY(SELECT phraseto_tsquery('simple', translate(n, '/<', '  ')) \

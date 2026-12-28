@@ -421,11 +421,11 @@ first, so a misheard "yes" isn't kept.
 ### People and things memories name
 
 When the assistant or a Claude Code session saves a memory, it can also list who
-and what the memory names. Quick notes aren't linked this way. Each one is a person, organization, project, repo,
-app (a website or service counts too), feature, ticket or document (a spec, page
-or design). Ask "what do we know about Samantha?" or "what is ABC-123 about?" and
-the assistant looks the name up, with its newest memories and the other people
-and things those name.
+and what the memory names: a person, organization, project, repo, app (a website
+or service counts too), feature, ticket or document (a spec, page or design).
+Quick notes aren't linked this way. Ask "what do we know about Samantha?" or
+"what is ABC-123 about?" and the assistant looks the name up, with its newest
+memories and the other people and things those name.
 
 - A name can come with a ticket key, an `owner/name` repo or a link. Yarvis
   matches on that before the name. It never opens the link, and it stores it

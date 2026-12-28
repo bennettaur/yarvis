@@ -849,6 +849,72 @@ mod entities {
             named.iter().map(known_id).collect::<Vec<_>>(),
             [first, second]
         );
+
+        // Moving one of them leaves the other.
+        let moved = s.entities.link(named[0].mention_id, None).await.unwrap();
+        let mentions = s.entities.mentions_in(&[id]).await.unwrap();
+        let entity_of = |mention| {
+            let found = mentions.iter().find(|m| m.id == mention).unwrap();
+            found.entity_id
+        };
+        assert_eq!(entity_of(named[0].mention_id), Some(moved.unwrap().id));
+        assert_eq!(entity_of(named[1].mention_id), Some(second));
+
+        // Listed once, it could be either of them.
+        let once = s.name(id, vec![person("Sam")]).await.remove(0);
+        assert!(candidates(&once).contains(&second));
+        // An id given for a name replaces who it was linked to.
+        let by_id = |id| EntityInput {
+            entity_id: Some(id),
+            ..person("Sam")
+        };
+        s.name(id, vec![by_id(first)]).await;
+        let changed = s.name(id, vec![by_id(second)]).await.remove(0);
+        assert_eq!(known_id(&changed), second);
+    }
+
+    #[tokio::test]
+    async fn a_key_two_entities_hold_links_neither() {
+        let s = setup().await;
+        let ticket = || keyed(EntityType::Ticket, "Login bug", "ABC-1");
+        let first = new_id(&s.save("ABC-1 is open", ticket()).await);
+        let split = s.save("ABC-1 is blocked", ticket()).await;
+        let second = s.entities.link(split.mention_id, None).await.unwrap();
+        assert_eq!(
+            candidates(&s.save("ABC-1 is done", ticket()).await),
+            [first, second.unwrap().id]
+        );
+    }
+
+    #[tokio::test]
+    async fn links_that_lost_their_query_never_join_two_pages() {
+        let s = setup().await;
+        let doc = |name: &str| named(EntityType::Document, name);
+        let video = new_id(
+            &s.save("A talk on Rust", doc("https://x.co/watch?v=A"))
+                .await,
+        );
+        let other = s.save("A talk on Go", doc("https://x.co/watch?v=B")).await;
+        assert_eq!(candidates(&other), [video]);
+
+        // The stored link is the shortened one, and the new one isn't.
+        let page = |name, link| keyed(EntityType::Document, name, link);
+        let roadmap = new_id(
+            &s.save("The roadmap", page("Roadmap", "https://x.co/doc?id=1"))
+                .await,
+        );
+        let budget = page("Budget", "https://x.co/doc");
+        assert_eq!(candidates(&s.save("The budget", budget).await), [roadmap]);
+    }
+
+    #[tokio::test]
+    async fn a_key_that_cannot_be_stored_still_says_it_may_be_another_ticket() {
+        let s = setup().await;
+        let ticket = |key| keyed(EntityType::Ticket, "Login bug", key);
+        let id = new_id(&s.save("ABC-1 is open", ticket("ABC-1")).await);
+        let other = s.save("#12 is open", ticket("#12")).await;
+        assert!(other.key_ignored);
+        assert_eq!(candidates(&other), [id]);
     }
 
     #[tokio::test]
@@ -953,6 +1019,15 @@ mod entities {
             panic!("expected a new entity, got {:?}", sam.link)
         };
         assert_eq!(similar.iter().map(|e| e.id).collect::<Vec<_>>(), [id]);
+        // The known name can be the shorter one.
+        let longer = s.save("Sam Lee is back", person("Sam Lee")).await;
+        let EntityLink::New { similar, .. } = &longer.link else {
+            panic!("expected a new entity, got {:?}", longer.link)
+        };
+        assert_eq!(
+            similar.iter().map(|e| e.id).collect::<Vec<_>>(),
+            [new_id(&sam)]
+        );
         // Only the start of a word counts.
         assert!(s.entities.find("man").await.unwrap().similar.is_empty());
     }

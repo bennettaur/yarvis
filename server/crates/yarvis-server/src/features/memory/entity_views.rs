@@ -8,9 +8,12 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::MemoryError;
-use super::entities::{Entity, EntityInput, EntityLink, EntityStore, Found, Mention, NamedEntity};
+use super::entities::{
+    Entity, EntityInput, EntityLink, EntityStore, Found, Mention, NamedEntity, search_terms,
+};
 use super::store::{MemoryListOptions, MemoryRecord, MemoryStore};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
+use crate::features::mcp_server::handler::MCP_SOURCE;
 
 /// The most memories `lookup_entity` returns for each entity unless asked for
 /// more.
@@ -173,8 +176,7 @@ pub async fn lookup(
         .entities
         .iter()
         .flat_map(|e| e.names.iter().chain(&e.keys).cloned())
-        // Postgres rejects text holding a NUL.
-        .chain(name.map(|n| n.replace('\0', " ")))
+        .chain(name.map(search_terms).unwrap_or_default())
         .collect();
     let unlinked = memories.unlinked_with_names(&names, &ids, limit).await?;
     let unlinked_ids: Vec<Uuid> = unlinked.iter().map(|m| m.id).collect();
@@ -246,14 +248,11 @@ fn memory_view(memory: &MemoryRecord, nonce: &str, tag: &str) -> Value {
     if let Some(until) = memory.valid_until {
         out["validUntil"] = json!(until);
     }
-    // Set on memories saved over MCP, so a session can weigh what it wrote
-    // itself.
-    if let Some(source) = memory
-        .metadata
-        .as_ref()
-        .and_then(|m| m.get("source")?.as_str())
-    {
-        out["source"] = json!(source);
+    // So a session can weigh what it wrote itself. An ingested document's
+    // source is left out, since that is someone else's text.
+    let source = memory.metadata.as_ref().and_then(|m| m.get("source"));
+    if source.is_some_and(|s| s == MCP_SOURCE) {
+        out["source"] = json!(MCP_SOURCE);
     }
     out
 }

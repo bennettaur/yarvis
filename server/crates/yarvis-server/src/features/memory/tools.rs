@@ -257,7 +257,7 @@ struct RememberInput {
 fn remember(ctx: Ctx) -> Arc<dyn Tool> {
     typed_tool::<RememberInput, _>(
         "remember",
-        "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Pick the kind that fits: 'preference' for how they like to work, 'project' for the state of a project, 'decision' for a choice worth keeping (an answer to a question you asked goes through record_decision instead, so it can be weighed later), 'agent-feedback' for guidance about how an agent should behave, 'fact' otherwise. When the claim only holds for a while — an outage, someone out this week, a temporary workaround — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. The result says what each name was linked to. Check that a 'linked' one is who you meant from its example, and use link_entity when it isn't, when a 'new' one is really one of its similar ones, or when a name is 'unclear' and you can tell which candidate it is. If you can't tell, ask the user or leave it.",
+        "Store a durable fact, preference, or note the user shares so it can be recalled in future conversations. Pick the kind that fits: 'preference' for how they like to work, 'project' for the state of a project, 'decision' for a choice worth keeping (an answer to a question you asked goes through record_decision instead, so it can be weighed later), 'agent-feedback' for guidance about how an agent should behave, 'fact' otherwise. When the claim only holds for a while — an outage, someone out this week, a temporary workaround — give it a window (validFor or validUntil) so a later recall knows to re-check it. List who and what the fact names in entities, so lookup_entity can find it. The result says what each name was linked to, and leaves out one that is only a link or credential we can't store. Check that a 'linked' one is who you meant from its example, and use link_entity when it isn't, when a 'new' one is really one of its similar ones, or when a name is 'unclear' and you can tell which candidate it is. If you can't tell, ask the user or leave it.",
         move |input, _| {
             let ctx = ctx.clone();
             async move {
@@ -288,7 +288,9 @@ fn remember(ctx: Ctx) -> Arc<dyn Tool> {
                 save_entities(
                     &ctx.entities()?,
                     record.id,
-                    input.entities,
+                    // An empty list would clear the names kept from a memory
+                    // this one replaced.
+                    input.entities.filter(|e| !e.is_empty()),
                     FENCE_TAG,
                     &mut out,
                 )
@@ -552,7 +554,7 @@ struct LinkInput {
 fn link_entity(ctx: Ctx) -> Arc<dyn Tool> {
     typed_tool::<LinkInput, _>(
         "link_entity",
-        "Say which person, project or other entity a name in a memory means: to settle an 'unclear' name, or to move one that was linked to the wrong entity. Go by what the user said or the memories themselves. When neither settles it, ask the user. It changes only that memory, and never joins two entities.",
+        "Say which person, project or other entity a name in a memory means: to settle an 'unclear' name, or to move one that was linked to the wrong entity. Go by what the user said or the memories themselves. When neither settles it, ask the user. It changes only that memory and its earlier or corrected versions, and never joins two entities.",
         move |input, _| {
             let ctx = ctx.clone();
             async move {

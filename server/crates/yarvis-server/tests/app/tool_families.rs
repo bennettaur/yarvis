@@ -363,11 +363,23 @@ mod memory {
             entity["memories"][0]["mentions"][0]["mentionId"],
             linked["mentionId"]
         );
-        assert_eq!(entity["namedWith"][0]["type"], "project");
+        let named_with = entity["namedWith"].as_array().unwrap();
+        assert_eq!(named_with.len(), 1);
+        assert_eq!(named_with[0]["type"], "project");
+        // The older memory names Atlas too, which isn't what was looked up.
+        let older = entity["memories"][1]["mentions"].as_array().unwrap();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0]["mentionId"], first["entities"][0]["mentionId"]);
+        for stored in [&entity["names"], &older[0]["name"], &named_with[0]["name"]] {
+            let stored = stored.as_str().unwrap();
+            assert!(stored.starts_with("<recalled-content-"), "{stored}");
+        }
         assert_eq!(found["unlinkedMemories"][0]["id"], loose["id"]);
 
         let by_key = call(&tools, "lookup_entity", json!({ "name": "ACME/atlas" })).await;
         assert_eq!(by_key["entities"][0]["type"], "project");
+        let keys = by_key["entities"][0]["keys"].as_str().unwrap();
+        assert!(keys.starts_with("<recalled-content-"), "{keys}");
         let by_id = call(&tools, "lookup_entity", json!({ "entityId": samantha })).await;
         assert_eq!(&by_id["entities"][0]["entityId"], samantha);
         let close = call(&tools, "lookup_entity", json!({ "name": "Sam" })).await;
@@ -430,6 +442,27 @@ mod memory {
         )
         .await;
         assert!(unknown["error"].is_string());
+    }
+
+    #[tokio::test]
+    async fn lookup_entity_finds_a_name_left_unclear_by_its_key() {
+        let api = Api::new().await;
+        let tools = new_turn(&api);
+        let remember = async |content: &str, key: &str| {
+            let ticket = json!({ "name": "Login bug", "type": "ticket", "key": key });
+            call(
+                &tools,
+                "remember",
+                json!({ "content": content, "entities": [ticket] }),
+            )
+            .await
+        };
+        remember("The login bug is fixed", "ABC-1").await;
+        let unclear = remember("The login bug is back", "ABC-200").await;
+        assert_eq!(unclear["entities"][0]["status"], "unclear");
+        let found = call(&tools, "lookup_entity", json!({ "name": "abc-200" })).await;
+        assert_eq!(found["entities"], json!([]));
+        assert_eq!(found["unlinkedMemories"][0]["id"], unclear["id"]);
     }
 
     #[tokio::test]
