@@ -8,13 +8,12 @@ import YarvisClient
 /// A tab put on a terminal surface by its owner, such as a workspace's agent
 /// session. It leads the strip until the user drags it elsewhere. The owner
 /// decides what closing it does.
-struct PinnedTerminalTab: Equatable, Identifiable {
+struct PinnedTerminalTab: Equatable {
     /// Stable within the surface, such as `agent`.
     let key: String
     var title: String
     /// The PTY id, such as `ws-claude:<workspaceId>`.
     let sessionId: String
-    var id: String { key }
 }
 
 /// A set of terminal tabs with split panes. The Terminal page has one

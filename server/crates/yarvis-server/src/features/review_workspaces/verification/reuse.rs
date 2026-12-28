@@ -80,7 +80,7 @@ pub fn given(
         }
         add(&name.to_string_lossy(), &text);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::features::hex(&hash.finalize()))
 }
 
 fn files_in(dir: &Path, files: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {

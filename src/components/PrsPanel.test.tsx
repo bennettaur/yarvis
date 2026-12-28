@@ -735,6 +735,27 @@ describe("PrsPanel keyboard, filter and row menu", () => {
     expect(pickedRow()?.textContent).toContain(OTHER.title);
   });
 
+  it("takes an Esc pressed the moment the detail shows", async () => {
+    const host = mounted?.host;
+    if (!host) throw new Error("not mounted");
+    press("ArrowDown");
+    await waitFor(() => pickedRow() !== undefined, "the pick");
+    const detailShown = new Promise<void>((resolve) => {
+      const observer = new MutationObserver(() => {
+        if (text().includes(LIST_NAV)) return;
+        observer.disconnect();
+        resolve();
+      });
+      observer.observe(host, { childList: true, subtree: true });
+    });
+
+    press("Enter");
+    await detailShown;
+    press("Escape");
+
+    await waitFor(() => text().includes(LIST_NAV), "the list");
+  });
+
   it("picks the PR a restored page had open, so Esc lands on it", async () => {
     mounted?.unmount();
     storePlace({ provider: "github", tab: "mine", selected: summaryOf(OTHER) });

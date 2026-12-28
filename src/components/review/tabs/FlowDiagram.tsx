@@ -9,7 +9,8 @@ const FLOWCHART = /^(flowchart|graph)\s/;
 /**
  * Mermaid, loaded on first use and configured once. The source it draws comes
  * from an agent that read the PR's code, so it runs in strict mode (labels
- * escaped, no click handlers), and a diagram's own directives can't lower that.
+ * drawn as SVG text, no click handlers), and a diagram's own directives can't
+ * lower that. Never register `@mermaid-js/plugin-html-labels` here.
  */
 let mermaidReady: Promise<typeof import("mermaid").default> | null = null;
 function loadMermaid() {
@@ -17,7 +18,6 @@ function loadMermaid() {
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: "strict",
-      htmlLabels: false,
       theme: "dark",
     });
     return mermaid;
@@ -32,14 +32,8 @@ let renders = 0;
 async function renderSvg(source: string): Promise<string> {
   const mermaid = await loadMermaid();
   renders += 1;
-  const id = `verification-flow-${renders}`;
-  try {
-    const { svg } = await mermaid.render(id, source);
-    return svg;
-  } finally {
-    // A failed render can leave its scratch element in the page.
-    document.getElementById(`d${id}`)?.remove();
-  }
+  const { svg } = await mermaid.render(`verification-flow-${renders}`, source);
+  return svg;
 }
 
 const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;

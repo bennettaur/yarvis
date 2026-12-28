@@ -706,12 +706,12 @@ fn object_id(kind: &str, content: &[u8], like: &str) -> String {
         let mut hasher = sha2::Sha256::new();
         hasher.update(header.as_bytes());
         hasher.update(content);
-        format!("{:x}", hasher.finalize())
+        crate::features::hex(&hasher.finalize())
     } else {
         let mut hasher = sha1::Sha1::new();
         hasher.update(header.as_bytes());
         hasher.update(content);
-        format!("{:x}", hasher.finalize())
+        crate::features::hex(&hasher.finalize())
     }
 }
 
