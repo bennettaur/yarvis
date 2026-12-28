@@ -265,9 +265,7 @@ impl EntityStore {
         let mut seen = HashSet::new();
         let mut named = Vec::new();
         for input in inputs.into_iter().take(MAX_ENTITIES as usize) {
-            let Some(name) = clean_name(&input.name)
-                .filter(|name| name.chars().count() <= MAX_NAME_CHARS as usize)
-            else {
+            let Some(name) = storable_name(&input.name) else {
                 continue;
             };
             let given_key = input.key.as_deref().filter(|k| !k.trim().is_empty());
@@ -277,10 +275,17 @@ impl EntityStore {
                 None => key_in_name(&input.name),
             };
             let key_ignored = given_key.is_some() && key.is_none();
-            let shortened = key.as_ref().is_some_and(|k| k.shortened);
+            let shortened = [&key, &key_in_name(&input.name)]
+                .into_iter()
+                .flatten()
+                .any(|k| k.shortened);
             if !seen.insert((
                 input.kind.as_str(),
-                name.to_lowercase(),
+                if holds_link(&name) {
+                    name.clone()
+                } else {
+                    name.to_lowercase()
+                },
                 key.as_ref().map(|k| k.text.clone()),
                 input.entity_id,
                 // Two pages can be the same once their links are shortened.
@@ -291,8 +296,11 @@ impl EntityStore {
             let mut same = previous.iter().filter(|p| {
                 let same_name = if holds_link(&name) {
                     // A shortened link can be another page's, and links can
-                    // differ only by case.
-                    p.name == name && !shortened && !p.key_shortened
+                    // differ only by case. A name that is only a link is known
+                    // to be whole when it is its own key.
+                    let is_whole = !p.key_shortened
+                        && (p.name.contains(' ') || p.key.as_ref() == Some(&p.name));
+                    p.name == name && !shortened && is_whole
                 } else {
                     same_text(&p.name, &name)
                 };
@@ -524,6 +532,11 @@ fn clean_name(name: &str) -> Option<String> {
     (is_safe && !name.is_empty()).then_some(name)
 }
 
+/// The name as it is stored, or `None` when it is left out.
+pub(super) fn storable_name(name: &str) -> Option<String> {
+    clean_name(name).filter(|name| name.chars().count() <= MAX_NAME_CHARS as usize)
+}
+
 fn holds_link(text: &str) -> bool {
     text.contains("://")
 }
@@ -534,8 +547,12 @@ fn may_hold_secret(word: &str) -> bool {
     if holds_link(word) {
         return word.contains(['?', '#', '@']);
     }
-    let word = word.strip_prefix("mailto:").unwrap_or(word);
-    let has_login = word.split_once('@').is_some_and(|(login, rest)| {
+    // `git@` starts every SSH remote, and is no secret.
+    let word = ["mailto:", "git@"]
+        .iter()
+        .find_map(|prefix| word.strip_prefix(prefix))
+        .unwrap_or(word);
+    let has_login = word.rsplit_once('@').is_some_and(|(login, rest)| {
         let has_password = login.split_once(':').is_some_and(|(_, p)| !p.is_empty());
         has_password || (!login.is_empty() && rest.contains('/'))
     });
@@ -798,6 +815,7 @@ mod tests {
             "sam@acme.com",
             "mailto:sam@acme.com",
             "@types/node",
+            "git@github.com:acme/billing.git",
             "main.rs#L10",
             "Is 2.0 ready?",
             "docs.acme.com/spec",
@@ -819,6 +837,7 @@ mod tests {
             "wiki/plan?t=s3cret",
             "acme.com/x#access_token=abc",
             "sam:hunter2@acme.com",
+            "sam@acme.com:hunter2@db.acme.com",
             "t0ken@acme.com/x",
             "bot ghp_abcdefghijklmnopqrstuvwxyz0123",
             "bot Bearer abcdefgh12345678",

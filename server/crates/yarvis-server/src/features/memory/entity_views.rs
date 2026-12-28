@@ -10,6 +10,7 @@ use uuid::Uuid;
 use super::MemoryError;
 use super::entities::{
     Entity, EntityInput, EntityLink, EntityStore, Found, Mention, NamedEntity, search_terms,
+    storable_name,
 };
 use super::store::{MemoryListOptions, MemoryRecord, MemoryStore};
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
@@ -101,6 +102,15 @@ pub async fn save_entities(
     let Some(inputs) = inputs else {
         return;
     };
+    let left_out = inputs
+        .iter()
+        .filter(|i| storable_name(&i.name).is_none())
+        .count();
+    if left_out > 0 {
+        out["entitiesLeftOut"] = json!(format!(
+            "{left_out} not stored: a name can't be empty, too long, or hold a credential or a link with a login, query or fragment. Give such a link as the key instead"
+        ));
+    }
     match store.set_for_memory(memory_id, inputs).await {
         Ok(named) if named.is_empty() => {}
         Ok(named) => {

@@ -536,6 +536,23 @@ mod memory {
     }
 
     #[tokio::test]
+    async fn remember_says_when_a_name_was_left_out() {
+        let api = Api::new().await;
+        let saved = call(
+            &new_turn(&api),
+            "remember",
+            json!({
+                "content": "The spec is final",
+                "entities": [{ "name": "Spec https://x.co/s?t=1", "type": "document" }]
+            }),
+        )
+        .await;
+        assert_eq!(saved.get("entities"), None);
+        let left_out = saved["entitiesLeftOut"].as_str().unwrap();
+        assert!(left_out.starts_with("1 not stored"), "{left_out}");
+    }
+
+    #[tokio::test]
     async fn correct_memory_replaces_what_the_old_memory_named_when_given_a_list() {
         let api = Api::new().await;
         let tools = new_turn(&api);

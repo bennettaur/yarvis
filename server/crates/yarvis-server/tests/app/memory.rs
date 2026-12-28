@@ -916,6 +916,16 @@ mod entities {
             assert_ne!(new_id(&after), before, "{new}");
         }
 
+        // A key that says nothing about the link doesn't make it whole.
+        let refused = |link| keyed(EntityType::Document, link, "A");
+        let talk = s.memory("A talk on Zig").await;
+        let both = ["https://v.co/watch?v=A", "https://v.co/watch?v=B"].map(refused);
+        let both = s.name(talk, both.to_vec()).await;
+        assert_eq!(candidates(&both[1]), [new_id(&both[0])]);
+        s.name(talk, vec![refused("https://v.co/talk?v=A")]).await;
+        let plain = s.name(talk, vec![doc("https://v.co/talk")]).await;
+        assert!(matches!(plain[0].link, EntityLink::New { .. }));
+
         // The stored link is the shortened one, and the new one isn't.
         let page = |name, link| keyed(EntityType::Document, name, link);
         let old = s.memory("The roadmap").await;
