@@ -121,6 +121,8 @@ final class ReflectModel {
         do {
             try await client.markVerificationReportOpened(id: id)
             await loadList()
+            // The list may start with a newer report, which is then the one selected.
+            if report == nil { await loadReport() }
         } catch {
             markedOpened.remove(id)
             actionError = error.localizedDescription

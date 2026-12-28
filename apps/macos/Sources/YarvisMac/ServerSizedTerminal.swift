@@ -36,9 +36,9 @@ final class ServerSizedTerminalView: TerminalView {
 
     override var hasFocus: Bool {
         didSet {
-            let focused = window?.firstResponder === self
-            // SwiftUI may be updating views when this one leaves the window.
-            Task { [state] in state.focused = focused }
+            // Read after the change: a view giving up the keyboard is still first
+            // responder here, and SwiftUI may be updating views.
+            Task { [weak self, state] in state.focused = self.map { $0.window?.firstResponder === $0 } ?? false }
         }
     }
 
