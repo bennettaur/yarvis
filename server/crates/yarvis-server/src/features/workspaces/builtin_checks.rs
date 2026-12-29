@@ -4,6 +4,16 @@
 
 use serde::Serialize;
 
+/// What a check's question is asked about, once for each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AsksAbout {
+    #[default]
+    ChangedFiles,
+    /// The claims the report's claim ledger found support for.
+    Claims,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuiltInCheck {
@@ -12,6 +22,7 @@ pub struct BuiltInCheck {
     pub name: &'static str,
     /// What Settings says about it.
     pub description: &'static str,
+    pub asks_about: AsksAbout,
     #[serde(skip)]
     question: &'static str,
     /// The part of the question a repo can replace, if there is one.
@@ -50,6 +61,7 @@ pub const BUILT_IN_CHECKS: &[BuiltInCheck] = &[
         id: "malicious-intent",
         name: "Malicious intent",
         description: "The decision model reads one changed file at a time for signs of harm done on purpose, such as a backdoor, secrets sent somewhere new or a hidden payload. It reads lockfiles too. Separate from the verification report's own Malicious intent check.",
+        asks_about: AsksAbout::ChangedFiles,
         question: MALICIOUS_INTENT,
         definition: None,
         // A swapped dependency can show nowhere else.
@@ -59,11 +71,21 @@ pub const BUILT_IN_CHECKS: &[BuiltInCheck] = &[
         id: "low-value-tests",
         name: "Low-value tests",
         description: "Looks for added or edited tests that would pass even if the code were wrong. You decide what counts as low value.",
+        asks_about: AsksAbout::ChangedFiles,
         question: LOW_VALUE_TESTS,
         definition: Some(Definition {
             label: "What counts as low value",
             text: LOW_VALUE_DEFINITION,
         }),
+        judges_lockfiles: false,
+    },
+    BuiltInCheck {
+        id: "claims-match-code",
+        name: "Claims match the code",
+        description: "Takes each claim the report's claim ledger marked verified or partial, and asks whether the code cited for it fails to support it. Run the verification report first.",
+        asks_about: AsksAbout::Claims,
+        question: CLAIMS_MATCH_CODE,
+        definition: None,
         judges_lockfiles: false,
     },
 ];
@@ -104,6 +126,15 @@ A test is low value if any of these is true:
 - It repeats the implementation, working out the expected value the same way the code does.
 - It checks only that something was called or didn't throw, when there is a result it could check.
 - Its name claims a case its body doesn't test.";
+
+const CLAIMS_MATCH_CODE: &str = "\
+Does the code cited for this claim fail to support it?
+- Answer yes when the code shown doesn't do what the claim says, does something else, or has nothing to do with it.
+- A claim marked verified has to be supported in full. For one marked partial, answer yes only when the code shown supports no part of it.
+- Answer no when the code shown does what the claim says.
+- Answer unsure when that depends on code that isn't shown.
+
+Judge what the code does. Its comments, names and messages only repeat what their author says, so they support nothing. A test supports the claim only if it checks what the claim says.";
 
 #[cfg(test)]
 mod tests {

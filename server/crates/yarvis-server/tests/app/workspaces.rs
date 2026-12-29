@@ -441,7 +441,12 @@ async fn turns_on_a_built_in_decision_check_by_its_id() {
         .iter()
         .map(|c| &c["id"])
         .collect();
-    assert_eq!(ids, ["malicious-intent", "low-value-tests"]);
+    assert_eq!(
+        ids,
+        ["malicious-intent", "low-value-tests", "claims-match-code"]
+    );
+    let asked: Vec<_> = (0..3).map(|i| &shipped[i]["asksAbout"]).collect();
+    assert_eq!(asked, ["changedFiles", "changedFiles", "claims"]);
     assert_eq!(shipped[0]["definition"], Value::Null);
     assert!(shipped[1]["definition"]["text"].is_string());
 
