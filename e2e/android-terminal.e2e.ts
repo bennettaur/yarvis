@@ -9,6 +9,8 @@ import { type CDPSession, expect, type Page, test } from "@playwright/test";
  */
 
 const ASSETS = join(import.meta.dirname, "../apps/android/app/src/main/assets/terminal");
+/** `scrollback` in terminal.js. */
+const SCROLLBACK = 5000;
 const ORIGIN = "https://terminal.test";
 const TYPES: Record<string, string> = { html: "text/html", js: "text/javascript", css: "text/css" };
 
@@ -254,10 +256,9 @@ test("scrolling keeps the selection, even when a tap stops it", async () => {
   await hold(await cell(3, row));
   await up();
   await down({ x: 200, y: 100 });
-  for (let y = 140; y <= 580; y += 40) await move({ x: 200, y });
-  await up();
-  await down({ x: 200, y: 300 });
-  await up();
+  for (let y = 140; y <= 540; y += 40) await move({ x: 200, y });
+  // Sent together, so a slow runner can't let the scroll stop before the tap that stops it.
+  await Promise.all([move({ x: 200, y: 580 }), up(), down({ x: 200, y: 300 }), up()]);
   await expect(page.locator(".handle.end")).toBeHidden();
   expect(await calls("onSelecting")).toEqual([true]);
   expect(await copied()).toBe("keep-this-word");
@@ -275,11 +276,13 @@ test("a selection survives its program redrawing the screen", async () => {
   await expect.poll(() => calls("onSelecting")).toEqual([true, false]);
 });
 
-test("a selection moves with its text", async () => {
-  await output("keep-this-word\r\n");
-  await hold(await cell(3, 0));
+test("a selection moves with its text as the scrollback drops older lines", async () => {
+  await output(`${"\r\n".repeat(20)}keep-this-word\r\n`);
+  await hold(await cell(3, 20));
   await up();
-  await output(`${"\r\n".repeat(60)}later\r\n`);
+  // Enough to drop about half of the 20 lines above the word.
+  const rows = await page.locator(".xterm-rows > div").count();
+  await output(`${"\r\n".repeat(SCROLLBACK + rows - 11)}later`);
   expect(await copied()).toBe("keep-this-word");
 });
 
