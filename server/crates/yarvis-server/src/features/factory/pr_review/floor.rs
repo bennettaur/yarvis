@@ -389,21 +389,27 @@ fn is_git_or_shell(lower: &str) -> bool {
 /// text git was told, or tricked by a NUL byte, into hiding from the
 /// reviewer.
 pub fn is_binary_type(lower: &str) -> bool {
+    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
+    is_media_type(lower) || has_extension(lower, &[ARCHIVES])
+}
+
+/// The binary types that can't hold code: images, fonts, sounds and videos.
+pub fn is_media_type(lower: &str) -> bool {
     const IMAGES: &[&str] = &[
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff", "avif", "heic",
         "psd",
     ];
     const FONTS: &[&str] = &["ttf", "otf", "woff", "woff2", "eot"];
-    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
     const MEDIA: &[&str] = &[
         "mp3", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm", "avi", "mkv",
     ];
-    let Some((_, ext)) = file_name(lower).rsplit_once('.') else {
-        return false;
-    };
-    [IMAGES, FONTS, ARCHIVES, MEDIA]
-        .iter()
-        .any(|kind| kind.contains(&ext))
+    has_extension(lower, &[IMAGES, FONTS, MEDIA])
+}
+
+fn has_extension(lower: &str, kinds: &[&[&str]]) -> bool {
+    file_name(lower)
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| kinds.iter().any(|kind| kind.contains(&ext)))
 }
 
 /// Compiled or packaged code: what runs can't be read from the diff, whether

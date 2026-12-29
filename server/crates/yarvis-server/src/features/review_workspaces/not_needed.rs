@@ -4,14 +4,13 @@
 //! running it again starts the agent anyway. The malicious-intent check has no
 //! such rules: a backdoor in plain code sets nothing off.
 
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::patch_files::{PatchIndexEntry, bulk_kind};
+use super::patch_files::PatchIndexEntry;
 use super::verification::ReportSection;
-use crate::features::factory::pr_review::is_binary_type;
+use crate::features::factory::pr_review::{is_lockfile, is_media_type};
 
 /// Files whose change can break a deploy or a rollback, whatever they contain.
 static ROLLOUT_PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -107,22 +106,34 @@ static PROMPT_PATH: LazyLock<Regex> = LazyLock::new(|| {
         | prompt[^/]*\.(md|markdown|txt|ya?ml|j2|jinja2?)$
         | (^|/)(\.claude|claude-plugins|commands|routines|llms?|ai)/(.*/)?[^/]+\.(md|markdown)$
         | (^|/)(AGENTS|CLAUDE|GEMINI|SKILL|copilot-instructions)(\.local)?\.md$
-        | \.mdc$ | (^|/)\.cursorrules$",
+        | \.mdc$
+        | (^|/)\.(cursor|windsurf|cline)rules$
+        | (^|/)\.(cursor|codex|clinerules)/",
     )
     .expect("prompt path pattern")
 });
 
-/// Pages written for people wherever they are.
+/// Pages written for people even in a folder of prompts, in any language.
+static READ_ME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(^|/)(README|CHANGELOG)([._-][a-z]{2}([_-][a-z]{2,4})?)?\.(md|markdown|rst|adoc)$",
+    )
+    .expect("read me pattern")
+});
+
+/// Pages written for people anywhere but in a folder of prompts, where
+/// `support.md` can be a command.
 static NAMED_DOC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)
-        (^|/)(README|CHANGELOG|CHANGES|HISTORY|CONTRIBUTING|LICEN[CS]E|NOTICE|AUTHORS|CODE_OF_CONDUCT|SECURITY|SUPPORT|ROADMAP)([._-][^/]*)?\.(md|markdown)$
+        (^|/)(CHANGES|HISTORY|CONTRIBUTING|LICEN[CS]E|NOTICE|AUTHORS|CODE_OF_CONDUCT|SECURITY|SUPPORT|ROADMAP)([._-][a-z]{2}([_-][a-z]{2,4})?)?\.(md|markdown)$
         | \.(rst|adoc)$",
     )
     .expect("named doc pattern")
 });
 
-/// Any other Markdown can be text a model reads, so it is scanned like code.
+/// Markdown in a docs folder, which is skipped unless its path looks like a prompt.
+/// Markdown anywhere else can be text a model reads, so it is scanned like code.
 static DOCS_FOLDER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(^|/)(docs?|documentation)/.*\.(md|markdown)$").expect("docs folder pattern")
 });
@@ -193,15 +204,16 @@ fn is_service_line(line: &str) -> bool {
 }
 
 fn is_prompt(path: &str) -> bool {
-    PROMPT_PATH.is_match(path) && !NAMED_DOC.is_match(path)
+    PROMPT_PATH.is_match(path) && !READ_ME.is_match(path)
 }
 
 /// Whether a file runs nothing and no model reads it: a doc page, or a lockfile
 /// full of download links.
 fn calls_nothing(path: &str) -> bool {
-    NAMED_DOC.is_match(path)
-        || (DOCS_FOLDER.is_match(path) && !is_prompt(path))
-        || bulk_kind(path, &BTreeSet::new(), false) == Some("lockfile")
+    let doc = [&READ_ME, &NAMED_DOC, &DOCS_FOLDER]
+        .iter()
+        .any(|p| p.is_match(path));
+    (doc && !is_prompt(path)) || is_lockfile(path)
 }
 
 /// Whether anything in a PR's diff calls another service or a model.
@@ -247,10 +259,10 @@ fn services_not_needed(signs: &ServiceSigns, outside_author: bool) -> Option<&'s
 
 /// Whether the rules saw the whole diff. They can't rule anything out from a
 /// patch that was cut off, too large or too slow to read, or from a source file git
-/// calls binary because it holds a NUL byte. An image or a font holds nothing they
-/// look for.
+/// calls binary because it holds a NUL byte, or from an archive, which can hold code.
+/// An image, a font, a sound or a video holds nothing they look for.
 pub fn all_read(index: &[PatchIndexEntry]) -> bool {
-    let harmless = |path: &str| is_binary_type(&path.to_lowercase());
+    let harmless = |path: &str| is_media_type(&path.to_lowercase());
     !index.iter().any(|e| {
         let harmless_binary =
             e.binary && harmless(&e.path) && e.old_path.as_deref().is_none_or(harmless);
@@ -522,6 +534,14 @@ mod tests {
             "src/llm/triage.md",
             "src/ai/rules.md",
             "docs/prompts/triage.md",
+            "agents/security-reviewer.md",
+            ".claude/commands/support.md",
+            "prompts/history-summary.md",
+            ".windsurfrules",
+            ".clinerules",
+            ".clinerules/style.txt",
+            ".cursor/rules/api.txt",
+            ".codex/config.toml",
         ] {
             assert!(service_signs(path, "+x"), "{path}");
         }
@@ -575,7 +595,14 @@ mod tests {
                 "README.md",
                 "+Set the API key, then call https://api.example.com.",
             ),
+            ("README.zh-CN.md", "+See https://api.example.com."),
+            ("SECURITY.md", "+Mail security@example.com about a webhook."),
+            (
+                "uv.lock",
+                "+    { url = \"https://files.pythonhosted.org/x.whl\" },",
+            ),
             ("src/agents/README.md", "+Each agent calls Claude."),
+            ("prompts/README.fr.md", "+Chaque prompt appelle Claude."),
             ("packages/ai/CHANGELOG.md", "+- Retry a timeout."),
             ("src/features/notes.md", "+Totals are rounded up."),
             (
@@ -635,6 +662,8 @@ mod tests {
         assert!(!all_read(&[read.clone(), entry("src/b.ts", false, slow)]));
         // Git calls a source file binary when it holds a NUL byte.
         assert!(!all_read(&[read, entry("src/b.ts", false, Some("binary"))]));
+        let archive = entry("assets/lib.zip", false, Some("binary"));
+        assert!(!all_read(&[archive]));
         let was_code = PatchIndexEntry {
             old_path: Some("src/b.ts".into()),
             ..image
