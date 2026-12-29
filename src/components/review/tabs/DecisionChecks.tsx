@@ -35,12 +35,12 @@ function coverage(result: DecisionCheckResult): string {
     parts.push(`${skippedLockfiles} ${skippedLockfiles === 1 ? "lockfile" : "lockfiles"} skipped`);
   }
   const nothingJudged = files.length + passedFiles === 0;
-  if (parts.length === 0) return nothingJudged ? "No changed file matches its paths." : "";
+  if (parts.length === 0) return nothingJudged ? "No changed file was judged." : "";
   return `Files: ${parts.join(", ")}${nothingJudged ? ", so nothing was judged" : ""}.`;
 }
 
 /**
- * The repo's own yes/no checks, answered by the decision model. Its own card
+ * The repo's yes/no checks, answered by the decision model. Its own card
  * below the report, because the answers are advice on trial: they never reach
  * the report or its verdict. A repo with no checks shows nothing.
  */
@@ -144,8 +144,8 @@ export default function DecisionChecks({
         </span>
       </div>
       <p className="text-xs text-zinc-500">
-        This repo's own yes/no checks, answered by the decision model from each file's diff. They
-        don't change the report or its verdict.
+        This repo's yes/no checks, answered by the decision model from each file's diff. They don't
+        change the report or its verdict.
         {data.resultModel && ` Judged by ${data.resultModel}.`}
       </p>
       {!data.modelReady && (

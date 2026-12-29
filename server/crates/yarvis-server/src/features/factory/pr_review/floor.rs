@@ -394,16 +394,25 @@ pub fn is_binary_type(lower: &str) -> bool {
         "psd",
     ];
     const FONTS: &[&str] = &["ttf", "otf", "woff", "woff2", "eot"];
-    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
     const MEDIA: &[&str] = &[
         "mp3", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm", "avi", "mkv",
     ];
     let Some((_, ext)) = file_name(lower).rsplit_once('.') else {
         return false;
     };
-    [IMAGES, FONTS, ARCHIVES, MEDIA]
-        .iter()
-        .any(|kind| kind.contains(&ext))
+    is_archive(lower)
+        || [IMAGES, FONTS, MEDIA]
+            .iter()
+            .any(|kind| kind.contains(&ext))
+}
+
+/// The PR review floor lets one through, since an archive runs nothing by
+/// itself. Decision checks report one, since it can hold code they can't read.
+pub fn is_archive(lower: &str) -> bool {
+    const ARCHIVES: [&str; 8] = ["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
+    file_name(lower)
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ARCHIVES.contains(&ext))
 }
 
 /// Compiled or packaged code: what runs can't be read from the diff, whether
@@ -725,10 +734,11 @@ mod tests {
             "M\tsrc/a.rs",
             "M\tdata/blob.custom",
             "M\tlogo.png",
+            "M\tdata.zip",
             "M\tlib/x.WASM",
         ]);
         let binary = binary_paths(
-            "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tlib/x.WASM\0",
+            "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tdata.zip\0-\t-\tlib/x.WASM\0",
         );
         let flag = flag_of(&changes, &binary, false).unwrap();
         assert!(
@@ -737,7 +747,10 @@ mod tests {
             ),
             "{flag}"
         );
-        assert!(!flag.contains("logo.png"), "{flag}");
+        assert!(
+            !flag.contains("logo.png") && !flag.contains("data.zip"),
+            "{flag}"
+        );
         assert!(
             flag.contains("compiled or packaged code (lib/x.WASM)"),
             "{flag}"

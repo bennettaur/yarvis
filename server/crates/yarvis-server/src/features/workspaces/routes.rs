@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::brief::{ResolveBriefInput, resolve_workspace_brief};
+use super::builtin_checks::{BUILT_IN_CHECKS, BuiltInCheck};
 use super::decision_checks::{DecisionCheck, normalize_decision_checks};
 use super::env_file::{fill_env_file, remove_env_file};
 use super::env_template::{self, EnvTemplate, check_env_path, check_ttl};
@@ -144,6 +145,7 @@ pub fn repos_router() -> Router<AppState> {
             "/{id}",
             get(get_repo).patch(update_repo).delete(delete_repo),
         )
+        .route("/builtin-decision-checks", get(built_in_decision_checks))
         .route("/env-template/check", post(check_env_template))
         .route("/{id}/branches", get(list_repo_branches))
         .route("/{id}/signed-approval", put(set_signed_approval))
@@ -151,6 +153,11 @@ pub fn repos_router() -> Router<AppState> {
 
 async fn list_repos(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     Ok(Json(json!(service::list_repos(db(&state)?).await?)))
+}
+
+/// The decision checks Yarvis ships, for the repo forms to offer.
+async fn built_in_decision_checks() -> Json<&'static [BuiltInCheck]> {
+    Json(BUILT_IN_CHECKS)
 }
 
 fn non_empty(value: Option<String>, field: &str) -> ApiResult<Option<String>> {

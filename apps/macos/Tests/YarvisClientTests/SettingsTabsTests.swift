@@ -251,6 +251,15 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
         #expect(r.body == .object(["template": .string("PORT=3000\nKEY=x")]))
     }
 
+    @Test func listsTheBuiltInDecisionChecks() async throws {
+        let (c, id) = client(200, #"[{"id":"a","name":"A","description":"d","definition":{"label":"L","text":"T"}}]"#)
+        let found = try await c.builtInDecisionChecks()
+        #expect(found == [BuiltInDecisionCheck(id: "a", name: "A", description: "d",
+                                               definition: .init(label: "L", text: "T"))])
+        let r = try sent(id)
+        #expect(r.method == "GET" && r.path == "/api/sidecar/api/repos/builtin-decision-checks")
+    }
+
     @Test func aSpecialistTrialLeavesOutEmptyOptions() async throws {
         let (c, id) = client(200, #"{"choice":"yes","reason":"fits","model":{"provider":"p","model":"m"},"elapsedMs":12}"#)
         let result = try await c.tryDecision(DecisionTrial(specialist: "safe-call", input: "x", options: []))

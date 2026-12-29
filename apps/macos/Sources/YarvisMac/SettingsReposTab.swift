@@ -143,6 +143,7 @@ private struct RepoEditor: View {
         .padding(12)
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
         .task(id: model.draft?.envTemplate) { await model.checkEnvTemplate() }
+        .task { await model.loadBuiltInChecks() }
     }
 
     private var factoryIdentity: some View {
@@ -207,14 +208,31 @@ private struct RepoEditor: View {
         }
     }
 
-    /// The repo's own yes/no checks, which the decision model answers from the Verification tab.
+    /// The repo's yes/no checks, which the decision model answers from the Verification tab.
     private var decisionChecks: some View {
         let checks = model.draft?.decisionChecks ?? []
         return VStack(alignment: .leading, spacing: 6) {
             Text("DECISION CHECKS (EXPERIMENTAL)").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text("Yes/no questions the decision model answers about a PR, one changed file at a time, when you run them from its Verification tab. \"Yes\" means the change breaks the rule. They don't affect the verification report. A cloud decision model is sent the changed code.")
+            Text("Yes/no questions the decision model answers about a PR, one changed file at a time, when you run them from its Verification tab. Each is asked about every changed file, so say in the question which files it is about. Images, fonts, media and lockfiles are skipped, except that Malicious intent reads lockfiles. \"Yes\" means the change breaks the rule. They don't affect the verification report. A cloud decision model is sent the changed code.")
                 .font(.caption).foregroundStyle(.secondary)
-            ForEach(checks.indices, id: \.self) { i in
+            if let error = model.builtInChecksError { ErrorLine(text: "Couldn't load the built-in checks: \(error)") }
+            if let shipped = model.builtInChecks {
+                ForEach(shipped) { check in
+                    builtInCheck(check, draft: checks.first { $0.builtin == check.id })
+                }
+                ForEach(checks.unknown(to: shipped), id: \.builtin) { check in
+                    VStack(alignment: .leading, spacing: 4) {
+                        builtInSwitch(check.name, "Added by a newer version of Yarvis. This version uses the wording saved with it.",
+                                      isOn: !check.off) { model.draft?.decisionChecks.toggle(id: check.builtin ?? "") }
+                        if check.off {
+                            offNote("Once you save with this off, this version of Yarvis can't turn it back on.")
+                        }
+                    }
+                    .padding(8)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                }
+            }
+            ForEach(checks.indices.filter { checks[$0].builtin == nil }, id: \.self) { i in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         TextField("Check name", text: decisionCheck(i, \.name), prompt: Text("No tokens in logs"))
@@ -224,16 +242,58 @@ private struct RepoEditor: View {
                     BorderedEditor(text: decisionCheck(i, \.question),
                                    placeholder: "Does this change write an access token or password to a log?")
                         .accessibilityLabel("Question")
-                    BorderedEditor(text: decisionCheck(i, \.paths),
-                                   placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file.",
-                                   monospaced: true)
-                        .accessibilityLabel("Paths")
                 }
                 .padding(8)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
             }
             Button("Add check") { model.draft?.decisionChecks.append(DecisionCheckDraft()) }.controlSize(.small)
         }
+    }
+
+    /// A check Yarvis ships, with its switch and, once on, what can be changed.
+    private func builtInCheck(_ shipped: BuiltInDecisionCheck, draft: DecisionCheckDraft?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            builtInSwitch(shipped.name, shipped.description, isOn: draft?.off == false) {
+                model.draft?.decisionChecks.toggle(shipped)
+            }
+            if let draft, draft.off, draft.hasEdits {
+                offNote("Saving with this off removes your edits to it.")
+            }
+            if let draft, !draft.off {
+                if let definition = shipped.definition {
+                    LabeledField(label: definition.label) {
+                        BorderedEditor(text: Binding(
+                            get: { model.draft?.decisionChecks.switchedOn(shipped.id)?.definition ?? definition.text },
+                            set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.definition = own } }),
+                            placeholder: "Blank uses Yarvis's definition.")
+                            .accessibilityLabel("\(shipped.name): \(definition.label)")
+                    }
+                    if draft.definition != nil {
+                        Button("Use Yarvis's definition") {
+                            model.draft?.decisionChecks.edit(shipped.id) { $0.definition = nil }
+                        }
+                        .buttonStyle(.link).font(.caption)
+                    }
+                }
+            }
+        }
+        .padding(8)
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+    }
+
+    private func offNote(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.orange).padding(.leading, 20)
+    }
+
+    private func builtInSwitch(_ name: String, _ description: String, isOn: Bool,
+                               toggle: @escaping () -> Void) -> some View {
+        Toggle(isOn: Binding(get: { isOn }, set: { _ in toggle() })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name)
+                SettingsHint(description)
+            }
+        }
+        .toggleStyle(.checkbox)
     }
 
     /// A removed row's fields can be read once more before the list redraws.

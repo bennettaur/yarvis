@@ -93,8 +93,19 @@ export type RepoPlaybooks = Partial<Record<PlaybookKey, string>>;
 export interface DecisionCheck {
   name: string;
   question: string;
-  /** Globs from the repo's root; empty covers every changed file. */
-  paths: string[];
+  /** The built-in check this is. The server fills in its name and question. */
+  builtin?: string;
+  /** The user's own definition; without one the built-in uses Yarvis's. */
+  definition?: string;
+}
+
+/** A decision check Yarvis ships, off until turned on for a repo. */
+export interface BuiltInDecisionCheck {
+  id: string;
+  name: string;
+  description: string;
+  /** The part of its question a repo can replace; null when there is none. */
+  definition: { label: string; text: string } | null;
 }
 
 /** A repo yarvis manages a primary clone + worktrees for. */
@@ -301,6 +312,12 @@ async function readError(res: Response, action: string): Promise<never> {
 export async function listRepos(): Promise<Repo[]> {
   const res = await sidecarFetch("/api/repos");
   if (!res.ok) return readError(res, "list repos");
+  return res.json();
+}
+
+export async function listBuiltInDecisionChecks(): Promise<BuiltInDecisionCheck[]> {
+  const res = await sidecarFetch("/api/repos/builtin-decision-checks");
+  if (!res.ok) return readError(res, "list built-in decision checks");
   return res.json();
 }
 

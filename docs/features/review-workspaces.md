@@ -1199,37 +1199,50 @@ that needs more the same way.
 
 ### Decision checks (experimental)
 
-Decision checks are yes/no questions you write for a repo, such as "Does this
-change write an access token or password to a log?". The
+Decision checks are yes/no questions about a repo's PRs, such as "Does this
+change write an access token or password to a log?". You write your own, and can
+turn on the ones [built into Yarvis](#built-in-decision-checks). The
 [decision model](assistant.md#decision-specialists) answers them. They are on
 trial, so they are kept apart from the report: an answer never changes a
 section, a finding or the verdict.
 
-Write them under **Settings → Repositories → Decision checks**. Each has a
-name, a question where "yes" means the change breaks the rule, and optional
-path patterns such as `src/**/*.ts`. With no patterns it covers every changed
-file. Checks are read only from these settings, never from the PR.
+Set them up under **Settings → Repositories → Decision checks**. Each has a
+name and a question where "yes" means the change breaks the rule. Every check
+is asked about every changed file, so say in the question which files it is
+about, such as "Does this change a database migration without a rollback?".
+Images, fonts, media and lockfiles are skipped, except that the built-in
+**Malicious intent** reads lockfiles. The model is told to answer no for a file
+the question isn't about. Checks are read only from these settings, never from
+the PR.
+
+Path patterns saved by an earlier version of Yarvis are ignored, and answers
+given with them show **Not run**. If a check relied on one, name those files in
+its question.
 
 A repo with checks has a **Decision checks** card below the report on the
 **Verification** tab. Nothing runs until you click **Run**: not a report run,
 and not review prep. Yarvis asks each question about one changed file at a
-time. A check takes the worst answer any file got:
+time, so a run costs one question per check per changed file, and more for a
+file whose change is too big to send at once. A check reads only the files the
+PR changes, never the rest of the repo. It takes the worst answer any file got:
 
 - **Failed**: the model says the rule is broken in at least one file.
-- **Not judged**: a call failed or timed out, a change was too big to send, git
-  reads the file as binary, the PR changes a submodule the check covers, or no
-  changed file could be judged. It is never counted as a pass.
+- **Not judged**: a call failed or timed out, a change was too big to send, the
+  check's question was too long, git reads the file as binary (an archive or a
+  compiled file, for example), the PR moves a submodule, or no changed file could
+  be judged. It is never counted as a pass.
 - **Unsure**: the model couldn't tell. For a model that gives a probability,
   that is anything between 20% and 80%.
 - **Passed**: the model says no for every file it was asked about.
 
 Some models give a probability of "yes", shown beside the file. Others give a
-short reason instead. Images, fonts, archives and media are skipped. So are
-lockfiles such as `Cargo.lock`, unless one of the check's patterns names the
-file, like `**/Cargo.lock`. A pattern such as `**` or `*.lock` doesn't count.
-The card says how many files were skipped.
+short reason instead. Images, fonts and media are skipped. So are lockfiles such
+as `Cargo.lock`, except by the built-in **Malicious intent** check. A code file
+renamed to a lockfile's name is still judged. The card says how many files were
+skipped.
 
-A check you change shows **Not run** until you run it again. Answers from an
+A check you change shows **Not run** until you run it again. So does a built-in
+one whose wording changes when you update Yarvis. Answers from an
 earlier commit are marked **older head**. Answers from before the PR's merge
 base changed, after a retarget for example, are marked **older base**.
 
@@ -1237,12 +1250,8 @@ The model never sees the whole PR. A big change to one file is sent in parts,
 so a rule that only two distant edits break together can be missed. The parts
 are smaller for a custom provider, unless it is a System One one.
 
-What changed inside a submodule isn't in the PR's diff, so it can't be judged.
-A check with no patterns covers every submodule. Otherwise a pattern has to
-match the submodule's folder or name it on the way to its files, like
-`vendor/lib/**` or `vendor/*/**`. One for a kind of file, like `**/*.ts`, names
-no folder, so it doesn't cover submodules. Give each folder a pattern of its
-own: `{src/**,vendor/lib/**}` doesn't cover the submodule either.
+What changed inside a submodule isn't in the PR's diff, so it can't be judged. A
+PR that moves one leaves every check **Not judged**, unless a file fails it.
 
 A run has no time limit, so a slow local model can take as long as it needs.
 Each call gets 10 minutes. A file whose call times out, or that the model is
@@ -1260,6 +1269,51 @@ off the start of a request without an error.
 
 With no decision model set up, the card says so and **Run** is off. A cloud
 decision model is sent the changed code; a local one keeps it on your machine.
+
+#### Built-in decision checks
+
+Yarvis comes with two checks, listed above your own in the same settings. Both
+are off until you switch them on for a repo.
+
+- **Malicious intent** asks whether a change looks like it does harm on
+  purpose: a backdoor, a sign-in or permission check taken out, secrets sent
+  somewhere new, a hidden or encoded payload, a program downloaded and run, data
+  destroyed, tampered tests, a poisoned build or CI step, agent instructions that
+  tell an AI to do harm, or text telling a reviewer what to say. The model is told that
+  comments and names in the change are the author's words and never evidence
+  that it is safe. Images, fonts and media are skipped, so something hidden in one
+  of those isn't caught. It is the only check that judges lockfiles, since a
+  swapped dependency can show up only there. A lockfile change too big to send is
+  **Not judged**, so a PR with a big one won't pass this check. Neither will a PR
+  that changes an archive. A custom provider that isn't a System One one gets
+  small requests, and this check's instructions take up over half of each. That
+  leaves about 3.2 KB for one stretch of changes. A longer one, such as a new
+  file over that size, is **Not judged**.
+  This is separate from the report's own **Malicious intent** check: here the
+  decision model reads one file at a time, and its answer never reaches the
+  report. A pass doesn't prove a PR is safe, since the model can be wrong.
+- **Low-value tests** asks whether a change adds or edits a test that is low
+  value. You decide what that means. Yarvis's definition covers a test that
+  asserts only what a mock returns, can't fail, repeats the implementation,
+  checks only that something was called or didn't throw when there is a result
+  it could check, or has a name that claims a case it doesn't test. It also
+  judges tests that sit inside a source file, as Rust unit tests often do. The
+  model is told to answer no for a file whose change touches no test. The check
+  can still be **Not judged**, for a file too big to send, for example.
+
+You can edit the definition of Low-value tests. A blank one means Yarvis's, and
+**Use Yarvis's definition** goes back to the original. What you haven't edited
+follows the app, so its wording can improve when you update. Switching a check
+off and saving drops your edits to it.
+
+A check of your own can't have the same name as a built-in you switch on.
+
+If you run several versions of Yarvis on one database, a version without
+built-in checks asks them with the wording last saved, and skips lockfiles even
+for Malicious intent. If you save a repo's settings there, even to change
+something else, its built-ins become ordinary checks of your own: they keep that
+wording and stop following the app. To undo that, remove them and switch the
+built-ins on again.
 
 ### Flow diagram
 

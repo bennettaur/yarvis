@@ -389,12 +389,30 @@ async fn saves_a_repos_decision_checks_and_keeps_them_when_an_edit_leaves_them_o
     let repo = widget(&api).await;
     assert_eq!(repo["decisionChecks"], json!([]));
     let path = format!("/api/repos/{}", repo["id"].as_str().unwrap());
-    let check = json!({ "name": "Logs", "question": "Does it log a token?", "paths": ["src/**"] });
+    // An older Mac app can't read a repo whose checks have no `paths`.
+    let check = json!({ "name": "Logs", "question": "Does it log a token?", "paths": [] });
+    let with = |paths: Value| {
+        let (name, question) = (&check["name"], &check["question"]);
+        json!([{ "name": name, "question": question, "paths": paths }])
+    };
 
-    let (_, set) = api
-        .call("PATCH", &path, Some(json!({ "decisionChecks": [check] })))
-        .await;
+    // As a version with path patterns stored it.
+    sqlx::query("UPDATE repos SET decision_checks = $1")
+        .bind(with(json!(["src/**"])))
+        .execute(api.db())
+        .await
+        .unwrap();
+    let (_, listed) = api.call("GET", "/api/repos", None).await;
+    assert_eq!(listed[0]["decisionChecks"], json!([check]), "{listed}");
+
+    let sent = json!({ "decisionChecks": with(json!(["docs/**"])) });
+    let (_, set) = api.call("PATCH", &path, Some(sent)).await;
     assert_eq!(set["decisionChecks"], json!([check]));
+    let stored: Value = sqlx::query_scalar("SELECT decision_checks FROM repos")
+        .fetch_one(api.db())
+        .await
+        .unwrap();
+    assert_eq!(stored, json!([check]));
     let (_, renamed) = api
         .call("PATCH", &path, Some(json!({ "name": "renamed" })))
         .await;
@@ -408,6 +426,59 @@ async fn saves_a_repos_decision_checks_and_keeps_them_when_an_edit_leaves_them_o
         .call("PATCH", &path, Some(json!({ "decisionChecks": [] })))
         .await;
     assert_eq!(cleared["decisionChecks"], json!([]));
+}
+
+#[tokio::test]
+async fn turns_on_a_built_in_decision_check_by_its_id() {
+    let (api, _root) = api().await;
+    let (status, shipped) = api
+        .call("GET", "/api/repos/builtin-decision-checks", None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{shipped}");
+    let ids: Vec<_> = shipped
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| &c["id"])
+        .collect();
+    assert_eq!(ids, ["malicious-intent", "low-value-tests"]);
+    assert_eq!(shipped[0]["definition"], Value::Null);
+    assert!(shipped[1]["definition"]["text"].is_string());
+
+    let path = format!("/api/repos/{}", widget(&api).await["id"].as_str().unwrap());
+    let save = async |checks: Value| {
+        api.call("PATCH", &path, Some(json!({ "decisionChecks": checks })))
+            .await
+    };
+    let id_only = json!({ "name": "", "question": "", "builtin": "low-value-tests" });
+    let (status, saved) = save(json!([id_only])).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let stored = &saved["decisionChecks"][0];
+    assert_eq!(stored["name"], "Low-value tests");
+    let question = stored["question"].as_str().unwrap();
+    assert!(question.contains(shipped[1]["definition"]["text"].as_str().unwrap()));
+    assert_eq!(stored.get("definition"), None);
+
+    let unknown = json!({ "name": "Later", "question": "Any?", "paths": [], "builtin": "later" });
+    let (status, error) = save(json!([unknown])).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{error}");
+    let (status, _) = api
+        .call(
+            "POST",
+            "/api/repos",
+            Some(json!({ "cloneUrl": "git@github.com:o/other.git", "decisionChecks": [unknown] })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // One a newer version stored survives a save from this one.
+    sqlx::query("UPDATE repos SET decision_checks = $1")
+        .bind(json!([unknown]))
+        .execute(api.db())
+        .await
+        .unwrap();
+    let (status, kept) = save(json!([unknown, id_only])).await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["decisionChecks"][0], unknown);
 }
 
 #[tokio::test]

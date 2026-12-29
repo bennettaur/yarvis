@@ -1,7 +1,7 @@
 import SwiftUI
 import YarvisClient
 
-/// The repo's own yes/no checks, answered by the decision model. Below the
+/// The repo's yes/no checks, answered by the decision model. Below the
 /// report, because the answers are advice on trial: they never reach the
 /// report or its verdict. A repo with no checks shows nothing.
 struct ReviewDecisionChecks: View {
@@ -20,7 +20,7 @@ struct ReviewDecisionChecks: View {
     private func card(_ state: DecisionChecksState) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             header(state)
-            Text("This repo's own yes/no checks, answered by the decision model from each file's diff. They don't change the report or its verdict."
+            Text("This repo's yes/no checks, answered by the decision model from each file's diff. They don't change the report or its verdict."
                 + (state.resultModel.map { " Judged by \($0)." } ?? ""))
                 .font(.caption).foregroundStyle(.secondary)
             if !state.modelReady {
