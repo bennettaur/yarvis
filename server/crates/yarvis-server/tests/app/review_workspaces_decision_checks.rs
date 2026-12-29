@@ -848,6 +848,21 @@ async fn a_claim_is_asked_about_with_the_code_cited_for_it() {
 }
 
 #[tokio::test]
+async fn a_probability_is_asked_whether_the_claim_is_unsupported() {
+    let checks = Checks::new("systemone", claims_check()).await;
+    let items = json!([claim("Exports b", "verified", "src/a.ts", 2)]);
+    checks.ledger(&checks.head().await, items).await;
+    checks.model.probabilities(json!({ "breaksRule": 0.95 }));
+    let result = checks.result().await;
+    assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["files"][0]["claim"], "Exports b");
+    assert_eq!(result["files"][0]["probability"], 0.95);
+    let call = checks.model.calls()[0].to_string();
+    assert!(call.contains("does not support the claim"), "{call}");
+    assert!(!call.contains("breaks the rule"), "{call}");
+}
+
+#[tokio::test]
 async fn a_claim_about_a_deleted_file_is_judged_by_what_was_removed() {
     let checks = Checks::on(Env::new().await, "ollama", claims_check()).await;
     let items = json!([claim("Drops the doc", "partial", "docs/gone.md", 1)]);

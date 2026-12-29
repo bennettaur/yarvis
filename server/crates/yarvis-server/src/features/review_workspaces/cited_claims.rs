@@ -22,7 +22,8 @@ use crate::features::fencing::fence;
 /// for most functions; the model is told that it sees an excerpt.
 const LINES_AROUND: usize = 40;
 
-const NO_LEDGER: &str = "this PR has no claim ledger for its current commit and description: run the report's Claim ledger check first";
+const NO_LEDGER: &str =
+    "this PR has no up-to-date claim ledger: run the report's Claim ledger check first";
 const UNREADABLE_LEDGER: &str =
     "the claim ledger couldn't be read: run the report's Claim ledger check again first";
 const NO_SUPPORTED_CLAIM: &str =
@@ -32,7 +33,8 @@ const TOO_BIG: &str = "the claim and its code are too big for the decision model
 /// A PR's newest claim ledger.
 pub struct Ledger {
     pub run_id: String,
-    /// Whether it holds at the PR's head and read the PR's current description.
+    /// Whether it holds at the PR's head, and wasn't made from a draft
+    /// description the PR didn't open with.
     pub current: bool,
     claims: Value,
 }

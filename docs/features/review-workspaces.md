@@ -1342,8 +1342,9 @@ shown when it wouldn't fit the model.
 
 **Not judged** covers a few more cases here, and none counts as a pass:
 
-- The PR has no claim ledger, or its ledger is for an earlier commit or an
-  older description.
+- The PR has no claim ledger, or its ledger is for an earlier commit, or it was
+  made before the PR opened from a description the PR didn't open with. Editing
+  the description later doesn't put a ledger out of date.
 - The ledger found support for none of the claims.
 - The ledger left out some of the PR's claims, for example because it takes at
   most 12. A row says how many. The rest are still checked.

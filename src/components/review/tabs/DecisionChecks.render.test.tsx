@@ -147,7 +147,7 @@ describe("DecisionChecks", () => {
     await waitFor(() => host.querySelectorAll("li").length > 0, "the checks");
     const rows = [...host.querySelectorAll("section > ul > li")].map((li) => li.textContent);
     expect(rows[0]).toContain("Failed");
-    expect(rows[0]).toContain("93%");
+    expect(host.querySelector('[title*="breaks the rule"]')?.textContent).toBe("93%");
     expect(rows[0]).toContain("Logs the token.");
     expect(rows[1]).toContain("Unsure");
     expect(rows[2]).toContain("Not judged");
@@ -215,6 +215,7 @@ describe("DecisionChecks", () => {
     expect(rows[1]).toContain("Not judged");
     expect(rows[1]).toContain("run the Claim ledger check first");
     expect(rows[1]).not.toContain("No changed file");
+    expect(rows[1]).not.toContain("Claims:");
     button(host, "src/a.ts:4")?.click();
     expect(opened).toEqual(["src/a.ts:4"]);
   });
