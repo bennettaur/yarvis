@@ -106,7 +106,8 @@ bun run dev:server <name>         # a second server + web app with its own
                                   #   database, settings and vault; see
                                   #   docs/development.md
 bun run e2e                       # yarvis-server + the built UI in Chromium,
-                                  #   signing in with computed TOTP codes;
+                                  #   signing in with computed TOTP codes, and
+                                  #   the Android terminal page's touch gestures;
                                   #   needs `bun run build` and the server
                                   #   built first, TEST_DATABASE_URL and psql
 bun run demo                      # screenshots + video of the real UI in

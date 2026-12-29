@@ -408,6 +408,7 @@
       endDrag();
     } else if (touchY !== null && !moved && term.hasSelection()) {
       e.preventDefault();
+      // A tap that only stops the scrolling keeps it, so you can scroll to the far handle.
       if (!stoppedFling) term.clearSelection();
     } else if (touchY !== null && !moved) {
       term.focus();
@@ -469,6 +470,7 @@
       term.clearSelection();
     },
     selectAll() {
+      // No anchor: xterm's own select all always covers whatever the scrollback holds.
       releaseAnchor();
       term.selectAll();
     },

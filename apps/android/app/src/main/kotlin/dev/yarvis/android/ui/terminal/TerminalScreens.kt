@@ -172,7 +172,10 @@ private fun clipboardText(context: Context): String? =
         ?.takeIf { it.isNotEmpty() }
 
 private fun copyToClipboard(context: Context, text: String) {
-    if (text.isEmpty()) return
+    if (text.isBlank()) {
+        Toast.makeText(context, "Nothing to copy.", Toast.LENGTH_SHORT).show()
+        return
+    }
     try {
         context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
     } catch (_: RuntimeException) {

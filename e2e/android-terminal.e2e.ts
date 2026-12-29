@@ -120,6 +120,16 @@ test("a long press selects the word under the finger, and copying it ends the se
   expect(await calls("onSelecting")).toEqual([true, false]);
   await expect(page.locator(".handle.end")).toBeHidden();
   expect(await calls("onTap")).toEqual([]);
+  expect(await calls("onLongPress")).toHaveLength(1);
+});
+
+test("cancelling ends the selection and copies nothing", async () => {
+  await output("hello world\r\n");
+  await hold(await cell(2, 0));
+  await up();
+  await page.evaluate(() => window.yarvis.clearSelection());
+  await expect.poll(() => calls("onSelecting")).toEqual([true, false]);
+  expect(await calls("onCopy")).toEqual([]);
 });
 
 test("a word that wraps onto the next line is copied whole", async () => {
@@ -190,17 +200,88 @@ test("both handles are drawn over the selection", async () => {
   }
 });
 
+/** The numbers of the `line-N` lines last copied. The first can start partway through its line. */
+async function copiedLines() {
+  return String(await copied())
+    .split("\n")
+    .map((line) => Number(line.split("-").pop()));
+}
+
+const consecutive = (lines: number[]) => lines.every((n, i) => i === 0 || n === lines[i - 1] + 1);
+const lineAt = async (row: number) =>
+  Number((await page.locator(".xterm-rows > div").nth(row).innerText()).trim().split("-").pop());
+
 for (const row of [0, 5]) {
   test(`dragging past the top from row ${row} scrolls back and keeps selecting`, async () => {
     await output(Array.from({ length: 200 }, (_, i) => `line-${i}`).join("\r\n"));
+    const pressed = await lineAt(row);
     const at = await cell(2, row);
     await hold(at);
     await move({ x: at.x, y: -20 });
     await expect(page.locator(".xterm-rows")).toContainText("line-140");
     await up();
-    expect(String(await copied()).split("\n").length).toBeGreaterThan(10);
+    const lines = await copiedLines();
+    expect(lines.length).toBeGreaterThan(10);
+    expect(consecutive(lines)).toBe(true);
+    expect(lines.pop()).toBe(pressed);
   });
 }
+
+test("dragging past the bottom scrolls forward and keeps selecting", async () => {
+  await output(Array.from({ length: 200 }, (_, i) => `line-${i}`).join("\r\n"));
+  await down({ x: 200, y: 100 });
+  for (let y = 120; y <= 580; y += 20) await move({ x: 200, y });
+  await page.waitForTimeout(150); // Lifting a still finger, so the scroll doesn't carry on.
+  await up();
+  await expect(page.locator(".xterm-rows")).not.toContainText("line-199");
+  const pressed = await lineAt(5);
+  // Past the end of the text, so the line it stops on is copied whole.
+  await hold(await cell(2, 5));
+  await move({ x: 200, y: 640 });
+  await expect(page.locator(".xterm-rows")).toContainText("line-185");
+  await up();
+  const lines = await copiedLines();
+  expect(lines.length).toBeGreaterThan(10);
+  expect(consecutive(lines)).toBe(true);
+  expect(lines[0]).toBe(pressed);
+});
+
+test("scrolling keeps the selection, even when a tap stops it", async () => {
+  await output(`${"\r\n".repeat(100)}keep-this-word\r\nlast`);
+  const row = await page
+    .locator(".xterm-rows > div")
+    .evaluateAll((rows) => rows.findIndex((r) => r.textContent?.includes("keep-this-word")));
+  await hold(await cell(3, row));
+  await up();
+  await down({ x: 200, y: 100 });
+  for (let y = 140; y <= 580; y += 40) await move({ x: 200, y });
+  await up();
+  await down({ x: 200, y: 300 });
+  await up();
+  await expect(page.locator(".handle.end")).toBeHidden();
+  expect(await calls("onSelecting")).toEqual([true]);
+  expect(await copied()).toBe("keep-this-word");
+});
+
+test("a selection survives its program redrawing the screen", async () => {
+  await output("\r\n\r\nkeep-this-word\r\nold");
+  await hold(await cell(3, 2));
+  await up();
+  await output("\x1b[2J\x1b[H\r\n\r\nkeep-this-word\r\nnew");
+  expect(await calls("onSelecting")).toEqual([true]);
+  // The redraw replaced the line the selection was tied to, and it still ends with the new one.
+  await output(`${"\r\n".repeat(60)}later`);
+  await page.evaluate(() => window.yarvis.write(btoa("\x1b[3J")));
+  await expect.poll(() => calls("onSelecting")).toEqual([true, false]);
+});
+
+test("a selection moves with its text", async () => {
+  await output("keep-this-word\r\n");
+  await hold(await cell(3, 0));
+  await up();
+  await output(`${"\r\n".repeat(60)}later\r\n`);
+  expect(await copied()).toBe("keep-this-word");
+});
 
 test("selects in a terminal whose size the server decides", async () => {
   await page.goto(`${ORIGIN}/terminal.html?fontSize=16&serverSized=1`);
@@ -222,7 +303,7 @@ test("selects in a full-screen program that tracks the mouse", async () => {
   expect(await calls("onData")).toEqual([]);
 });
 
-test("a selection moves with its text, and ends once the scrollback drops it", async () => {
+test("a selection ends once the scrollback drops its text", async () => {
   await output("keep-this-word\r\n");
   await hold(await cell(3, 0));
   await up();
