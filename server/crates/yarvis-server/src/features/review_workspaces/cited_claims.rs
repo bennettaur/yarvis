@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 use sqlx::PgPool;
 
-use super::agent_context::HUNK_HEADER;
+use super::agent_context::{HUNK_HEADER, numbered_line};
 use super::checklist::newest_claims;
 use super::patch_files::PatchSource;
 use super::verification::answer::{Claim, ClaimStatus, Place};
@@ -22,11 +22,11 @@ use crate::features::fencing::fence;
 const LINES_AROUND: usize = 40;
 
 const NO_LEDGER: &str =
-    "this PR has no claim ledger for its current commit: run the verification report first";
+    "this PR has no claim ledger for its current commit: run the report's Claim ledger check first";
 const UNREADABLE_LEDGER: &str =
-    "the claim ledger couldn't be read: run the verification report again first";
+    "the claim ledger couldn't be read: run the report's Claim ledger check again first";
 const NO_SUPPORTED_CLAIM: &str =
-    "the claim ledger has no verified or partial claim, so there was nothing to ask about";
+    "the claim ledger found support for none of the claims, so there was nothing to ask about";
 const TOO_BIG: &str = "the claim and its code are too big for the decision model";
 
 /// A PR's newest claim ledger.
@@ -60,6 +60,8 @@ pub struct CitedClaims {
     pub run_id: Option<String>,
     /// Never empty: with nothing to ask about it is the reason, for the user.
     pub claims: Result<Vec<CitedClaim>, &'static str>,
+    /// How many of the PR's claims the ledger never matched to its code.
+    pub left_out: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +88,7 @@ pub async fn cited_claims(
         return CitedClaims {
             run_id: None,
             claims: Err(NO_LEDGER),
+            left_out: 0,
         };
     };
     let claims = match serde_json::from_value::<Vec<Claim>>(ledger.claims["items"].clone()) {
@@ -110,6 +113,7 @@ pub async fn cited_claims(
     CitedClaims {
         run_id: Some(ledger.run_id),
         claims,
+        left_out: ledger.claims["claimsNotMatched"].as_u64().unwrap_or(0),
     }
 }
 
@@ -163,51 +167,80 @@ impl CitedClaim {
     }
 }
 
+/// Why the code cited for a claim can't be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unreadable {
+    Line,
+    /// The file can be read, but not what the PR changes in it, so its new
+    /// lines would look old.
+    Changes,
+}
+
 async fn read_code(
     code: &Place,
     test: Option<&Place>,
     worktree: &Path,
     sources: &[PatchSource],
 ) -> Result<Vec<Excerpt>, &'static str> {
-    let mut excerpts = vec![
-        Excerpt::read(code, worktree, sources)
-            .await
-            .ok_or("the line cited for this claim couldn't be read")?,
-    ];
+    let mut excerpts =
+        vec![
+            Excerpt::read(code, worktree, sources)
+                .await
+                .map_err(|why| match why {
+                    Unreadable::Line => "the line cited for this claim couldn't be read",
+                    Unreadable::Changes => {
+                        "the PR's changes to the file cited for this claim couldn't be read"
+                    }
+                })?,
+        ];
     if let Some(test) = test {
         excerpts.push(
             Excerpt::read(test, worktree, sources)
                 .await
-                .ok_or("the test cited for this claim couldn't be read")?,
+                .map_err(|why| match why {
+                    Unreadable::Line => "the test cited for this claim couldn't be read",
+                    Unreadable::Changes => {
+                        "the PR's changes to the test cited for this claim couldn't be read"
+                    }
+                })?,
         );
     }
     Ok(excerpts)
 }
 
-/// A file with what the PR changed in it marked, around the line cited.
+/// The lines of a file around the one cited, with what the PR changed marked.
 #[derive(Debug, Clone)]
 struct Excerpt {
     place: Place,
+    /// At most [`LINES_AROUND`] on each side of the cited one.
     lines: Vec<String>,
     /// The cited line's index in `lines`.
     cited: usize,
 }
 
 impl Excerpt {
-    async fn read(place: &Place, worktree: &Path, sources: &[PatchSource]) -> Option<Self> {
-        let head = cited_file(worktree, &place.path);
-        let head = head.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        // The claim may be about a line the PR removed, which only its patch has.
-        let source = sources.iter().find(|s| s.path == place.path && !s.binary);
+    async fn read(
+        place: &Place,
+        worktree: &Path,
+        sources: &[PatchSource],
+    ) -> Result<Self, Unreadable> {
+        // Without a source the PR doesn't change the file.
+        let source = sources.iter().find(|s| s.path == place.path);
         let patch = match source {
-            Some(source) => (source.read)().await.ok().filter(|patch| patch.complete),
-            None => None,
+            Some(source) if source.binary => return Err(Unreadable::Changes),
+            Some(source) => match (source.read)().await {
+                Ok(patch) if patch.complete => patch.patch,
+                _ => return Err(Unreadable::Changes),
+            },
+            None => String::new(),
         };
-        if head.is_none() && patch.is_none() {
-            return None;
-        }
-        let patch = patch.map(|patch| patch.patch).unwrap_or_default();
-        Self::of(place, &head.unwrap_or_default(), &patch)
+        let head = if source.is_some_and(|s| s.status == "deleted") {
+            String::new()
+        } else {
+            let bytes = cited_file(worktree, &place.path).ok_or(Unreadable::Line)?;
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        Self::of(place, &head, &patch).ok_or(Unreadable::Line)
     }
 
     /// Numbers the lines of `head` as `number_patch` does a patch's, with the
@@ -229,19 +262,23 @@ impl Excerpt {
             } else {
                 ' '
             };
-            lines.push(format!("{marker}{number:>6}  {text}"));
+            lines.push(numbered_line(marker, number, text));
         }
         for line in removed {
-            // A deleted file has no lines at the head, so the old number is cited.
+            // A deleted or emptied file has no lines at the head, so the old
+            // number is cited.
             if head.is_empty() && line.number == place.line {
                 cited = Some(lines.len());
             }
             lines.push(line.shown());
         }
+        let cited = cited?;
+        lines.truncate(cited + LINES_AROUND + 1);
+        let start = cited.saturating_sub(LINES_AROUND);
         Some(Self {
             place: place.clone(),
-            lines,
-            cited: cited?,
+            lines: lines.split_off(start),
+            cited: cited - start,
         })
     }
 
@@ -286,7 +323,7 @@ struct RemovedLine<'a> {
 
 impl RemovedLine<'_> {
     fn shown(&self) -> String {
-        format!("-{:>6}  {}", format!("b{}", self.number), self.text)
+        numbered_line('-', self.number, self.text)
     }
 }
 
@@ -331,8 +368,21 @@ impl<'a> Changes<'a> {
 }
 
 #[cfg(test)]
+impl Ledger {
+    /// One at the PR's head, for a test that needs claims to ask about.
+    pub fn with(claims: Value) -> Self {
+        Self {
+            run_id: "r".into(),
+            current: true,
+            claims,
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::features::review_workspaces::patch_files::PatchText;
 
     const PATCH: &str =
         "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n";
@@ -369,6 +419,107 @@ mod tests {
     fn a_line_past_the_end_of_the_file_cant_be_read() {
         assert!(excerpt("one\nTWO\nthree\n", PATCH, 4).is_none());
         assert!(excerpt("", "", 1).is_none());
+    }
+
+    #[test]
+    fn a_second_hunk_is_marked_and_ends_with_what_it_removed() {
+        let patch = "--- a/a\n+++ b/a\n@@ -1,2 +1,3 @@\n+new\n one\n two\n@@ -5,3 +6,2 @@\n five\n-six\n-seven\n+SIX\n";
+        let head = "new\none\ntwo\nthree\nfour\nfive\nSIX\n";
+        let shown = excerpt(head, patch, 6).unwrap().within(1000).unwrap();
+        let end = "      5  four\n      6  five\n-    b6  six\n-    b7  seven\n+     7  SIX";
+        assert!(shown.ends_with(end), "{shown}");
+
+        let patch = "--- a/a\n+++ b/a\n@@ -1 +1 @@\n-ONE\n+one\n@@ -3,2 +3 @@\n three\n-four\n";
+        let shown = excerpt("one\ntwo\nthree\n", patch, 3).unwrap().within(1000);
+        assert_eq!(
+            shown.unwrap(),
+            "-    b1  ONE\n+     1  one\n      2  two\n      3  three\n-    b4  four"
+        );
+    }
+
+    #[test]
+    fn only_the_lines_that_could_be_shown_are_kept() {
+        let code = excerpt(&"x\n".repeat(200), "", 100).unwrap();
+        assert_eq!((code.lines.len(), code.cited), (81, 40));
+        let code = excerpt(&"x\n".repeat(200), "", 200).unwrap();
+        assert_eq!((code.lines.len(), code.cited), (41, 40));
+    }
+
+    /// A changed file whose patch reads as `patch`, or fails to.
+    fn source(path: &str, status: &str, patch: Option<PatchText>) -> PatchSource {
+        PatchSource {
+            path: path.into(),
+            old_path: None,
+            status: status.into(),
+            additions: 1,
+            deletions: 1,
+            binary: false,
+            unavailable: None,
+            skim: None,
+            marked_by_pr: false,
+            read: std::sync::Arc::new(move || {
+                let patch = patch.clone().ok_or_else(|| "no patch".into());
+                Box::pin(async move { patch })
+            }),
+        }
+    }
+
+    fn patched(complete: bool) -> Option<PatchText> {
+        Some(PatchText {
+            patch: PATCH.into(),
+            complete,
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn a_changed_file_is_never_shown_without_its_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "one\nTWO\nthree\n").unwrap();
+        let read = async |source: PatchSource| {
+            let read = Excerpt::read(&place("a", 2), dir.path(), &[source]).await;
+            read.map(|excerpt| excerpt.lines[excerpt.cited].clone())
+        };
+        let whole = source("a", "modified", patched(true));
+        assert_eq!(read(whole).await.unwrap(), "+     2  TWO");
+        let unchanged = source("other", "modified", None);
+        assert_eq!(read(unchanged).await.unwrap(), "      2  TWO");
+        let mut binary = source("a", "modified", patched(true));
+        binary.binary = true;
+        for unreadable in [
+            source("a", "modified", patched(false)),
+            source("a", "modified", None),
+            binary,
+        ] {
+            assert_eq!(read(unreadable).await, Err(Unreadable::Changes));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_file_with_no_lines_left_is_cited_by_its_old_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = dir.path().join("checkout");
+        std::fs::create_dir(&worktree).unwrap();
+        std::fs::write(dir.path().join("outside"), "x\n").unwrap();
+        std::os::unix::fs::symlink("../outside", worktree.join("link")).unwrap();
+        std::fs::write(worktree.join("emptied"), "").unwrap();
+        let big = std::fs::File::create(worktree.join("big")).unwrap();
+        big.set_len(6 * 1024 * 1024).unwrap();
+        let read = async |path: &str, status: &str| {
+            let sources = [source(path, status, patched(true))];
+            let read = Excerpt::read(&place(path, 2), &worktree, &sources).await;
+            read.map(|excerpt| excerpt.lines[excerpt.cited].clone())
+        };
+        for (path, status) in [("gone", "deleted"), ("emptied", "modified")] {
+            assert_eq!(read(path, status).await.unwrap(), "-    b2  two");
+        }
+        for path in ["big", "link", "gone"] {
+            assert_eq!(
+                read(path, "modified").await,
+                Err(Unreadable::Line),
+                "{path}"
+            );
+        }
     }
 
     #[test]

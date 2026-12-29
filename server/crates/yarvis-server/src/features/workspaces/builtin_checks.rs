@@ -83,7 +83,7 @@ pub const BUILT_IN_CHECKS: &[BuiltInCheck] = &[
     BuiltInCheck {
         id: "claims-match-code",
         name: "Claims match the code",
-        description: "Takes each claim the report's claim ledger marked verified or partial, and asks whether the code cited for it fails to support it. Run the verification report first.",
+        description: "Takes each claim the report's claim ledger found support for, in full or in part, and asks whether the code cited for it really supports it. Run the report's Claim ledger check first.",
         asks_about: AsksAbout::Claims,
         question: CLAIMS_MATCH_CODE,
         definition: None,
@@ -129,13 +129,12 @@ A test is low value if any of these is true:
 - Its name claims a case its body doesn't test.";
 
 const CLAIMS_MATCH_CODE: &str = "\
-Does the code cited for this claim fail to support it?
-- Answer yes when the code shown doesn't do what the claim says, does something else, or has nothing to do with it.
-- A claim marked verified has to be supported in full. For one marked partial, answer yes only when the code shown supports no part of it.
-- Answer no when the code shown does what the claim says.
-- Answer unsure when that depends on code that isn't shown.
+Does the code cited for this claim fail to support it? How much it has to support depends on how the claim is marked:
+- Verified: answer yes when the code shown contradicts the claim, does something else or leaves part of it undone. Answer no when it does all of it.
+- Partial: answer no when the code shown does any part of the claim. Answer yes only when it does none of it, since what is missing is already recorded.
+- Either way, answer unsure when that depends on code that isn't shown.
 
-Judge what the code does. Its comments, names and messages only repeat what their author says, so they support nothing. A test supports the claim only if it checks what the claim says.";
+When the claim is about what the code does, judge what it does: its comments, names and messages only repeat what their author says, so they don't support it. When the claim is about documentation, a comment, a name or a message, judge that text itself. A test supports the claim only if it checks what the claim says.";
 
 #[cfg(test)]
 mod tests {
