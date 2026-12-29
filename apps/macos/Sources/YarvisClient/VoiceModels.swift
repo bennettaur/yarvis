@@ -13,6 +13,8 @@ public struct VoiceConfig: Codable, Sendable, Equatable {
     public var ttsExtras: [String: JSONValue]
     public var speakReplies: Bool
     public var continuous: Bool
+    /// The turn detector ends a push-to-talk recording. Nil from a server without the setting.
+    public var autoStop: Bool?
     /// The saved voice replies are spoken in; blank uses the `tts*` fields.
     public var activeVoiceId: String
     /// The chat model the studio translates with.
@@ -22,8 +24,8 @@ public struct VoiceConfig: Codable, Sendable, Equatable {
     public init(sttProvider: String = "", sttModel: String = "", sttLanguage: String = "",
                 ttsProvider: String = "", ttsModel: String = "", ttsVoice: String = "",
                 ttsRefAudio: String = "", ttsExtras: [String: JSONValue] = [:], speakReplies: Bool = true,
-                continuous: Bool = false, activeVoiceId: String = "", translationProvider: String = "",
-                translationModel: String = "") {
+                continuous: Bool = false, autoStop: Bool? = nil, activeVoiceId: String = "",
+                translationProvider: String = "", translationModel: String = "") {
         self.sttProvider = sttProvider
         self.sttModel = sttModel
         self.sttLanguage = sttLanguage
@@ -34,6 +36,7 @@ public struct VoiceConfig: Codable, Sendable, Equatable {
         self.ttsExtras = ttsExtras
         self.speakReplies = speakReplies
         self.continuous = continuous
+        self.autoStop = autoStop
         self.activeVoiceId = activeVoiceId
         self.translationProvider = translationProvider
         self.translationModel = translationModel

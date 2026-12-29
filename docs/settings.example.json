@@ -80,6 +80,7 @@
     "ttsExtras": {},
     "speakReplies": true,
     "continuous": false,
+    "autoStop": false,
     "activeVoiceId": "",
     "translationProvider": "",
     "translationModel": ""

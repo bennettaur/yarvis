@@ -6,8 +6,8 @@ import { NO_SPEECH_MESSAGE, openMicrophone } from "./microphone";
  *
  * Recording ends when the user stops it, or at the length cap. Loudness is
  * sampled from a WebAudio analyser rather than from the recorded bytes, which
- * stay opaque until the recorder finishes. Continuous mode doesn't use this;
- * see `useContinuousListening`.
+ * stay opaque until the recorder finishes. Continuous mode and auto-stop
+ * don't use this; see `useContinuousListening`.
  */
 
 /** Sampling period for the level meter (ms). */

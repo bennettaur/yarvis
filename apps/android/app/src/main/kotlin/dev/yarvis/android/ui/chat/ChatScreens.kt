@@ -53,6 +53,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
@@ -69,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
@@ -96,6 +98,7 @@ import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.tools.PromptTool
 import dev.yarvis.android.ui.tools.PromptToolTags
 import dev.yarvis.android.ui.tools.ToolRisk
+import dev.yarvis.android.ui.voice.HandsFreeStatus
 import dev.yarvis.android.ui.voice.VoiceControls
 import dev.yarvis.android.ui.voice.VoiceSession
 import dev.yarvis.android.ui.voice.VoiceStatus
@@ -225,50 +228,75 @@ fun ChatThreadScreen(
     val turn = state.turn
     val messages = state.shownMessages
     val itemCount = messages.size + (if (turn != null) 1 else 0)
-    FollowBottom(listState, itemCount, streamedLength = state.streaming?.length)
+    val voiceState = voice.state.collectAsStateWithLifecycle()
+    // Derived, so the thread isn't recomposed each time voice starts or stops hearing something.
+    val handsFree by remember(voiceState) { derivedStateOf { voiceState.value.handsFree } }
+    val canGoHandsFree by remember(voiceState) { derivedStateOf { voiceState.value.canGoHandsFree } }
+    // Here rather than in the composer, which hands-free removes.
+    var draft by rememberSaveable { mutableStateOf("") }
+    if (!handsFree) FollowBottom(listState, itemCount, streamedLength = state.streaming?.length)
+    BackHandler(enabled = handsFree) { voice.setHandsFree(false) }
 
     // The parent consumes its own insets, so this is the only place the keyboard is padded for.
-    Column(modifier.fillMaxSize().imePadding()) {
-        ModelChip(state, viewModel::chooseModel)
+    var short by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    Column(modifier.fillMaxSize().imePadding().onSizeChanged { short = with(density) { it.height.toDp() } < HANDS_FREE_FULL_HEIGHT }) {
+        if (!handsFree) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { ModelChip(state, viewModel::chooseModel) }
+                TextButton(onClick = { voice.setHandsFree(true) }, enabled = canGoHandsFree) { Text("Hands-free") }
+            }
+        }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         // Measured after the composer and the voice controls, so a long approval can't push them off screen.
         Column(Modifier.weight(1f).fillMaxWidth()) {
             // Grouped so the approval bar gets its height first and the status takes its own from the messages.
             Column(Modifier.weight(1f).fillMaxWidth()) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (itemCount == 0 && !state.loading) {
-                        Text(
-                            "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
-                            modifier = Modifier.align(Alignment.Center).padding(32.dp),
-                            textAlign = TextAlign.Center,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    LazyColumn(
-                        state = listState,
-                        // Covered by an open artifact, so a screen reader shouldn't read it.
-                        modifier = Modifier.fillMaxSize().then(if (state.openArtifact != null) Modifier.clearAndSetSemantics {} else Modifier),
-                        contentPadding = PaddingValues(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                if (handsFree) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
                     ) {
-                        items(messages) { message ->
-                            MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
+                        HandsFreeStatus(voice, replying = state.running, approvalWaiting = state.approvals.isNotEmpty())
+                        if (turn != null && !turn.running) FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
+                    }
+                } else {
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        if (itemCount == 0 && !state.loading) {
+                            Text(
+                                "Ask Yarvis anything: your PRs, your calendar, what's in a workspace.",
+                                modifier = Modifier.align(Alignment.Center).padding(32.dp),
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                        if (turn != null) {
-                            item {
-                                if (turn.running) {
-                                    WaitingLine(turn)
-                                } else {
-                                    FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
+                        LazyColumn(
+                            state = listState,
+                            // Covered by an open artifact, so a screen reader shouldn't read it.
+                            modifier = Modifier.fillMaxSize().then(if (state.openArtifact != null) Modifier.clearAndSetSemantics {} else Modifier),
+                            contentPadding = PaddingValues(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(messages) { message ->
+                                MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
+                            }
+                            if (turn != null) {
+                                item {
+                                    if (turn.running) {
+                                        WaitingLine(turn)
+                                    } else {
+                                        FailedReply(turn.failure.orEmpty(), onRetry = viewModel::retry)
+                                    }
                                 }
                             }
                         }
-                    }
-                    // Over the messages only, so the user can keep talking and answer approvals while reading.
-                    state.openArtifact?.let { id ->
-                        BackHandler(onBack = viewModel::closeArtifact)
-                        Surface(Modifier.fillMaxSize()) {
-                            ArtifactPane(artifacts, id, viewModel::openArtifact, onOpenPlace, onClose = viewModel::closeArtifact)
+                        // Over the messages only, so the user can keep talking and answer approvals while reading.
+                        state.openArtifact?.let { id ->
+                            BackHandler(onBack = viewModel::closeArtifact)
+                            Surface(Modifier.fillMaxSize()) {
+                                ArtifactPane(artifacts, id, viewModel::openArtifact, onOpenPlace, onClose = viewModel::closeArtifact)
+                            }
                         }
                     }
                 }
@@ -295,19 +323,30 @@ fun ChatThreadScreen(
                     onAlwaysAllow = { headsDownToo -> viewModel.alwaysAllow(approval, headsDownToo) },
                     onRisk = { risk -> approval.mcpTool?.let { viewModel.promptTools.setRisk(it, risk) } },
                     onTrust = { trusted -> approval.mcpTool?.let { viewModel.promptTools.setTrusted(it, trusted) } },
+                    largeAnswers = handsFree,
                 )
             }
         }
-        Composer(
-            running = state.running,
-            onSend = { viewModel.send(it) },
-            onStop = {
-                // Otherwise the rest of a reply the user stopped would still be read out.
-                voice.silenceReply()
-                viewModel.stop()
-            },
+        if (!handsFree) {
+            Composer(
+                text = draft,
+                onText = { draft = it },
+                running = state.running,
+                onSend = { viewModel.send(it) },
+                onStop = {
+                    // Otherwise the rest of a reply the user stopped would still be read out.
+                    voice.silenceReply()
+                    viewModel.stop()
+                },
+            )
+        }
+        VoiceControls(
+            voice,
+            replying = state.running,
+            approvalWaiting = state.approvals.isNotEmpty(),
+            short = short,
+            onStopAll = { voice.stopAll(viewModel::stop) },
         )
-        VoiceControls(voice)
     }
 }
 
@@ -357,6 +396,9 @@ private fun FollowBottom(listState: LazyListState, itemCount: Int, streamedLengt
 }
 
 private const val NEAR_BOTTOM_PX = 48
+
+/** Hands-free's full-size controls take about 330 dp, and the status above them needs the rest. */
+private val HANDS_FREE_FULL_HEIGHT = 440.dp
 
 // More than any reply is tall; the list stops at its end.
 private const val PAST_THE_END_PX = 1_000_000f
@@ -512,6 +554,7 @@ private fun ToolApprovalBar(
     onAlwaysAllow: (headsDownToo: Boolean) -> Unit,
     onRisk: (ToolRisk) -> Unit,
     onTrust: (Boolean) -> Unit,
+    largeAnswers: Boolean,
 ) {
     // The next approval takes this one's place, and reading its tool adds and moves controls,
     // so a second tap could answer a call nobody has read.
@@ -584,9 +627,10 @@ private fun ToolApprovalBar(
                     )
                 }
             }
+            val answerSize = if (largeAnswers) Modifier.size(width = 150.dp, height = 64.dp) else Modifier
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                OutlinedButton(enabled = armed && enabled, onClick = { onAnswer(false) }) { Text("Deny") }
-                Button(enabled = canApprove, onClick = { onAnswer(true) }) { Text("Approve") }
+                OutlinedButton(enabled = armed && enabled, onClick = { onAnswer(false) }, modifier = answerSize) { Text("Deny") }
+                Button(enabled = canApprove, onClick = { onAnswer(true) }, modifier = answerSize) { Text("Approve") }
             }
         }
     }
@@ -595,8 +639,7 @@ private fun ToolApprovalBar(
 private const val ARGS_PREVIEW_CHARS = 600
 
 @Composable
-private fun Composer(running: Boolean, onSend: (String) -> Unit, onStop: () -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
+private fun Composer(text: String, onText: (String) -> Unit, running: Boolean, onSend: (String) -> Unit, onStop: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -604,7 +647,7 @@ private fun Composer(running: Boolean, onSend: (String) -> Unit, onStop: () -> U
     ) {
         OutlinedTextField(
             value = text,
-            onValueChange = { text = it },
+            onValueChange = onText,
             placeholder = { Text("Message Yarvis") },
             shape = RoundedCornerShape(24.dp),
             modifier = Modifier.weight(1f),
@@ -617,7 +660,7 @@ private fun Composer(running: Boolean, onSend: (String) -> Unit, onStop: () -> U
                 enabled = text.isNotBlank(),
                 onClick = {
                     onSend(text)
-                    text = ""
+                    onText("")
                 },
             ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
         }

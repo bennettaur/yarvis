@@ -524,7 +524,7 @@ class VoiceSessionTest {
         speaker.finish()
         assertFalse(voice.state.value.speaking)
         // More is coming: the screen must not time out, and Stop still silences it.
-        assertTrue(voice.state.value.keepScreenOn)
+        assertTrue(voice.state.value.keepsScreenOn(replying = false))
         assertTrue(voice.state.value.canStop)
 
         reply("$GREEN $NEXT ")
@@ -534,7 +534,7 @@ class VoiceSessionTest {
         endTurn()
         assertEquals(listOf(GREEN, NEXT), api.spoken)
         assertFalse(voice.state.value.speaking)
-        assertFalse(voice.state.value.keepScreenOn)
+        assertFalse(voice.state.value.keepsScreenOn(replying = false))
         assertFalse(voice.state.value.canStop)
         assertFalse(focus.held)
     }
@@ -1000,5 +1000,264 @@ class VoiceSessionTest {
         api.transcribeError = null
         detector.turn()
         assertEquals(1, sent.size)
+    }
+
+    // ---- auto-stop ----
+
+    /** A session with auto-stop on and its microphone open. */
+    private fun TestScope.autoStopping(): VoiceSession = voice(CONFIGURED.copy(autoStop = true)).also {
+        it.startListening()
+        assertTrue(it.state.value.recording)
+    }
+
+    @Test
+    fun `auto-stop sends the turn when the detector ends it, and closes the mic`() = runTest {
+        val voice = autoStopping()
+        val chunk = sound()
+        microphone.hear(chunk)
+        assertTrue(detector.sent.last().contentEquals(chunk))
+        detector.speechStart()
+        assertEquals("Hearing you…", voice.state.value.status)
+
+        detector.turn()
+        assertEquals(listOf("turn the build green"), sent)
+        assertEquals(0, microphone.open)
+        assertTrue(detector.closed)
+        assertFalse(voice.state.value.recording)
+        assertFalse(voice.state.value.hearing)
+    }
+
+    @Test
+    fun `a second tap sends an auto-stop recording early, once`() = runTest {
+        val voice = autoStopping()
+        microphone.hear()
+        voice.stopListening()
+        detector.turn()
+        assertEquals(1, api.transcribed.size)
+        assertEquals(1, sent.size)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `auto-stop keeps push to talk's length cap`() = runTest {
+        val voice = autoStopping()
+        microphone.hear(sound(amplitude = 0.01f, samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
+        assertEquals(NO_SPEECH, voice.state.value.error)
+        assertEquals(0, microphone.open)
+        assertTrue(detector.closed)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `auto-stop sends a recording with speech in it at the cap`() = runTest {
+        autoStopping()
+        detector.speechStart()
+        microphone.hear(sound(samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
+        assertEquals(1, sent.size)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `auto-stop drops a loud recording at the cap when the detector heard no speech`() = runTest {
+        val voice = autoStopping()
+        microphone.hear(sound(samples = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE))
+        assertEquals(NO_SPEECH, voice.state.value.error)
+        assertTrue(api.transcribed.isEmpty())
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `auto-stop silences the reply when the mic opens`() = runTest {
+        val voice = voice(CONFIGURED.copy(autoStop = true))
+        startTurn("$GREEN ")
+        assertEquals(GREEN, speaker.playing)
+        voice.startListening()
+        assertNull(speaker.playing)
+        reply("$GREEN $NEXT ")
+        assertEquals(listOf(GREEN), api.spoken)
+    }
+
+    @Test
+    fun `auto-stop says why when the detector can't start or goes away`() = runTest {
+        val voice = voice(CONFIGURED.copy(autoStop = true))
+        api.detector = TurnDetectorStatus("failed", error = "uv is not installed")
+        voice.startListening()
+        assertEquals("turn detector didn't start: uv is not installed", voice.state.value.error)
+        assertEquals(0, microphone.opens)
+
+        api.detector = TurnDetectorStatus("running")
+        voice.startListening()
+        assertTrue(voice.state.value.recording)
+        detector.drop()
+        assertEquals(DETECTOR_LOST, voice.state.value.error)
+        assertEquals(0, microphone.open)
+    }
+
+    @Test
+    fun `Continuous wins over auto-stop`() = runTest {
+        val voice = voice(CONFIGURED.copy(autoStop = true, continuous = true))
+        voice.startListening()
+        detector.turn()
+        assertEquals(1, sent.size)
+        assertTrue(voice.state.value.recording)
+    }
+
+    @Test
+    fun `the auto-stop toggle is saved for every client`() = runTest {
+        voice().setAutoStop(true)
+        assertEquals(listOf(VoiceConfigPatch(autoStop = true)), api.patches)
+    }
+
+    @Test
+    fun `an older server that ignores auto-stop is named as the reason it stays off`() = runTest {
+        api.knowsAutoStop = false
+        val voice = voice()
+        voice.setAutoStop(true)
+        assertFalse(voice.state.value.config.autoStop)
+        assertEquals(AUTO_STOP_UNSUPPORTED, voice.state.value.error)
+    }
+
+    // ---- hands-free ----
+
+    @Test
+    fun `hands-free speaks replies without changing the shared setting`() = runTest {
+        val voice = voice(CONFIGURED.copy(speakReplies = false))
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        assertEquals(listOf(GREEN), api.spoken)
+        assertTrue(api.patches.isEmpty())
+
+        voice.setHandsFree(false)
+        assertNull(speaker.playing)
+        reply("$GREEN $NEXT ")
+        assertEquals(listOf(GREEN), api.spoken)
+    }
+
+    @Test
+    fun `leaving hands-free lets a reply carry on when Speak replies is on`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        voice.setHandsFree(false)
+        assertEquals(GREEN, speaker.playing)
+    }
+
+    @Test
+    fun `hands-free says when a call keeps it from reading the reply aloud`() = runTest {
+        focus.available = false
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        assertTrue(api.spoken.isEmpty())
+        assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+    }
+
+    @Test
+    fun `hands-free says when a call or an unplugged headset cuts a reply off`() = runTest {
+        for (interrupt in listOf(focus::lose, focus::unplug)) {
+            val voice = voice()
+            voice.setHandsFree(true)
+            startTurn("$GREEN ")
+            assertEquals(GREEN, speaker.playing)
+            interrupt()
+            assertNull(speaker.playing)
+            assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+            // Off screen, or it would take the sound for the next session's reply too.
+            voice.setVisible(false)
+            endTurn()
+        }
+    }
+
+    @Test
+    fun `hands-free says both when a call stops the mic and a reply`() = runTest {
+        val voice = listening()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        focus.lose()
+        assertEquals(0, microphone.open)
+        assertEquals(MIC_AND_REPLY_STOPPED, voice.state.value.error)
+
+        voice.setHandsFree(false)
+        assertNull(voice.state.value.error)
+    }
+
+    @Test
+    fun `a call blames only the mic when the user had already silenced the reply`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        voice.startListening()
+        focus.lose()
+        assertEquals(MIC_STOPPED, voice.state.value.error)
+    }
+
+    @Test
+    fun `hands-free says when a call cuts off a finished reply still playing`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        endTurn()
+        assertEquals(GREEN, speaker.playing)
+        focus.lose()
+        assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+    }
+
+    @Test
+    fun `hands-free stays on when the chat leaves the screen, and says the reply was cut off`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        startTurn("$GREEN ")
+        voice.setVisible(false)
+        assertNull(speaker.playing)
+        voice.setVisible(true)
+        assertTrue(voice.state.value.handsFree)
+        assertEquals(REPLY_NOT_SPOKEN, voice.state.value.error)
+    }
+
+    @Test
+    fun `stopping everything doesn't send what was queued behind the reply`() = runTest {
+        val voice = voice()
+        startTurn()
+        voice.say()
+        assertEquals(1, voice.state.value.queued)
+        voice.stopAll { endTurn() }
+        assertNull(thread.value.turn)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `hands-free ends, and says why, when speech is no longer set up`() = runTest {
+        val voice = voice()
+        voice.setHandsFree(true)
+        api.stored = CONFIGURED.copy(ttsProvider = "")
+        voice.loadConfig()
+        assertFalse(voice.state.value.handsFree)
+        assertEquals(HANDS_FREE_ENDED, voice.state.value.error)
+    }
+
+    @Test
+    fun `hands-free keeps the screen on until the answer has been spoken`() {
+        val waiting = VoiceState(config = CONFIGURED)
+        assertFalse(waiting.keepsScreenOn(replying = true))
+        assertTrue(waiting.copy(handsFree = true).keepsScreenOn(replying = true))
+        assertTrue(waiting.copy(handsFree = true, transcribing = true).keepsScreenOn(replying = false))
+        assertFalse(waiting.copy(handsFree = true).keepsScreenOn(replying = false))
+    }
+
+    @Test
+    fun `hands-free needs both halves of speech`() {
+        assertTrue(VoiceState(config = CONFIGURED).canGoHandsFree)
+        assertFalse(VoiceState(config = CONFIGURED.copy(ttsProvider = "")).canGoHandsFree)
+        assertFalse(VoiceState(config = CONFIGURED.copy(sttProvider = "")).canGoHandsFree)
+    }
+
+    @Test
+    fun `hands-free says what is going on, the microphone first`() {
+        val idle = VoiceState(config = CONFIGURED, handsFree = true)
+        assertEquals("Tap the microphone to talk", handsFreeLabel(idle, replying = false, approvalWaiting = false))
+        assertEquals("Thinking…", handsFreeLabel(idle, replying = true, approvalWaiting = false))
+        assertEquals("Speaking…", handsFreeLabel(idle.copy(speaking = true), replying = true, approvalWaiting = false))
+        assertEquals("Waiting for your approval", handsFreeLabel(idle, replying = true, approvalWaiting = true))
+        assertEquals("Listening…", handsFreeLabel(idle.copy(recording = true), replying = true, approvalWaiting = true))
     }
 }

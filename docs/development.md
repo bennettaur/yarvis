@@ -768,7 +768,8 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       chat/          streaming multi-provider chat and tools (agent.rs: the shared turn)
       llm/           provider context for model resolution, and the llm routes
       voice/         speech to text, text to speech, the speech server and
-                     continuous mode's turn detector (turn_detector.rs)
+                     the turn detector for continuous mode and auto-stop
+                     (turn_detector.rs)
       clipboard/     saved clipboard entries and the credential screen (screening.rs)
       telegram/      Telegram bot
       tasks/         daily and weekly tasks, dedupe, "did I already finish this?"

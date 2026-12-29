@@ -1,5 +1,5 @@
-//! Runs the turn detector that continuous voice mode streams the microphone
-//! to: Silero VAD to hear speech and pauses, and smart-turn to judge whether a
+//! Runs the turn detector that continuous voice mode and auto-stop stream
+//! the microphone to: Silero VAD to hear speech and pauses, and smart-turn to judge whether a
 //! pause ends the user's turn. See `assets/voice/turn_server.py` for the
 //! protocol.
 //!

@@ -24,6 +24,9 @@ internal class FakeVoiceApi(var stored: VoiceConfig = CONFIGURED) : VoiceApi {
     var configError: Exception? = null
     var saveError: Exception? = null
 
+    /** False for a server from before auto-stop, which ignores the field. */
+    var knowsAutoStop = true
+
     /** When set, the next config read waits for it. */
     var configGate: CompletableDeferred<VoiceConfig>? = null
 
@@ -51,6 +54,7 @@ internal class FakeVoiceApi(var stored: VoiceConfig = CONFIGURED) : VoiceApi {
         stored = stored.copy(
             speakReplies = patch.speakReplies ?: stored.speakReplies,
             continuous = patch.continuous ?: stored.continuous,
+            autoStop = patch.autoStop?.takeIf { knowsAutoStop } ?: stored.autoStop,
         )
         return stored
     }

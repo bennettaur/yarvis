@@ -431,8 +431,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   process's start time so a reused pid isn't adopted. Starting it unasked and
   restarting it after a crash is `voice/autostart.rs`'s supervisor, on the
   instance with background workers, and it never undoes the user's Stop.
-  Continuous mode's turn
-  detector (`voice/turn_detector.rs`) is different: Silero VAD plus smart-turn
+  The turn detector for continuous mode and auto-stop
+  (`voice/turn_detector.rs`) is different: Silero VAD plus smart-turn
   in a Python script embedded in the server
   (`server/crates/yarvis-server/assets/voice/turn_server.py`) and run with
   `uv run --script`. Each server starts its own on a port the OS picks, so

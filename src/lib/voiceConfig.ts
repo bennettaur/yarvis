@@ -24,6 +24,8 @@ export interface VoiceConfig {
   speakReplies: boolean;
   /** Keep the mic open and let the turn detector decide when each turn ends. */
   continuous: boolean;
+  /** Let the turn detector end a push-to-talk recording. Continuous mode takes precedence. */
+  autoStop: boolean;
   /** Saved voice replies are spoken in; blank uses the `tts*` fields. */
   activeVoiceId: string;
   /** Chat model the Voice Studio translates with. */
@@ -42,6 +44,7 @@ export const DEFAULT_VOICE_CONFIG: VoiceConfig = {
   ttsExtras: {},
   speakReplies: true,
   continuous: false,
+  autoStop: false,
   activeVoiceId: "",
   translationProvider: "",
   translationModel: "",

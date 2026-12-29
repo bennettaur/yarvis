@@ -39,7 +39,10 @@ private func client(_ routes: [String: (Int, String)]) -> (YarvisClient, String)
             "PATCH /api/sidecar/api/voice/config": (200, configJSON.replacingOccurrences(of: #""activeVoiceId":"""#,
                                                                                         with: #""activeVoiceId":"v/1""#)),
         ])
-        #expect(try await c.voiceConfig().ttsProvider == "gemini")
+        let config = try await c.voiceConfig()
+        #expect(config.ttsProvider == "gemini")
+        // A server without the setting still loads.
+        #expect(config.autoStop == nil)
         let saved = try await c.saveVoiceConfig(["activeVoiceId": .string("v/1")])
         #expect(saved.activeVoiceId == "v/1")
         let (req, body) = try #require(StubProtocol.recorded(id).last)
