@@ -14,6 +14,8 @@ use yarvis_server::features::heads_down::replay::cli::{
 };
 use yarvis_server::features::review_workspaces::replay::REPLAY_MIGRATION;
 use yarvis_server::features::review_workspaces::replay::cli::{self as replay_cli, ReplayCommand};
+#[cfg(feature = "testing")]
+use yarvis_server::features::review_workspaces::triage_eval;
 use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
 use yarvis_server::secret_migration::{self, Migrated, OnConflict};
 use yarvis_server::settings::SettingsStore;
@@ -36,6 +38,8 @@ const USAGE: &str = "usage: yarvis-server [--config PATH]
        yarvis-server heads-down-replay run --label NAME [--config PATH]
        yarvis-server heads-down-replay compare NAME NAME [--config PATH]
          (tries heads-down mode on made-up situations; see `bun run headsdown:replay`)
+       yarvis-server review-triage-eval [--with-records] [--config PATH]
+         (scores the decision model on review triage; see `bun run review:triage-eval`)
        yarvis-server browser-host
          (the Chrome extension's native-messaging host; Chrome starts it)
        yarvis-server channel-relay
@@ -80,6 +84,11 @@ enum Command {
     /// Runs heads-down passes over invented situations, to compare a change to them.
     #[cfg(feature = "testing")]
     HeadsDownReplay(HeadsDownReplayCommand),
+    /// Scores the decision model on review triage.
+    #[cfg(feature = "testing")]
+    ReviewTriageEval {
+        with_records: bool,
+    },
 }
 
 #[tokio::main]
@@ -201,6 +210,15 @@ async fn main() {
             auth_reset(&config, store, sign_out_all).await
         }
         Command::Replay(command) => replay(config, store, database, command).await,
+        // Its state never opens the database. The eval reads it on a
+        // connection of its own that can't write.
+        #[cfg(feature = "testing")]
+        Command::ReviewTriageEval { with_records } => {
+            let state = AppState::new(config, store);
+            triage_eval::run(&state, &database.url, with_records)
+                .await
+                .unwrap_or_else(|e| fail(e));
+        }
         #[cfg(feature = "testing")]
         Command::HeadsDownReplay(_) => unreachable!("handled before the database is opened"),
     }
@@ -823,7 +841,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<(Command, PathBuf), 
         match arg.as_str() {
             "--config" => config = Some(value("--config")?),
             // Its flags are its own, so the rest is parsed there.
-            "replay" | "heads-down-replay" if words.is_empty() => {
+            "replay" | "heads-down-replay" | "review-triage-eval" if words.is_empty() => {
                 let mut rest = Vec::new();
                 while let Some(arg) = args.next() {
                     if arg == "--config" {
@@ -832,10 +850,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<(Command, PathBuf), 
                         rest.push(arg);
                     }
                 }
-                replay = Some(if arg == "replay" {
-                    Command::Replay(replay_cli::parse(&rest)?)
-                } else {
-                    parse_heads_down_replay(&rest)?
+                replay = Some(match arg.as_str() {
+                    "replay" => Command::Replay(replay_cli::parse(&rest)?),
+                    "heads-down-replay" => parse_heads_down_replay(&rest)?,
+                    _ => parse_review_triage_eval(&rest)?,
                 });
             }
             "--name" => name = Some(value("--name")?),
@@ -922,6 +940,16 @@ fn parse_heads_down_replay(args: &[String]) -> Result<Command, String> {
 #[cfg(not(feature = "testing"))]
 fn parse_heads_down_replay(_: &[String]) -> Result<Command, String> {
     Err("the app can't replay heads-down mode: use `bun run headsdown:replay` in a checkout".into())
+}
+
+#[cfg(feature = "testing")]
+fn parse_review_triage_eval(args: &[String]) -> Result<Command, String> {
+    triage_eval::parse(args).map(|with_records| Command::ReviewTriageEval { with_records })
+}
+
+#[cfg(not(feature = "testing"))]
+fn parse_review_triage_eval(_: &[String]) -> Result<Command, String> {
+    Err("the app can't run this eval: use `bun run review:triage-eval` in a checkout".into())
 }
 
 fn default_config_path() -> PathBuf {

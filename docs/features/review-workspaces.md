@@ -523,7 +523,9 @@ diff there. What some of the checks say:
   judges each one, and the report lists them under the check whatever it
   decided, so you can confirm them yourself. It lists the 40 most telling and
   counts the rest. Most tripwires are harmless, and the agent looks even when
-  nothing trips, since a backdoor in plain code sets none off.
+  nothing trips, since a backdoor in plain code sets none off. With
+  [Review triage](assistant.md#uses-you-can-try-first) on trial, the decision
+  model is asked about the tripwires afterwards. Its answers are only recorded.
 - **Security** looks for holes the change opens without meaning to. It follows
   untrusted input and sensitive data through the code to where they end up: a
   missing access check, injection, an email or web page reaching a model's

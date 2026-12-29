@@ -162,6 +162,9 @@ public struct ModelSelection: Codable, Sendable, Equatable, Hashable {
 /// Off, recording what it would decide without acting, or acting on it.
 public enum DecisionMode: String, Codable, Sendable, CaseIterable {
     case off, trial, on
+
+    /// The modes of a use that can only be tried.
+    public static let trialOnly: [DecisionMode] = [.off, .trial]
 }
 
 /// The decisions the server keeps a record of.
@@ -169,6 +172,7 @@ public enum RecordedDecision: String, Sendable, CaseIterable, Identifiable {
     case attentionTriage = "attention-triage"
     case memorySave = "memory-save"
     case memoryReplace = "memory-replace"
+    case reportTripwire = "report-tripwire"
 
     public var id: String { rawValue }
 
@@ -177,6 +181,7 @@ public enum RecordedDecision: String, Sendable, CaseIterable, Identifiable {
         case .attentionTriage: "Notifications to keep quiet"
         case .memorySave: "Facts to save"
         case .memoryReplace: "Memories to replace"
+        case .reportTripwire: "Report tripwires"
         }
     }
 }
@@ -218,6 +223,8 @@ public struct DecisionReport: Decodable, Sendable, Equatable {
         case "skip": "Skip"
         case "replace": "Replace"
         case "keep": "Keep both"
+        case "harmless": "Harmless"
+        case "look-closer": "Look closer"
         case let other?: other
         }
     }
@@ -233,6 +240,8 @@ public struct DecisionReport: Decodable, Sendable, Equatable {
         case "not-saved": "the assistant saved nothing"
         case "corrected-later": "replaced later"
         case "both-kept": "both kept"
+        case "reported": "the check reported something in this file"
+        case "not-reported": "the check reported nothing in this file"
         case let other?: other
         }
     }
@@ -246,11 +255,14 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
     public var pickSpecialists: Bool
     public var triageAttention: DecisionMode
     public var decideMemory: DecisionMode
+    /// Never `.on`: the server refuses it.
+    public var reviewTriage: DecisionMode
     public var checkWebPages: Bool
 
     public init(model: ModelSelection? = nil, autoApproveTools: DecisionMode = .off, autoApproveHeadsDown: DecisionMode = .off,
                 routeComplexity: Bool = false, pickSpecialists: Bool = false,
                 triageAttention: DecisionMode = .off, decideMemory: DecisionMode = .off,
+                reviewTriage: DecisionMode = .off,
                 checkWebPages: Bool = false) {
         self.model = model
         self.autoApproveTools = autoApproveTools
@@ -259,6 +271,7 @@ public struct DecisionModelConfig: Codable, Sendable, Equatable {
         self.pickSpecialists = pickSpecialists
         self.triageAttention = triageAttention
         self.decideMemory = decideMemory
+        self.reviewTriage = reviewTriage
         self.checkWebPages = checkWebPages
     }
 }
@@ -272,6 +285,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
     case pickSpecialists(Bool)
     case triageAttention(DecisionMode)
     case decideMemory(DecisionMode)
+    case reviewTriage(DecisionMode)
     case checkWebPages(Bool)
 
     var json: JSONValue {
@@ -284,6 +298,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .pickSpecialists(let on): return .object(["pickSpecialists": .bool(on)])
         case .triageAttention(let mode): return .object(["triageAttention": .string(mode.rawValue)])
         case .decideMemory(let mode): return .object(["decideMemory": .string(mode.rawValue)])
+        case .reviewTriage(let mode): return .object(["reviewTriage": .string(mode.rawValue)])
         case .checkWebPages(let on): return .object(["checkWebPages": .bool(on)])
         }
     }
@@ -299,6 +314,7 @@ public enum DecisionModelPatch: Sendable, Equatable {
         case .pickSpecialists(let on): c.pickSpecialists = on
         case .triageAttention(let mode): c.triageAttention = mode
         case .decideMemory(let mode): c.decideMemory = mode
+        case .reviewTriage(let mode): c.reviewTriage = mode
         case .checkWebPages(let on): c.checkWebPages = on
         }
         return c

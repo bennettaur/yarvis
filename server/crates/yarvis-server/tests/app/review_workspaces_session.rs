@@ -16,6 +16,7 @@ use yarvis_server::features::review_workspaces::session_review::{ReviewRequest, 
 use yarvis_server::features::review_workspaces::verification::ReportSection;
 use yarvis_server::settings::SectionUpdate;
 
+use super::triage::{recorded, with_triage};
 use super::{Verify, at, item, pass, report, report_with_second_opinion};
 use crate::common::features::Api;
 use crate::mcp_server::Mcp;
@@ -395,6 +396,26 @@ async fn a_new_description_reruns_what_reads_it_and_a_new_commit_reruns_everythi
     assert_eq!(next["commit"], head);
     assert_eq!(s.sections_run().await.len(), 5);
     s.settled().await;
+}
+
+#[tokio::test]
+async fn a_draft_review_asks_the_decision_model_nothing() {
+    let s = Session::new().await;
+    let model = with_triage(&s.v, "trial").await;
+    s.v.deps.repo.lock().unwrap().default_sections = vec![ReportSection::Malice];
+    commit(&s.tree, ".github/workflows/ci.yml", "on: push\n");
+    s.review(json!({})).await;
+    s.settled().await;
+    assert_eq!(s.sections_run().await, ["malice"]);
+    // A PR's own check does ask, about its one binary file.
+    let (ws, pr, _) = s.v.ready().await;
+    s.v.run_to_end(&ws, &pr, &["malice"]).await;
+    let found = recorded(&s.v.env.api, 1).await;
+    assert_eq!(model.calls().len(), 1);
+    assert_eq!(
+        found[0]["subject"],
+        "image.bin: binary file: no diff to review"
+    );
 }
 
 #[tokio::test]

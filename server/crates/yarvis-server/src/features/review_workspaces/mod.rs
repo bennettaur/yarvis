@@ -46,6 +46,9 @@ pub mod state;
 pub mod test_commands;
 pub mod test_repo;
 pub mod test_sandbox;
+pub mod triage;
+#[cfg(any(test, feature = "testing"))]
+pub mod triage_eval;
 pub mod tripwires;
 pub mod verification;
 

@@ -139,6 +139,7 @@ const BUILTIN_FILES: &[(&str, &str)] = &[
     definition!("attention-triage"),
     definition!("memory-save"),
     definition!("memory-replace"),
+    definition!("report-tripwire"),
     definition!("web-page-check"),
     definition!("offload-agent"),
 ];

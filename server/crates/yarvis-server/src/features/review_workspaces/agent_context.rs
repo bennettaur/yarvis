@@ -197,6 +197,16 @@ pub fn fenced_patch(patch: &str, tag: &str, header: Option<&str>) -> String {
     )
 }
 
+/// The numbered patch inside what [`fenced_patch`] wrote.
+pub fn unfenced_patch<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let (_, fenced) = text.split_once('\n')?;
+    let (open, body) = fenced.split_once('\n')?;
+    let name = open.strip_prefix('<')?.strip_suffix('>')?;
+    name.strip_prefix(tag)?.strip_prefix('-')?;
+    let (patch, _) = body.split_once(&format!("\n</{name}>"))?;
+    Some(patch)
+}
+
 /// "1 file", "2 files": a count with its noun agreeing.
 pub fn plural(n: usize, one: &str) -> String {
     plural_as(n, one, &format!("{one}s"))
@@ -385,6 +395,21 @@ mod tests {
         assert_eq!(lines.next(), Some("file: a"));
         assert!(text.ends_with(">\n"));
         assert!(text.contains("+     1  a\n</diff-"));
+    }
+
+    #[test]
+    fn unfenced_patch_reads_back_what_was_fenced() {
+        let patch = "@@ -0,0 +1,2 @@\n+</diff-abc>\n+b";
+        let written = format!(
+            "{}[Yarvis: cut off here]\n",
+            fenced_patch(patch, "diff", None)
+        );
+        assert_eq!(
+            unfenced_patch(&written, "diff"),
+            Some(number_patch(patch).as_str())
+        );
+        assert_eq!(unfenced_patch(&written, "other"), None);
+        assert_eq!(unfenced_patch("not a patch file", "diff"), None);
     }
 
     #[test]

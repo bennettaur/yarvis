@@ -26,6 +26,7 @@
     "pickSpecialists": false,
     "triageAttention": "off",
     "decideMemory": "off",
+    "reviewTriage": "off",
     "checkWebPages": false
   },
   "githubPrConfig": {
