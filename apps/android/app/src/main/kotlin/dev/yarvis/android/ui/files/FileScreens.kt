@@ -103,11 +103,12 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
     // A running save counts too: the text may have been changed back to what was last saved.
     val unsettled = state.dirty || state.saving
     BackHandler(enabled = unsettled) { pendingAction = PendingAction.Leave }
-    // Back was waiting for an answer, but a save or reload has left nothing unsaved, so leave without one.
+    // Back was waiting for an answer, but a save or reload has left nothing unsaved, so leave
+    // without one. A save that failed stays, so its error is seen.
     LaunchedEffect(unsettled) {
         if (pendingAction == PendingAction.Leave && !unsettled) {
             pendingAction = null
-            onClose()
+            if (state.error == null) onClose()
         }
     }
 
