@@ -110,6 +110,10 @@ class NavStateTest {
         // A second visit replaces the first rather than piling up on it.
         val again = away.open(AttentionDestination.Workspace("w3", "cli", terminal = null))
         assertEquals(editing.stack + Route.Workspace("w3", "cli"), again.stack)
+        // A second file opened over the first is kept as well.
+        val both = again.push(Route.FileEditor("w3", "wr3", "notes.md"))
+        assertEquals(both.stack, both.push(Route.Terminal("ws-claude:w3", "Claude", cwd = null)).reselect().stack)
+        assertEquals(both.stack, both.open(AttentionDestination.Workspace("w2", "web", terminal = null)).pop().stack)
     }
 
     @Test

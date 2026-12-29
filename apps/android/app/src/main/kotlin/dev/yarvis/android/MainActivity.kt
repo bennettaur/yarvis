@@ -321,7 +321,7 @@ internal data class NavState(
     /**
      * Goes where an attention item points, building that tab's stack so Back
      * walks up from it: a workspace's terminal sits over the workspace, which
-     * sits over the list.
+     * sits over the list, or over a file open for editing (see [keptFor]).
      */
     fun open(destination: AttentionDestination): NavState = when (destination) {
         is AttentionDestination.Workspace -> {
@@ -344,7 +344,7 @@ internal data class NavState(
     /** Opens the Automations page over the More list. */
     fun openAutomations(): NavState = show(Tab.More, listOf(Route.More, Route.Automations))
 
-    /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
+    /** Opens the New workspace form over what [keptFor] keeps, normally the workspace list, with the task's name and link filled in. */
     fun openNewWorkspace(task: UserTask, startWork: Boolean, formId: String = UUID.randomUUID().toString()): NavState {
         val form = Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork, formId)
         return show(Tab.Workspaces, listOf(Route.WorkspaceList, form))
@@ -368,6 +368,7 @@ internal data class NavState(
         return show(Tab.Chat, stack).copy(chatArtifact = artifactId)
     }
 
+    /** [stack] starts with the tab's first screen, which [keptFor] already supplies. */
     private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to keptFor(tab) + stack.drop(1)))
 
     /**

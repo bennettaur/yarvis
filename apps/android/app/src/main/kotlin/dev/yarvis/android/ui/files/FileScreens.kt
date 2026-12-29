@@ -99,12 +99,14 @@ private fun FileRow(path: String, onClick: () -> Unit) {
 @Composable
 fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var asking by remember { mutableStateOf<Ask?>(null) }
-    BackHandler(enabled = state.dirty) { asking = Ask.Leave }
-    // The save the user was leaving behind went through, so there's nothing left to ask.
-    LaunchedEffect(state.dirty) {
-        if (asking == Ask.Leave && !state.dirty) {
-            asking = null
+    var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
+    // A running save counts too: the text may have been changed back to what was last saved.
+    val unsettled = state.dirty || state.saving
+    BackHandler(enabled = unsettled) { pendingAction = PendingAction.Leave }
+    // Back was waiting for an answer, but a save or reload has left nothing unsaved, so leave without one.
+    LaunchedEffect(unsettled) {
+        if (pendingAction == PendingAction.Leave && !unsettled) {
+            pendingAction = null
             onClose()
         }
     }
@@ -124,7 +126,7 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
                 modifier = Modifier.weight(1f),
             )
             if (state.editable) {
-                TextButton(onClick = { asking = Ask.Reload }, enabled = state.dirty && !state.busy) { Text("Revert") }
+                TextButton(onClick = { pendingAction = PendingAction.Reload }, enabled = state.dirty && !state.busy) { Text("Revert") }
                 Button(onClick = viewModel::save, enabled = state.dirty && !state.busy && !state.conflict) {
                     Text(if (state.saving) "Saving…" else "Save")
                 }
@@ -132,7 +134,7 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
         }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
-        if (state.conflict) ConflictBar(state.busy, onReload = { asking = Ask.Reload }, onOverwrite = viewModel::overwrite)
+        if (state.conflict) ConflictBar(state.busy, onReload = { pendingAction = PendingAction.Reload }, onOverwrite = viewModel::overwrite)
         val file = state.file
         when {
             file == null -> if (!state.loading) TextButton(onClick = viewModel::reload) { Text("Try again") }
@@ -155,26 +157,26 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
         }
     }
 
-    asking?.let { ask ->
+    pendingAction?.let { action ->
         AlertDialog(
-            onDismissRequest = { asking = null },
-            title = { Text(if (ask == Ask.Leave && state.saving) "Still saving" else "Discard your changes?") },
+            onDismissRequest = { pendingAction = null },
+            title = { Text(if (action == PendingAction.Leave && state.saving) "Still saving" else "Discard your changes?") },
             text = {
                 Text(
                     when {
-                        ask == Ask.Leave && state.saving -> "If you leave now, you won't see whether the save worked."
-                        ask == Ask.Leave -> "What you changed in ${fileName(path)} hasn't been saved."
+                        action == PendingAction.Leave && state.saving -> "If you leave now, you won't see whether the save worked."
+                        action == PendingAction.Leave -> "What you changed in ${fileName(path)} hasn't been saved."
                         else -> "${fileName(path)} will be read again, and what you changed is lost."
                     },
                 )
             },
             confirmButton = {
                 TextButton(onClick = {
-                    asking = null
-                    if (ask == Ask.Leave) onClose() else viewModel.reload()
-                }) { Text(if (ask == Ask.Leave && state.saving) "Leave" else "Discard") }
+                    pendingAction = null
+                    if (action == PendingAction.Leave) onClose() else viewModel.reload()
+                }) { Text(if (action == PendingAction.Leave && state.saving) "Leave" else "Discard") }
             },
-            dismissButton = { TextButton(onClick = { asking = null }) { Text("Keep editing") } },
+            dismissButton = { TextButton(onClick = { pendingAction = null }) { Text("Keep editing") } },
         )
     }
 }
@@ -195,8 +197,8 @@ private fun UnlearnedInput(content: @Composable () -> Unit) {
     InterceptPlatformTextInput(interceptor, content)
 }
 
-/** What the discard dialog is about to do. */
-private enum class Ask { Leave, Reload }
+/** What the user asked to do, waiting on the confirmation dialog. */
+private enum class PendingAction { Leave, Reload }
 
 @Composable
 private fun ConflictBar(busy: Boolean, onReload: () -> Unit, onOverwrite: () -> Unit) {
