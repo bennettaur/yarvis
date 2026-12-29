@@ -1272,7 +1272,7 @@ decision model is sent the changed code; a local one keeps it on your machine.
 
 #### Built-in decision checks
 
-Yarvis comes with two checks, listed above your own in the same settings. Both
+Yarvis comes with three checks, listed above your own in the same settings. All
 are off until you switch them on for a repo.
 
 - **Malicious intent** asks whether a change looks like it does harm on
@@ -1300,6 +1300,10 @@ are off until you switch them on for a repo.
   judges tests that sit inside a source file, as Rust unit tests often do. The
   model is told to answer no for a file whose change touches no test. The check
   can still be **Not judged**, for a file too big to send, for example.
+- **Claims match the code** double-checks the report's
+  [claim ledger](#verification-report). It takes each claim the ledger marked
+  verified or partial and asks whether the code cited for it fails to support
+  it. See [how it works](#claims-match-the-code).
 
 You can edit the definition of Low-value tests. A blank one means Yarvis's, and
 **Use Yarvis's definition** goes back to the original. What you haven't edited
@@ -1314,6 +1318,31 @@ for Malicious intent. If you save a repo's settings there, even to change
 something else, its built-ins become ordinary checks of your own: they keep that
 wording and stop following the app. To undo that, remove them and switch the
 built-ins on again.
+
+#### Claims match the code
+
+This check is asked about claims, not files. Run the
+verification report first: the check reads the claims in its **Claim ledger**.
+**Failed** means the model says the code doesn't support the claim. Each claim
+that didn't pass is listed with its words, the path and line cited for it, and
+the model's reason.
+
+The model sees the claim, whether the ledger marked it verified or partial, the
+ledger's reason, and up to 40 lines on each side of the cited line, with what
+the PR adds and removes marked. If the ledger cited a test too, the model sees
+that the same way. It is told that the ledger's reason may be wrong. Less is
+shown when it wouldn't fit the model.
+
+**Not judged** covers a few more cases here, and none counts as a pass:
+
+- The PR has no claim ledger, or its ledger is for an earlier commit.
+- The ledger has no verified or partial claim.
+- The ledger cites no line for a claim, which can happen for a partial one.
+- The cited code or test can't be read, or is too big to send.
+
+An answer shows only while its claims are the newest. After a new claim ledger
+the check says **Not run** until you run it again. Like the other checks, it
+never changes the report, its verdict, a claim's status or your draft comments.
 
 ### Flow diagram
 
