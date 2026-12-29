@@ -824,9 +824,10 @@ function DecisionChecksEditor({
       </div>
       <p className="mb-2 text-xs text-zinc-500">
         Yes/no questions the decision model answers about a PR, one changed file at a time, when you
-        run them from its Verification tab. Each is asked about every changed file except lockfiles,
-        so say in the question which files it is about. "Yes" means the change breaks the rule. They
-        don't affect the verification report. A cloud decision model is sent the changed code.
+        run them from its Verification tab. Each is asked about every changed file, so say in the
+        question which files it is about. Images, fonts, media and lockfiles are skipped, except
+        that Malicious intent reads lockfiles. "Yes" means the change breaks the rule. They don't
+        affect the verification report. A cloud decision model is sent the changed code.
       </p>
       <BuiltInChecks checks={checks} onChange={onChange} />
       <div className="space-y-3">

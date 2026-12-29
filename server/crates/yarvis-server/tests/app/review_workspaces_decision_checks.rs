@@ -132,6 +132,7 @@ async fn a_check_is_asked_about_every_changed_file_and_names_those_that_fail() {
     let system = calls[1]["messages"][0]["content"].as_str().unwrap();
     let prompt = calls[1]["messages"][1]["content"].as_str().unwrap();
     assert!(system.contains("Does it add debug code?"), "{system}");
+    assert!(system.contains("the question doesn't apply"), "{system}");
     assert!(prompt.starts_with("<patch-") && prompt.contains("+export const b = 3;"));
     // The PR's author writes the title, which could argue for a pass.
     assert!(!calls[1].to_string().contains("Feature work"));
@@ -344,10 +345,7 @@ async fn a_change_that_doesnt_fit_the_model_is_never_sent() {
         .map(|f| f["note"].as_str().unwrap())
         .collect();
     assert_eq!(notes.len(), 2, "{result}");
-    assert!(
-        notes[0].contains("too big for the decision model"),
-        "{result}"
-    );
+    assert!(notes[0].contains("too big to send"), "{result}");
     assert!(notes[1].contains("too big to read"), "{result}");
     assert_eq!(checks.model.calls().len(), 0);
 }

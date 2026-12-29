@@ -70,7 +70,8 @@ public struct DecisionCheckDraft: Sendable, Equatable {
         DecisionCheck(name: name, question: question, builtin: builtin, definition: definition)
     }
 
-    /// Whether the user changed a built-in, which a save with it off loses.
+    /// Whether the user wrote their own definition for this built-in. Saving
+    /// with the check off drops it.
     public var hasEdits: Bool { definition != nil }
 }
 

@@ -406,6 +406,8 @@ pub fn is_binary_type(lower: &str) -> bool {
             .any(|kind| kind.contains(&ext))
 }
 
+/// The PR review floor lets one through, since an archive runs nothing by
+/// itself. Decision checks report one, since it can hold code they can't read.
 pub fn is_archive(lower: &str) -> bool {
     const ARCHIVES: [&str; 8] = ["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
     file_name(lower)

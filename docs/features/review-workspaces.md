@@ -1208,9 +1208,12 @@ section, a finding or the verdict.
 
 Set them up under **Settings → Repositories → Decision checks**. Each has a
 name and a question where "yes" means the change breaks the rule. Every check
-is asked about every file the PR changes, so say in the question which files it
-is about, such as "Does this change a database migration without a rollback?".
-Checks are read only from these settings, never from the PR.
+is asked about every changed file, so say in the question which files it is
+about, such as "Does this change a database migration without a rollback?".
+Images, fonts, media and lockfiles are skipped, except that the built-in
+**Malicious intent** reads lockfiles. The model is told to answer no for a file
+the question isn't about. Checks are read only from these settings, never from
+the PR.
 
 Path patterns saved by an earlier version of Yarvis are ignored, and answers
 given with them show **Not run**. If a check relied on one, name those files in
@@ -1282,7 +1285,10 @@ are off until you switch them on for a repo.
   of those isn't caught. It is the only check that judges lockfiles, since a
   swapped dependency can show up only there. A lockfile change too big to send is
   **Not judged**, so a PR with a big one won't pass this check. Neither will a PR
-  that changes an archive.
+  that changes an archive. A custom provider that isn't a System One one gets
+  small requests, and this check's instructions take up over half of each. That
+  leaves about 3.4 KB for one stretch of changes. A longer one, such as a new
+  file over that size, is **Not judged**.
   This is separate from the report's own **Malicious intent** check: here the
   decision model reads one file at a time, and its answer never reaches the
   report. A pass doesn't prove a PR is safe, since the model can be wrong.

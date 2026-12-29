@@ -393,7 +393,7 @@ async fn saves_a_repos_decision_checks_and_keeps_them_when_an_edit_leaves_them_o
     let check = json!({ "name": "Logs", "question": "Does it log a token?", "paths": [] });
     let with = |paths: Value| {
         let (name, question) = (&check["name"], &check["question"]);
-        json!([{ "name": name, "question": question, "paths": paths, "ownPaths": true }])
+        json!([{ "name": name, "question": question, "paths": paths }])
     };
 
     // As a version with path patterns stored it.

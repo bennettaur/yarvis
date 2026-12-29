@@ -213,7 +213,7 @@ private struct RepoEditor: View {
         let checks = model.draft?.decisionChecks ?? []
         return VStack(alignment: .leading, spacing: 6) {
             Text("DECISION CHECKS (EXPERIMENTAL)").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text("Yes/no questions the decision model answers about a PR, one changed file at a time, when you run them from its Verification tab. Each is asked about every changed file except lockfiles, so say in the question which files it is about. \"Yes\" means the change breaks the rule. They don't affect the verification report. A cloud decision model is sent the changed code.")
+            Text("Yes/no questions the decision model answers about a PR, one changed file at a time, when you run them from its Verification tab. Each is asked about every changed file, so say in the question which files it is about. Images, fonts, media and lockfiles are skipped, except that Malicious intent reads lockfiles. \"Yes\" means the change breaks the rule. They don't affect the verification report. A cloud decision model is sent the changed code.")
                 .font(.caption).foregroundStyle(.secondary)
             if let error = model.builtInChecksError { ErrorLine(text: "Couldn't load the built-in checks: \(error)") }
             if let shipped = model.builtInChecks {

@@ -80,7 +80,7 @@ import Testing
     @Test func aSaveKeepsABuiltInsOwnFields() throws {
         let body = """
         {"name": "Low-value tests", "question": "Q?", "paths": ["e2e/**"],
-         "builtin": "low-value-tests", "definition": "Mine.", "ownPaths": true}
+         "builtin": "low-value-tests", "definition": "Mine."}
         """
         let check = try JSONDecoder().decode(DecisionCheck.self, from: Data(body.utf8))
         let repo = repo([check])

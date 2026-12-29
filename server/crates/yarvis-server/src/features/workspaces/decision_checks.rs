@@ -175,7 +175,7 @@ mod tests {
     #[test]
     fn a_check_stored_with_path_patterns_loads_without_them() {
         for stored in [
-            r#"{"name":"Logs","question":"Any?","paths":["src/**"],"ownPaths":true}"#,
+            r#"{"name":"Logs","question":"Any?","paths":["src/**"]}"#,
             r#"{"name":"Logs","question":"Any?"}"#,
         ] {
             let read: DecisionCheck = serde_json::from_str(stored).unwrap();
