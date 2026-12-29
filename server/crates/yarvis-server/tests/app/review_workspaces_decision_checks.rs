@@ -265,6 +265,7 @@ async fn a_lockfile_is_judged_only_when_a_pattern_names_it() {
             check("Broad", "Any?", &["src/a.ts", "web/*.json"]),
             check("Named", "Any?", &["**/package-lock.json"]),
             check("Only locks", "Any?", &["web/**"]),
+            check("Other case", "Any?", &["**/Package-Lock.JSON"]),
         ]),
     )
     .await;
@@ -283,7 +284,8 @@ async fn a_lockfile_is_judged_only_when_a_pattern_names_it() {
     assert_eq!(result(0), json!(["passed", 1, 1]));
     assert_eq!(result(1), json!(["passed", 1, 0]));
     assert_eq!(result(2), json!(["notJudged", 0, 1]));
-    assert_eq!(checks.model.calls().len(), 2);
+    assert_eq!(result(3), json!(["passed", 1, 0]));
+    assert_eq!(checks.model.calls().len(), 3);
 }
 
 #[tokio::test]

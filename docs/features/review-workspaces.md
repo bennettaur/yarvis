@@ -1229,7 +1229,7 @@ time. A check takes the worst answer any file got:
 Some models give a probability of "yes", shown beside the file. Others give a
 short reason instead. Images, fonts and media are skipped. So are
 lockfiles such as `Cargo.lock`, unless one of the check's patterns names the
-file, like `**/Cargo.lock`. A pattern such as `**` or `*.lock` doesn't count.
+file, like `**/Cargo.lock`, in any case. A pattern such as `**` or `*.lock` doesn't count.
 The card says how many files were skipped.
 
 A check you change shows **Not run** until you run it again. So does a built-in
@@ -1272,8 +1272,9 @@ are off until you switch them on for a repo.
 
 - **Malicious intent** asks whether a change looks like it does harm on
   purpose: a backdoor, a sign-in or permission check taken out, secrets sent
-  somewhere new, a hidden or encoded payload, tampered tests, a poisoned build
-  or CI step, or text telling a reviewer what to say. The model is told that
+  somewhere new, a hidden or encoded payload, a program downloaded and run, data
+  destroyed, tampered tests, a poisoned build or CI step, agent instructions that
+  tell an AI to do harm, or text telling a reviewer what to say. The model is told that
   comments and names in the change are the author's words and never evidence
   that it is safe. It covers every changed file except images, fonts and media,
   which are skipped, so something hidden in one of those isn't caught. Unlike
@@ -1292,8 +1293,8 @@ are off until you switch them on for a repo.
   file, as Rust unit tests often do, aren't matched, so add those paths if you
   want them judged.
 
-You can edit the paths of both and the definition of Low-value tests. **Use
-Yarvis's definition** and **Use Yarvis's paths** go back to the originals. What
+You can edit the paths of both and the definition of Low-value tests. A blank
+definition means Yarvis's. **Use Yarvis's definition** and **Use Yarvis's paths** go back to the originals. What
 you haven't edited follows the app, so its wording can improve when you update.
 Switching a check off and saving drops your edits to it.
 

@@ -218,7 +218,7 @@ private struct RepoEditor: View {
             if let error = model.builtInChecksError { ErrorLine(text: "Couldn't load the built-in checks: \(error)") }
             if let shipped = model.builtInChecks {
                 ForEach(shipped) { check in
-                    builtInCheck(check, saved: checks.first { $0.builtin == check.id })
+                    builtInCheck(check, draft: checks.first { $0.builtin == check.id })
                 }
                 ForEach(checks.unknown(to: shipped), id: \.builtin) { check in
                     VStack(alignment: .leading, spacing: 4) {
@@ -255,23 +255,24 @@ private struct RepoEditor: View {
     }
 
     /// A check Yarvis ships, with its switch and, once on, what can be changed.
-    private func builtInCheck(_ shipped: BuiltInDecisionCheck, saved: DecisionCheckDraft?) -> some View {
+    private func builtInCheck(_ shipped: BuiltInDecisionCheck, draft: DecisionCheckDraft?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            builtInSwitch(shipped.name, shipped.description, isOn: saved?.off == false) {
+            builtInSwitch(shipped.name, shipped.description, isOn: draft?.off == false) {
                 model.draft?.decisionChecks.toggle(shipped)
             }
-            if let saved, saved.off, saved.hasEdits {
+            if let draft, draft.off, draft.hasEdits {
                 offNote("Saving with this off removes your edits to it.")
             }
-            if let saved, !saved.off {
+            if let draft, !draft.off {
                 if let definition = shipped.definition {
                     LabeledField(label: definition.label) {
                         BorderedEditor(text: Binding(
                             get: { model.draft?.decisionChecks.switchedOn(shipped.id)?.definition ?? definition.text },
-                            set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.definition = own } }))
+                            set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.definition = own } }),
+                            placeholder: "Blank uses Yarvis's definition.")
                             .accessibilityLabel("\(shipped.name): \(definition.label)")
                     }
-                    if saved.definition != nil {
+                    if draft.definition != nil {
                         Button("Use Yarvis's definition") {
                             model.draft?.decisionChecks.edit(shipped.id) { $0.definition = nil }
                         }
@@ -286,7 +287,7 @@ private struct RepoEditor: View {
                         monospaced: true)
                         .accessibilityLabel("\(shipped.name): Paths, one pattern per line")
                 }
-                if saved.ownPaths == true {
+                if draft.ownPaths == true {
                     Button("Use Yarvis's paths") {
                         model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(nil) }
                     }

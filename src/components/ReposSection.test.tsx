@@ -531,13 +531,13 @@ describe("ReposSection env template", () => {
     };
     await type("Check name", "Flags");
     await type("Question", "Does it add a flag?");
+    await type("Paths", "web/**");
     button(host, "Save")?.click();
 
     await waitFor(() => updates.length === 1, "the update call");
-    // The server drops the blank path.
     expect(updates[0]?.input.decisionChecks).toEqual([
       saved("Logs"),
-      { name: "Flags", question: "Does it add a flag?", paths: [""] },
+      { name: "Flags", question: "Does it add a flag?", paths: ["web/**"] },
     ]);
   });
 
@@ -566,9 +566,9 @@ describe("ReposSection env template", () => {
       definition: "Mine.",
       ownPaths: true,
     };
+    const own = { name: "Logs", question: "Any?", paths: ["src/**"] };
 
     it("are off until switched on, and switching one on saves no copy of its text", async () => {
-      const own = { name: "Logs", question: "Any?", paths: ["src/**"] };
       const host = await openForm([own]);
       expect(toggle(host, "Malicious intent")?.checked).toBe(false);
       expect(field(host, "Low-value tests: What counts as low value")).toBeNull();
@@ -603,7 +603,7 @@ describe("ReposSection env template", () => {
 
     it("save an edited definition and paths", async () => {
       const { definition: _, ownPaths: __, ...unedited } = edited;
-      const host = await openForm([unedited]);
+      const host = await openForm([own, unedited]);
       expect(field(host, "Low-value tests: What counts as low value")?.value).toBe(
         "Yarvis's definition.",
       );
@@ -618,6 +618,7 @@ describe("ReposSection env template", () => {
         await waitFor(() => field(host, label)?.value === text, `the ${label} typed`);
       }
       expect(await save(host)).toEqual([
+        own,
         { ...edited, definition: "Any test that sleeps.", paths: ["web/**"] },
       ]);
     });
@@ -647,7 +648,7 @@ describe("ReposSection env template", () => {
     });
 
     it("keep an edit when switched off and on again, and are dropped when saved off", async () => {
-      const host = await openForm([edited]);
+      const host = await openForm([own, edited]);
       const flip = async (on: boolean) => {
         toggle(host, "Low-value tests")?.click();
         await waitFor(() => toggle(host, "Low-value tests")?.checked === on, `it switched ${on}`);
@@ -658,7 +659,17 @@ describe("ReposSection env template", () => {
       expect(host.textContent).not.toContain("removes your edits");
       await flip(false);
       expect(host.textContent).toContain("Saving with this off removes your edits to it.");
-      expect(await save(host)).toEqual([]);
+      expect(await save(host)).toEqual([own]);
+    });
+
+    it.each([
+      ["definition", { ownPaths: undefined }],
+      ["paths", { definition: undefined }],
+    ])("warn before dropping an edit to only the %s", async (_, unchanged) => {
+      const host = await openForm([{ ...edited, ...unchanged }]);
+      toggle(host, "Low-value tests")?.click();
+      await waitFor(() => toggle(host, "Low-value tests")?.checked === false, "it switched off");
+      expect(host.textContent).toContain("Saving with this off removes your edits to it.");
     });
 
     it("say nothing about edits when one without any is switched off", async () => {
@@ -690,9 +701,11 @@ describe("ReposSection env template", () => {
 
     it("show and keep one from a newer version", async () => {
       const later = { name: "Claims", question: "Any?", paths: [], builtin: "later" };
-      const host = await openForm([later]);
+      const host = await openForm([own, edited, later]);
       expect(toggle(host, "Claims")?.checked).toBe(true);
-      expect(await save(host)).toEqual([{ ...later, paths: [""] }]);
+      // The two shipped ones aren't listed a second time, and nor is the repo's own.
+      expect(host.querySelectorAll('input[role="switch"]')).toHaveLength(3);
+      expect(await save(host)).toEqual([own, edited, { ...later, paths: [""] }]);
     });
 
     it("list a newer version's until it is saved off", async () => {

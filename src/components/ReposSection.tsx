@@ -915,9 +915,9 @@ function BuiltInChecks({
 
   const edit = (id: string, change: Partial<DecisionCheckDraft>) =>
     onChange(checks.map((c) => (c.builtin === id ? { ...c, ...change } : c)));
-  const toggle = (id: string, name: string, saved: DecisionCheckDraft | undefined) =>
-    saved
-      ? edit(id, { off: !saved.off })
+  const toggle = (id: string, name: string, draft: DecisionCheckDraft | undefined) =>
+    draft
+      ? edit(id, { off: !draft.off })
       : onChange([...checks, { builtin: id, name, question: "", paths: "" }]);
   // Turned on by a newer Yarvis. A save has to keep it, so it is shown too.
   const unknown = shipped
@@ -928,18 +928,18 @@ function BuiltInChecks({
     <div className="mb-3 space-y-2">
       {error && <p className="text-xs text-red-400">Couldn't load the built-in checks: {error}</p>}
       {(shipped ?? []).map(({ id, name, description, definition, paths }) => {
-        const saved = checks.find((c) => c.builtin === id);
-        const on = saved !== undefined && !saved.off;
-        const hasEdits = saved?.definition !== undefined || saved?.ownPaths;
+        const draft = checks.find((c) => c.builtin === id);
+        const on = draft !== undefined && !draft.off;
+        const hasEdits = draft?.definition !== undefined || draft?.ownPaths;
         return (
           <div key={id} className="space-y-2 rounded-md border border-zinc-800 p-2">
             <BuiltInSwitch
               name={name}
               description={description}
               on={on}
-              onToggle={() => toggle(id, name, saved)}
+              onToggle={() => toggle(id, name, draft)}
             />
-            {saved?.off && hasEdits && (
+            {draft?.off && hasEdits && (
               <OffNote>Saving with this off removes your edits to it.</OffNote>
             )}
             {on && definition !== null && (
@@ -947,13 +947,14 @@ function BuiltInChecks({
                 <Labeled label={definition.label}>
                   <textarea
                     aria-label={`${name}: ${definition.label}`}
-                    value={saved.definition ?? definition.text}
+                    value={draft.definition ?? definition.text}
                     rows={6}
+                    placeholder="Blank uses Yarvis's definition."
                     onChange={(e) => edit(id, { definition: e.target.value })}
                     className={CHECK_INPUT_CLASS}
                   />
                 </Labeled>
-                {saved.definition !== undefined && (
+                {draft.definition !== undefined && (
                   <ResetButton
                     label="Use Yarvis's definition"
                     onClick={() => edit(id, { definition: undefined })}
@@ -966,14 +967,14 @@ function BuiltInChecks({
                 <Labeled label="Paths, one pattern per line">
                   <textarea
                     aria-label={`${name}: Paths, one pattern per line`}
-                    value={saved.ownPaths ? saved.paths : paths.join("\n")}
+                    value={draft.ownPaths ? draft.paths : paths.join("\n")}
                     rows={3}
                     placeholder={PATHS_PLACEHOLDER}
                     onChange={(e) => edit(id, { paths: e.target.value, ownPaths: true })}
                     className={`${CHECK_INPUT_CLASS} font-mono`}
                   />
                 </Labeled>
-                {saved.ownPaths && (
+                {draft.ownPaths && (
                   <ResetButton
                     label="Use Yarvis's paths"
                     onClick={() => edit(id, { paths: "", ownPaths: undefined })}

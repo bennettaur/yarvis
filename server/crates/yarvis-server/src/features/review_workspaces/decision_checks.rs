@@ -488,7 +488,11 @@ impl<'a> Run<'a> {
         let mut progress: Vec<Progress> = Vec::new();
         let mut set_aside: VecDeque<(usize, OpenFile, String)> = VecDeque::new();
         for (i, (check, matcher)) in checks.iter().zip(&matchers).enumerate() {
-            let covers = |path: &str| matcher.as_ref().is_none_or(|m| m.is_match(path));
+            // A pattern that names a lockfile finds it in any case.
+            let covers = |path: &str| {
+                matcher.as_ref().is_none_or(|m| m.is_match(path))
+                    || (is_lockfile(path) && check.names_file(path))
+            };
             let mut current = Progress::default();
             for source in sources {
                 // One that replaces a file, or the reverse, is a source too.

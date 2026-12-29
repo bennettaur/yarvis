@@ -732,10 +732,11 @@ mod tests {
             "M\tsrc/a.rs",
             "M\tdata/blob.custom",
             "M\tlogo.png",
+            "M\tdata.zip",
             "M\tlib/x.WASM",
         ]);
         let binary = binary_paths(
-            "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tlib/x.WASM\0",
+            "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tdata.zip\0-\t-\tlib/x.WASM\0",
         );
         let flag = flag_of(&changes, &binary, false).unwrap();
         assert!(
@@ -744,7 +745,10 @@ mod tests {
             ),
             "{flag}"
         );
-        assert!(!flag.contains("logo.png"), "{flag}");
+        assert!(
+            !flag.contains("logo.png") && !flag.contains("data.zip"),
+            "{flag}"
+        );
         assert!(
             flag.contains("compiled or packaged code (lib/x.WASM)"),
             "{flag}"

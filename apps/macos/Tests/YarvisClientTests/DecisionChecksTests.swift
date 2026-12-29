@@ -109,15 +109,20 @@ import Testing
     }
 
     @Test func aBuiltInsEditsSurviveTheSwitchAndGoBackToYarviss() throws {
-        let repo = repo([DecisionCheck(name: "Low-value tests", question: "Q?", paths: [], builtin: lowValue.id)])
+        let own = DecisionCheck(name: "Logs", question: "Any?", paths: ["src/**"])
+        let repo = repo([own, DecisionCheck(name: "Low-value tests", question: "Q?", paths: [], builtin: lowValue.id)])
         var d = ReposRules.Draft(repo)
-        d.decisionChecks.edit(lowValue.id) {
-            $0.definition = "Mine."
-            $0.setOwnPaths("e2e/**")
-        }
+        d.decisionChecks.edit(lowValue.id) { $0.definition = "Mine." }
+        #expect(d.decisionChecks.last?.hasEdits == true)
+        d.decisionChecks.edit(lowValue.id) { $0.setOwnPaths("e2e/**") }
+        #expect(d.decisionChecks.first == DecisionCheckDraft(own))
         d.decisionChecks.toggle(lowValue)
         #expect(d.decisionChecks.switchedOn(lowValue.id) == nil)
-        #expect(try saved(d, repo) == .array([]))
+        guard case .array(let kept)? = try saved(d, repo) else {
+            Issue.record("switching a built-in off wasn't saved")
+            return
+        }
+        #expect(kept.map { $0["name"] } == [.string("Logs")])
         d.decisionChecks.toggle(lowValue)
         let edited = try #require(d.decisionChecks.switchedOn(lowValue.id))
         #expect(edited.definition == "Mine." && edited.paths == "e2e/**" && edited.ownPaths == true)

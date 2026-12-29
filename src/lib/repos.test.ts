@@ -3,7 +3,34 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stubServerRoutes } from "../test/serverRoutes";
 import { setCodePrompter } from "./auth";
-import { PLAYBOOK_FIELDS, parseRepoRemote, type Repo, repoPrRef, updateRepo } from "./repos";
+import {
+  listBuiltInDecisionChecks,
+  PLAYBOOK_FIELDS,
+  parseRepoRemote,
+  type Repo,
+  repoPrRef,
+  updateRepo,
+} from "./repos";
+
+describe("listBuiltInDecisionChecks", () => {
+  const route = "GET /api/sidecar/api/repos/builtin-decision-checks";
+
+  it("reads the list, or says why it couldn't", async () => {
+    const list = [{ id: "a", name: "A", description: "", definition: null, paths: [] }];
+    let reply = () => Response.json(list);
+    const server = stubServerRoutes({ [route]: () => reply() });
+    try {
+      expect(await listBuiltInDecisionChecks()).toEqual(list);
+      reply = () => Response.json({ error: "no" }, { status: 500 });
+      await expect(listBuiltInDecisionChecks()).rejects.toMatchObject({
+        message: "list built-in decision checks failed: no",
+        status: 500,
+      });
+    } finally {
+      server.restore();
+    }
+  });
+});
 
 describe("updateRepo", () => {
   it("asks for a code when the server wants one, then sends the whole save again", async () => {
