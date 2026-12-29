@@ -142,6 +142,16 @@ pub static HUNK_HEADER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@").expect("valid pattern")
 });
 
+/// A line of a diff behind its marker and its number: the head's, or the
+/// base's (marked `b`) for a removed one.
+pub fn numbered_line(marker: char, number: u64, text: &str) -> String {
+    let number = match marker {
+        '-' => format!("b{number}"),
+        _ => number.to_string(),
+    };
+    format!("{marker}{number:>6}  {text}")
+}
+
 /// Prefixes every line of a hunk with the line number it has in its file: the
 /// head's for added and context lines, the base's (marked `b`) for removed
 /// ones. A model reading a diff cites the line numbers in front of it, and
@@ -160,14 +170,14 @@ pub fn number_patch(patch: &str) -> String {
         } else if !in_hunk || line.starts_with('\\') || line.is_empty() {
             out.push(line.to_string());
         } else if let Some(rest) = line.strip_prefix('+') {
-            out.push(format!("+{new_line:>6}  {rest}"));
+            out.push(numbered_line('+', new_line, rest));
             new_line += 1;
         } else if let Some(rest) = line.strip_prefix('-') {
-            out.push(format!("-{:>6}  {rest}", format!("b{old_line}")));
+            out.push(numbered_line('-', old_line, rest));
             old_line += 1;
         } else if let Some(rest) = line.strip_prefix(' ') {
             old_line += 1;
-            out.push(format!(" {new_line:>6}  {rest}"));
+            out.push(numbered_line(' ', new_line, rest));
             new_line += 1;
         } else {
             // The next file's header in a concatenated diff.

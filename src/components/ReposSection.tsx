@@ -827,7 +827,9 @@ function DecisionChecksEditor({
         run them from its Verification tab. Each is asked about every changed file, so say in the
         question which files it is about. Images, fonts, media and lockfiles are skipped, except
         that Malicious intent reads lockfiles. "Yes" means the change breaks the rule. They don't
-        affect the verification report. A cloud decision model is sent the changed code.
+        affect the verification report. A cloud decision model is sent the changed code. Claims
+        match the code is asked one claim at a time instead, and also sends the claims, the claim
+        ledger's reasons, and the code and tests cited for them, which the PR may not have changed.
       </p>
       <BuiltInChecks checks={checks} onChange={onChange} />
       <div className="space-y-3">

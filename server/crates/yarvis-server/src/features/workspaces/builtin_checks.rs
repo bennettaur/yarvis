@@ -4,6 +4,16 @@
 
 use serde::Serialize;
 
+/// What a check's question is asked about, once for each.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AsksAbout {
+    #[default]
+    ChangedFiles,
+    /// The claims the report's claim ledger found support for.
+    Claims,
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BuiltInCheck {
@@ -12,6 +22,8 @@ pub struct BuiltInCheck {
     pub name: &'static str,
     /// What Settings says about it.
     pub description: &'static str,
+    #[serde(skip)]
+    pub asks_about: AsksAbout,
     #[serde(skip)]
     question: &'static str,
     /// The part of the question a repo can replace, if there is one.
@@ -50,6 +62,7 @@ pub const BUILT_IN_CHECKS: &[BuiltInCheck] = &[
         id: "malicious-intent",
         name: "Malicious intent",
         description: "The decision model reads one changed file at a time for signs of harm done on purpose, such as a backdoor, secrets sent somewhere new or a hidden payload. It reads lockfiles too. Separate from the verification report's own Malicious intent check.",
+        asks_about: AsksAbout::ChangedFiles,
         question: MALICIOUS_INTENT,
         definition: None,
         // A swapped dependency can show nowhere else.
@@ -59,11 +72,21 @@ pub const BUILT_IN_CHECKS: &[BuiltInCheck] = &[
         id: "low-value-tests",
         name: "Low-value tests",
         description: "Looks for added or edited tests that would pass even if the code were wrong. You decide what counts as low value.",
+        asks_about: AsksAbout::ChangedFiles,
         question: LOW_VALUE_TESTS,
         definition: Some(Definition {
             label: "What counts as low value",
             text: LOW_VALUE_DEFINITION,
         }),
+        judges_lockfiles: false,
+    },
+    BuiltInCheck {
+        id: "claims-match-code",
+        name: "Claims match the code",
+        description: "Takes each claim the report's claim ledger found support for, in full or in part, and asks whether the code cited for it really supports it. Run the report's Claim ledger check first.",
+        asks_about: AsksAbout::Claims,
+        question: CLAIMS_MATCH_CODE,
+        definition: None,
         judges_lockfiles: false,
     },
 ];
@@ -104,6 +127,18 @@ A test is low value if any of these is true:
 - It repeats the implementation, working out the expected value the same way the code does.
 - It checks only that something was called or didn't throw, when there is a result it could check.
 - Its name claims a case its body doesn't test.";
+
+// A version without this check asks it about each changed file, and tells the
+// model to answer no when a question doesn't apply. That would look like a pass.
+const CLAIMS_MATCH_CODE: &str = "\
+If you are shown a change to a file and not a claim, always answer unsure, even where you are told to answer no.
+
+Does the code cited for this claim fail to support it? How much it has to support depends on how the claim is marked:
+- Verified: answer yes when the code shown contradicts the claim, does something else or leaves part of it undone. Answer no when it does all of it.
+- Partial: answer no when the code shown does any part of the claim. Answer yes only when it does none of it, since what is missing is already recorded.
+- Either way, answer unsure when that depends on code that isn't shown.
+
+When the claim is about what the code does, judge what it does: its comments, names and messages only repeat what their author says, so they don't support it. When the claim is about documentation, a comment, a name or a message, judge that text itself. A test supports the claim only if it checks what the claim says.";
 
 #[cfg(test)]
 mod tests {

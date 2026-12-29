@@ -19,6 +19,12 @@ const BUILT_IN = [
     description: "Looks for weak tests.",
     definition: { label: "What counts as low value", text: "Yarvis's definition." },
   },
+  {
+    id: "claims-match-code",
+    name: "Claims match the code",
+    description: "Looks at claims.",
+    definition: null,
+  },
 ];
 
 const REPO = {
@@ -659,8 +665,8 @@ describe("ReposSection env template", () => {
       const later = { name: "Claims", question: "Any?", builtin: "later" };
       const host = await openForm([own, edited, later]);
       expect(toggle(host, "Claims")?.checked).toBe(true);
-      // The two shipped ones aren't listed a second time, and nor is the repo's own.
-      expect(host.querySelectorAll('input[role="switch"]')).toHaveLength(3);
+      // The three shipped ones aren't listed a second time, and nor is the repo's own.
+      expect(host.querySelectorAll('input[role="switch"]')).toHaveLength(4);
       expect(await save(host)).toEqual([own, edited, later]);
     });
 

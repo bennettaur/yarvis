@@ -22,6 +22,44 @@ import Testing
         #expect(state.resultHeadSha == "h" && state.resultMergeBaseSha == "b")
     }
 
+    @Test func readsAnswersAboutClaims() throws {
+        let body = """
+        {"modelReady": true, "checks": [
+          {"name": "Claims match the code", "question": "Any?", "asksAbout": "claims",
+           "result": {"status": "failed", "passedFiles": 2, "skippedBinary": 0, "skippedLockfiles": 0, "files": [
+             {"path": "src/a.ts", "line": 4, "claim": "Retries", "status": "failed", "probability": null, "note": "No."},
+             {"path": "", "claim": "Logs", "status": "notJudged", "probability": null, "note": "no line"}]}}]}
+        """
+        let check = try JSONDecoder().decode(DecisionChecksState.self, from: Data(body.utf8)).checks[0]
+        let result = try #require(check.result)
+        #expect(result.files[0].claim == "Retries" && result.files[0].line == 4)
+        #expect(result.files[1].path.isEmpty && result.files[1].line == nil)
+        #expect(decisionCheckCoverage(result, asksAbout: check.asksAbout) == "Claims: 2 passed.")
+        let nothing = DecisionChecksState.Result(status: "notJudged", files: [], passedFiles: 0, skippedBinary: 0)
+        #expect(decisionCheckCoverage(nothing, asksAbout: "claims") == "")
+    }
+
+    @Test func aNewClaimLedgerChangesWhatTheChecksAreReadFor() throws {
+        func key(_ section: String, id: String, current: Bool) throws -> String {
+            let body = """
+            {"headSha":"h","themes":[],"size":null,"namedTickets":[],"report":null,
+             "items":[{"section":"\(section)","theme":"t","label":"l","description":"d","latest":null,
+                       "result":{"id":"\(id)","status":"succeeded","live":false,"headSha":"h","current":\(current),
+                                 "error":null,"costUsd":null,"startedAt":"s","finishedAt":"f"}}]}
+            """
+            return claimsResultKey(try JSONDecoder().decode(VerificationChecklist.self, from: Data(body.utf8)))
+        }
+        let first = try key("claims", id: "r1", current: true)
+        #expect(try key("claims", id: "r2", current: true) != first)
+        #expect(try key("claims", id: "r1", current: false) != first)
+        #expect(try key("risk", id: "r1", current: true) == claimsResultKey(nil))
+    }
+
+    @Test func aPercentageSaysWhatItIsAbout() {
+        #expect(decisionCheckProbabilityHelp(asksAbout: "claims").contains("support this claim"))
+        #expect(decisionCheckProbabilityHelp(asksAbout: nil).contains("breaks the rule"))
+    }
+
     @Test func marksAnswersThatArentForThePrAsItIsNow() {
         func older(head: String?, base: String?) -> String? {
             let state = DecisionChecksState(modelReady: true, checks: [], resultHeadSha: head, resultMergeBaseSha: base)

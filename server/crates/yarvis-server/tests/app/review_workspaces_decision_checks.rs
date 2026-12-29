@@ -749,3 +749,323 @@ async fn needs_a_decision_model_and_at_least_one_check() {
         StatusCode::CONFLICT
     );
 }
+
+fn claims_check() -> Value {
+    json!([{ "name": "", "question": "", "builtin": "claims-match-code" }])
+}
+
+fn claim(claim: &str, status: &str, path: &str, line: u64) -> Value {
+    json!({
+        "claim": claim, "source": "title", "status": status,
+        "evidence": "The matcher's reason.", "path": path, "line": line,
+    })
+}
+
+impl Checks {
+    async fn head(&self) -> String {
+        let row = self.env.pr_row(&self.pr).await;
+        row["headSha"].as_str().unwrap().into()
+    }
+
+    /// Records a finished claim ledger for the commit `head`.
+    async fn ledger(&self, head: &str, items: Value) {
+        sqlx::query(
+            "INSERT INTO agent_runs (kind, target_key, status, instance, result, meta, started_at)
+             VALUES ('verification-report', $1, 'succeeded', 'test', $2, $3, clock_timestamp())",
+        )
+        .bind(format!("gh:o/r/1@{head}"))
+        .bind(json!({ "claims": { "items": items, "gaps": [], "unclaimed": [] } }))
+        .bind(json!({
+            "refKey": "gh:o/r/1", "headSha": head, "sections": ["claims"], "format": 2,
+        }))
+        .execute(self.env.api.db())
+        .await
+        .unwrap();
+    }
+
+    /// The only row of a check that asked the model nothing.
+    async fn nothing_asked(&self) -> String {
+        let result = self.result().await;
+        assert_eq!(result["status"], "notJudged", "{result}");
+        assert_eq!(result["passedFiles"], 0);
+        assert_eq!(result["files"].as_array().unwrap().len(), 1, "{result}");
+        assert_eq!(result["files"][0]["path"], "");
+        assert_eq!(self.model.calls().len(), 0);
+        result["files"][0]["note"].as_str().unwrap().into()
+    }
+}
+
+#[tokio::test]
+async fn a_claim_is_asked_about_with_the_code_cited_for_it() {
+    let checks = Checks::on(Env::new().await, "ollama", claims_check()).await;
+    let mut tested = claim("Exports b", "verified", "src/a.ts", 2);
+    tested["test"] = json!({ "path": "src/new.ts", "line": 1 });
+    let items = json!([
+        tested,
+        claim("Not there", "missing", "src/a.ts", 1),
+        claim("The opposite", "contradicted", "src/a.ts", 1),
+        claim("Who knows", "unverifiable", "src/a.ts", 1),
+    ]);
+    checks.ledger(&checks.head().await, items).await;
+    checks.says("yes");
+    let result = checks.result().await;
+    assert_eq!(result["status"], "failed");
+    assert_eq!(
+        result["files"],
+        json!([{ "path": "src/a.ts", "claim": "Exports b", "line": 2,
+                 "status": "failed", "probability": null, "note": "because" }])
+    );
+    let calls = checks.model.calls();
+    assert_eq!(calls.len(), 1);
+    let system = calls[0]["messages"][0]["content"].as_str().unwrap();
+    let prompt = calls[0]["messages"][1]["content"].as_str().unwrap();
+    for shown in [
+        "Exports b",
+        "verified",
+        "The matcher's reason.",
+        "src/a.ts:2",
+        "-    b1  export const a = 1;",
+        "+     2  export const b = 3;",
+        "src/new.ts:1",
+        "line one",
+    ] {
+        assert!(prompt.contains(shown), "{shown}: {prompt}");
+        assert!(shown == "verified" || !system.contains(shown), "{shown}");
+    }
+    let nonce = prompt.strip_prefix("<claim-").unwrap();
+    let nonce = nonce.split_once('>').unwrap().0;
+    for tag in ["claim", "status", "evidence", "code", "test"] {
+        let open = format!("<{tag}-{nonce}>");
+        assert!(prompt.contains(&open) && system.contains(&open), "{system}");
+    }
+    let read = checks.read().await;
+    let question = read["checks"][0]["question"].as_str().unwrap();
+    assert!(!question.is_empty() && system.contains(question));
+    // What a "no" means to a check about files.
+    assert!(!system.contains("the question doesn't apply"), "{system}");
+    assert_eq!(read["checks"][0]["asksAbout"], "claims");
+    assert_eq!(read["checks"][0]["name"], "Claims match the code");
+}
+
+#[tokio::test]
+async fn a_probability_is_asked_whether_the_claim_is_unsupported() {
+    let checks = Checks::new("systemone", claims_check()).await;
+    let items = json!([claim("Exports b", "verified", "src/a.ts", 2)]);
+    checks.ledger(&checks.head().await, items).await;
+    checks.model.probabilities(json!({ "breaksRule": 0.95 }));
+    let result = checks.result().await;
+    assert_eq!(result["status"], "failed", "{result}");
+    assert_eq!(result["files"][0]["claim"], "Exports b");
+    assert_eq!(result["files"][0]["probability"], 0.95);
+    let call = checks.model.calls()[0].to_string();
+    assert!(call.contains("does not support the claim"), "{call}");
+    assert!(!call.contains("breaks the rule"), "{call}");
+}
+
+#[tokio::test]
+async fn a_claim_about_a_deleted_file_is_judged_by_what_was_removed() {
+    let checks = Checks::on(Env::new().await, "ollama", claims_check()).await;
+    let items = json!([claim("Drops the doc", "partial", "docs/gone.md", 1)]);
+    checks.ledger(&checks.head().await, items).await;
+    checks.says("no");
+    let result = checks.result().await;
+    assert_eq!(
+        (&result["status"], &result["passedFiles"]),
+        (&json!("passed"), &json!(1))
+    );
+    let prompt = checks.model.calls()[0]["messages"][1]["content"].to_string();
+    assert!(
+        prompt.contains("-    b1  bye") && prompt.contains("partial"),
+        "{prompt}"
+    );
+}
+
+#[tokio::test]
+async fn a_check_with_no_claims_for_this_commit_never_passes() {
+    let checks = Checks::new("ollama", claims_check()).await;
+    checks.says("no");
+    let note = checks.nothing_asked().await;
+    assert!(note.contains("Claim ledger check first"), "{note}");
+
+    let supported = json!([claim("Exports b", "verified", "src/a.ts", 2)]);
+    checks.ledger(&"0".repeat(40), supported.clone()).await;
+    let note = checks.nothing_asked().await;
+    assert!(note.contains("Claim ledger check first"), "{note}");
+
+    let head = checks.head().await;
+    checks.ledger(&head, supported.clone()).await;
+    sqlx::query("UPDATE agent_runs SET meta = meta || '{\"storyOutdated\": true}' WHERE meta->>'headSha' = $1")
+        .bind(&head)
+        .execute(checks.env.api.db())
+        .await
+        .unwrap();
+    let note = checks.nothing_asked().await;
+    assert!(note.contains("Claim ledger check first"), "{note}");
+    assert!(checks.read().await["checks"][0]["result"].is_object());
+
+    // It asks for a report, so it goes once there is one.
+    checks.ledger(&head, supported).await;
+    assert_eq!(checks.read().await["checks"][0]["result"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_ledger_that_supports_no_claim_doesnt_pass_the_check() {
+    let checks = Checks::new("ollama", claims_check()).await;
+    checks.says("no");
+    let items = json!([claim("Not there", "missing", "src/a.ts", 1)]);
+    checks.ledger(&checks.head().await, items).await;
+    let note = checks.nothing_asked().await;
+    assert!(note.contains("found support for none"), "{note}");
+    assert!(checks.read().await["checks"][0]["result"].is_object());
+}
+
+#[tokio::test]
+async fn a_claim_whose_code_cant_be_read_is_not_judged() {
+    let env = Env::new().await;
+    env.remote.push_to_pr("long.txt", &"x".repeat(8000));
+    let checks = Checks::on(env, "ollama", claims_check()).await;
+    let mut no_line = claim("No line", "partial", "src/a.ts", 1);
+    no_line.as_object_mut().unwrap().remove("line");
+    let mut no_test = claim("No such test", "verified", "src/a.ts", 1);
+    no_test["test"] = json!({ "path": "nowhere.test.ts", "line": 1 });
+    let items = json!([
+        claim("Fine", "verified", "src/a.ts", 1),
+        claim("Past the end", "verified", "src/a.ts", 99),
+        claim("Outside", "verified", "../../etc/passwd", 1),
+        claim("In git's data", "verified", ".git", 1),
+        no_line,
+        no_test,
+        // One line, longer than the model's window has room for.
+        claim("Too long", "verified", "long.txt", 1),
+    ]);
+    checks.ledger(&checks.head().await, items).await;
+    checks.says("no");
+    let result = checks.result().await;
+    assert_eq!(result["status"], "notJudged", "{result}");
+    assert_eq!(result["passedFiles"], 1, "{result}");
+    let files = result["files"].as_array().unwrap();
+    let claims: Vec<_> = files.iter().map(|f| f["claim"].as_str().unwrap()).collect();
+    assert_eq!(
+        claims,
+        [
+            "Past the end",
+            "Outside",
+            "In git's data",
+            "No line",
+            "No such test",
+            "Too long"
+        ]
+    );
+    let too_long = files[5]["note"].as_str().unwrap();
+    assert!(too_long.contains("too big"), "{too_long}");
+    assert!(
+        files
+            .iter()
+            .all(|f| f["status"] == "notJudged" && f["note"].is_string())
+    );
+    assert_eq!(checks.model.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn an_answer_about_claims_goes_when_a_newer_ledger_replaces_them() {
+    let checks = Checks::new("ollama", claims_check()).await;
+    let items = json!([claim("Exports b", "verified", "src/a.ts", 2)]);
+    let head = checks.head().await;
+    checks.ledger(&head, items.clone()).await;
+    checks.says("no");
+    assert_eq!(checks.result().await["status"], "passed");
+    assert_eq!(
+        checks.read().await["checks"][0]["result"]["status"],
+        "passed"
+    );
+    checks.ledger(&head, items).await;
+    let read = checks.read().await;
+    assert_eq!(read["checks"][0]["result"], Value::Null);
+    assert_eq!(read["resultModel"], Value::Null);
+}
+
+#[tokio::test]
+async fn an_answer_an_older_version_gave_about_files_isnt_shown_for_claims() {
+    let checks = Checks::new("ollama", claims_check()).await;
+    checks.says("no");
+    checks.result().await;
+    assert!(checks.read().await["checks"][0]["result"].is_object());
+    // An older version records no claims beside its answer.
+    sqlx::query(
+        "UPDATE agent_runs SET result = result #- '{0,claims}' WHERE kind = 'decision-checks'",
+    )
+    .execute(checks.env.api.db())
+    .await
+    .unwrap();
+    assert_eq!(checks.read().await["checks"][0]["result"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_claim_check_leaves_the_report_and_its_drafts_as_they_were() {
+    let checks = Checks::new("ollama", claims_check()).await;
+    let items = json!([claim("Exports b", "partial", "src/a.ts", 2)]);
+    checks.ledger(&checks.head().await, items).await;
+    let (_, before) = checks.call("GET", "verification").await;
+    assert!(before.to_string().contains("Exports b"), "{before}");
+    let (status, drafts) = checks.call("GET", "drafts").await;
+    assert_eq!(status, StatusCode::OK, "{drafts}");
+    assert!(!drafts["drafts"].as_array().unwrap().is_empty(), "{drafts}");
+    checks.says("yes");
+    assert_eq!(checks.result().await["status"], "failed");
+    assert_eq!(checks.call("GET", "verification").await.1, before);
+    assert_eq!(checks.call("GET", "drafts").await.1, drafts);
+}
+
+#[tokio::test]
+async fn a_newer_ledger_leaves_the_answers_about_files() {
+    let mut both = claims_check();
+    let files = no_debug_code();
+    both.as_array_mut().unwrap().push(files[0].clone());
+    let checks = Checks::new("ollama", both).await;
+    let items = json!([claim("Exports b", "verified", "src/a.ts", 2)]);
+    let head = checks.head().await;
+    checks.ledger(&head, items.clone()).await;
+    checks.says("no");
+    checks.result().await;
+    let statuses = async || {
+        let read = checks.read().await;
+        let checks = read["checks"].as_array().unwrap().iter();
+        let answers: Vec<_> = checks
+            .map(|c| (c["asksAbout"].clone(), c["result"]["status"].clone()))
+            .collect();
+        json!(answers)
+    };
+    let before = json!([["claims", "passed"], ["changedFiles", "passed"]]);
+    assert_eq!(statuses().await, before);
+    checks.ledger(&head, items).await;
+    let after = json!([["claims", null], ["changedFiles", "passed"]]);
+    assert_eq!(statuses().await, after);
+}
+
+#[tokio::test]
+async fn a_head_that_moves_while_the_claims_are_read_fails_the_run() {
+    let checks = Checks::new("ollama", claims_check()).await;
+    let items = json!([claim("Exports b", "verified", "src/a.ts", 2)]);
+    checks.ledger(&checks.head().await, items).await;
+    // The run holds the PR as it was before its row was added.
+    sqlx::raw_sql(
+        "CREATE FUNCTION move_head() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+           UPDATE review_workspace_prs SET head_sha = repeat('0', 40);
+           RETURN NULL;
+         END $$;
+         CREATE TRIGGER move_head AFTER INSERT ON agent_runs
+           FOR EACH ROW EXECUTE FUNCTION move_head();",
+    )
+    .execute(checks.env.api.db())
+    .await
+    .unwrap();
+    checks.start().await;
+    let run = checks.ended().await["run"].clone();
+    assert_eq!(run["status"], "failed");
+    let error = run["error"].as_str().unwrap();
+    assert!(
+        error.contains("moved while its claims were read"),
+        "{error}"
+    );
+    assert_eq!(checks.model.calls().len(), 0);
+}

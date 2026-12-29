@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::builtin_checks::{BuiltInCheck, built_in_check};
+use super::builtin_checks::{AsksAbout, BuiltInCheck, built_in_check};
 
 /// Instances of several versions share the database, so the fields from
 /// `builtin` on are optional, and a built-in is stored with a copy of its name
@@ -35,10 +35,14 @@ impl DecisionCheck {
         self.builtin.as_deref().and_then(built_in_check)
     }
 
+    pub fn asks_about(&self) -> AsksAbout {
+        self.shipped().map(|s| s.asks_about).unwrap_or_default()
+    }
+
     /// The name and question a run uses. For a built-in these are the ones this
     /// version ships, with the user's own definition if there is one. Two of
     /// these are equal when they ask the same thing about the same files, so a
-    /// built-in this version knows keeps its id, which decides about lockfiles.
+    /// built-in this version knows keeps its id, which decides what it is asked about.
     pub fn as_asked(&self) -> DecisionCheck {
         match self.shipped() {
             Some(shipped) => DecisionCheck {
