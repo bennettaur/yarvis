@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.12"
-# # The versions in uv.lock, so the check is tested with what the server runs on.
+# # The versions in uv.lock, which scripts/speechPackages.test.ts checks.
 # dependencies = ["fastapi==0.141.1", "httpx==0.28.1"]
 # ///
 """Tests for speech_server.py's request check.
@@ -129,8 +129,18 @@ class MiddlewareTest(unittest.TestCase):
 
 
 def fake_mlx_audio(reached: list[str]) -> types.SimpleNamespace:
-    """Stands in for `mlx_audio.server`: main() sets up CORS on a module-level app."""
+    """Stands in for `mlx_audio.server`.
+
+    Like the real one, it sets up CORS on a module-level app when imported, and
+    main() then replaces that layer.
+    """
     app = FastAPI()
+
+    def setup_cors(origins: list[str]) -> None:
+        app.user_middleware = [m for m in app.user_middleware if m.cls is not CORSMiddleware]
+        app.add_middleware(CORSMiddleware, allow_origins=origins, allow_methods=["*"])
+
+    setup_cors(["*"])
 
     @app.post("/models")
     async def models() -> None:
@@ -144,7 +154,7 @@ def fake_mlx_audio(reached: list[str]) -> types.SimpleNamespace:
 
     def main() -> None:
         reached.append("main")
-        app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"])
+        setup_cors(["*"])
 
     return types.SimpleNamespace(app=app, main=main)
 

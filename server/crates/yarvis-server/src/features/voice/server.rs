@@ -379,7 +379,8 @@ fn server_args(script: &Path, port: u16) -> Vec<String> {
         "127.0.0.1".into(),
         "--port".into(),
         port.to_string(),
-        // Matches what speech_server.py accepts: only the server's own origin.
+        // Narrows mlx-audio's CORS headers, which name every origin by default.
+        // speech_server.py is what refuses requests.
         "--allowed-origins".into(),
         format!("http://127.0.0.1:{port}"),
     ]);
