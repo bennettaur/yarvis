@@ -20,7 +20,7 @@ struct ReviewDecisionChecks: View {
     private func card(_ state: DecisionChecksState) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             header(state)
-            Text("This repo's yes/no checks, answered by the decision model from each file's diff. They don't change the report or its verdict."
+            Text("This repo's yes/no checks, answered by the decision model from each file's diff, or from the code cited for a claim. They don't change the report or its verdict."
                 + (state.resultModel.map { " Judged by \($0)." } ?? ""))
                 .font(.caption).foregroundStyle(.secondary)
             if !state.modelReady {
@@ -77,20 +77,28 @@ struct ReviewDecisionChecks: View {
                 }
             }
             if let result = check.result {
-                let coverage = decisionCheckCoverage(result)
+                let coverage = decisionCheckCoverage(result, asksAbout: check.asksAbout)
                 if !coverage.isEmpty { Text(coverage).font(.caption).foregroundStyle(.secondary) }
-                ForEach(result.files, id: \.path) { file in
+                // By position, since two claims can cite one line.
+                ForEach(Array(result.files.enumerated()), id: \.offset) { _, file in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Chip(decisionCheckChip(file.status))
-                            // Always a changed file, unless the PR has moved on since.
-                            ReviewPathLink(path: file.path, canOpen: links.isChanged(file.path)) { links.open(file.path) }
+                            if !file.path.isEmpty {
+                                // A claim can cite a file the PR doesn't change.
+                                let canOpen = links.isChanged(file.path)
+                                    || (file.claim != nil && links.tree.contains(file.path))
+                                ReviewPathLink(path: file.path, line: file.line, canOpen: canOpen) {
+                                    links.open(file.path, line: file.line)
+                                }
+                            }
                             if let probability = file.probability {
                                 Text("\(Int((probability * 100).rounded()))%")
                                     .help("How likely the model thinks this breaks the rule")
                             }
                         }
                         // Model-written, so plain text.
+                        if let claim = file.claim { Text(verbatim: claim).textSelection(.enabled) }
                         if let note = file.note { Text(verbatim: note).foregroundStyle(.secondary).textSelection(.enabled) }
                     }
                     .font(.caption)

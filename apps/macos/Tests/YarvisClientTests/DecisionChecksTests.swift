@@ -22,6 +22,23 @@ import Testing
         #expect(state.resultHeadSha == "h" && state.resultMergeBaseSha == "b")
     }
 
+    @Test func readsAnswersAboutClaims() throws {
+        let body = """
+        {"modelReady": true, "checks": [
+          {"name": "Claims match the code", "question": "Any?", "asksAbout": "claims",
+           "result": {"status": "failed", "passedFiles": 2, "skippedBinary": 0, "skippedLockfiles": 0, "files": [
+             {"path": "src/a.ts", "line": 4, "claim": "Retries", "status": "failed", "probability": null, "note": "No."},
+             {"path": "", "claim": "Logs", "status": "notJudged", "probability": null, "note": "no line"}]}}]}
+        """
+        let check = try JSONDecoder().decode(DecisionChecksState.self, from: Data(body.utf8)).checks[0]
+        let result = try #require(check.result)
+        #expect(result.files[0].claim == "Retries" && result.files[0].line == 4)
+        #expect(result.files[1].path.isEmpty && result.files[1].line == nil)
+        #expect(decisionCheckCoverage(result, asksAbout: check.asksAbout) == "Claims: 2 passed.")
+        let nothing = DecisionChecksState.Result(status: "notJudged", files: [], passedFiles: 0, skippedBinary: 0)
+        #expect(decisionCheckCoverage(nothing, asksAbout: "claims") == "")
+    }
+
     @Test func marksAnswersThatArentForThePrAsItIsNow() {
         func older(head: String?, base: String?) -> String? {
             let state = DecisionChecksState(modelReady: true, checks: [], resultHeadSha: head, resultMergeBaseSha: base)

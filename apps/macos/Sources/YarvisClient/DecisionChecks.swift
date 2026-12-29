@@ -106,18 +106,23 @@ extension [DecisionCheckDraft] {
 
 public struct DecisionChecksState: Codable, Sendable, Equatable {
     public struct File: Codable, Sendable, Equatable {
+        /// For a claim, the path cited for it. Empty when there is none.
         public var path: String
+        /// Set when this is about a claim rather than a file.
+        public var claim: String?
+        /// The line cited for the claim.
+        public var line: Int?
         public var status: String
         /// How likely the model thought the rule is broken; nil when it doesn't say.
         public var probability: Double?
-        /// The model's reason, or why the file wasn't judged.
+        /// The model's reason, or why it wasn't judged.
         public var note: String?
     }
 
     public struct Result: Codable, Sendable, Equatable {
         /// `failed`, `notJudged`, `unsure` or `passed`.
         public var status: String
-        /// Every file that didn't pass, worst first.
+        /// Every file or claim that didn't pass, worst first.
         public var files: [File]
         public var passedFiles: Int
         public var skippedBinary: Int
@@ -128,6 +133,8 @@ public struct DecisionChecksState: Codable, Sendable, Equatable {
     public struct Check: Codable, Sendable, Equatable {
         public var name: String
         public var question: String
+        /// `changedFiles` or `claims`. Nil from a server that only asks about files.
+        public var asksAbout: String?
         /// Nil until the check is judged as it is saved now.
         public var result: Result?
     }
@@ -168,14 +175,15 @@ public func decisionCheckChip(_ status: String) -> ReportChip {
     }
 }
 
-/// Which files the answer covers, for what the file list doesn't show.
-public func decisionCheckCoverage(_ result: DecisionChecksState.Result) -> String {
+/// Which files or claims the answer covers, for what their list doesn't show.
+public func decisionCheckCoverage(_ result: DecisionChecksState.Result, asksAbout: String? = nil) -> String {
     var parts: [String] = []
     if result.passedFiles > 0 { parts.append("\(result.passedFiles) passed") }
     if result.skippedBinary > 0 { parts.append("\(result.skippedBinary) binary skipped") }
     if let locks = result.skippedLockfiles, locks > 0 {
         parts.append("\(locks) \(locks == 1 ? "lockfile" : "lockfiles") skipped")
     }
+    if asksAbout == "claims" { return parts.isEmpty ? "" : "Claims: \(parts.joined(separator: ", "))." }
     let nothingJudged = result.files.isEmpty && result.passedFiles == 0
     if parts.isEmpty { return nothingJudged ? "No changed file was judged." : "" }
     return "Files: \(parts.joined(separator: ", "))\(nothingJudged ? ", so nothing was judged" : "")."
