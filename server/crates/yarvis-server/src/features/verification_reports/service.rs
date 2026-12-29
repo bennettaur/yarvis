@@ -8,8 +8,9 @@ use uuid::Uuid;
 use yarvis_db::Timestamp;
 use yarvis_forge::github::GithubClient;
 
-use super::missed::add_missed_comments;
-use super::numbers::{MIN_ANSWERS, ReportNumbers, gather_numbers};
+use super::missed::add_comments;
+use super::numbers::{ReportNumbers, gather_numbers};
+use super::own_prs::linked_prs;
 use super::period::{Period, ReportDays, ReportSchedule, last_finished_period, period_up_to};
 use super::suggestions::{
     ReportSuggestions, get_suggestions, settle_suggestions, start_suggestions,
@@ -132,11 +133,13 @@ pub async fn read_comments_again(
         end: end.0,
     };
     let (_, mut prs) = gather_numbers(db, period).await?;
+    let mut linked = linked_prs(db, period).await?;
     prs.retain(|p| numbers.comments_unread.contains(&p.label));
-    let is_read_now = |label: &String| prs.iter().any(|p| p.label == *label);
-    numbers.comments_unread.retain(|label| !is_read_now(label));
+    linked.retain(|p| numbers.comments_unread.contains(&p.checked.label));
+    // One that isn't found any more was unlinked, so it no longer counts.
+    numbers.comments_unread.clear();
     numbers.accounts_unread.clear();
-    add_missed_comments(&mut numbers, &prs, provider).await;
+    add_comments(&mut numbers, &prs, &linked, provider).await;
     sqlx::query("UPDATE verification_reports SET numbers = $2 WHERE id = $1")
         .bind(id)
         .bind(Json(&numbers))
@@ -156,7 +159,7 @@ pub async fn retry_suggestions(
     let Some(numbers) = get_numbers(db, id).await.map_err(|e| e.to_string())? else {
         return Ok(Err("there is no such report"));
     };
-    if numbers.answers() < MIN_ANSWERS {
+    if !numbers.is_enough_for_suggestions() {
         return Ok(Err("this report has too few answers for suggestions"));
     }
     settle_suggestions(db, id)
@@ -168,10 +171,10 @@ pub async fn retry_suggestions(
     }
 }
 
-/// Starts a new report's suggestions when it has enough answers. One that
+/// Starts a new report's suggestions when it has enough to go on. One that
 /// couldn't start leaves the report as it is, with **Try again** on it.
 async fn suggest(state: &AppState, id: Uuid, numbers: &ReportNumbers, deps: RunDeps) {
-    if numbers.answers() < MIN_ANSWERS {
+    if !numbers.is_enough_for_suggestions() {
         return;
     }
     if let Err(e) = start_suggestions(state, id, numbers, deps).await {
@@ -179,21 +182,32 @@ async fn suggest(state: &AppState, id: Uuid, numbers: &ReportNumbers, deps: RunD
     }
 }
 
-/// Makes the report for a period. `None` when it has no decided PR with a
-/// report, or one of its days is in a scheduled report already.
+enum MadeReport {
+    Made(Uuid, Box<ReportNumbers>),
+    /// It has nothing to say, or one of its days is in a scheduled report already.
+    Nothing,
+    /// It has nothing to say, but a linked PR couldn't be read.
+    Unread,
+}
+
+/// Makes the report for a period.
 async fn make_report(
     db: &PgPool,
     period: Period,
     days: Option<ReportDays>,
     provider: &dyn RereviewDeps,
-) -> Result<Option<(Uuid, ReportNumbers)>, String> {
+) -> Result<MadeReport, String> {
     let (mut numbers, prs) = gather_numbers(db, period)
         .await
         .map_err(|e| e.to_string())?;
-    if numbers.prs.is_empty() {
-        return Ok(None);
+    let linked = linked_prs(db, period).await.map_err(|e| e.to_string())?;
+    add_comments(&mut numbers, &prs, &linked, provider).await;
+    if numbers.is_empty() {
+        return Ok(match numbers.comments_unread.is_empty() {
+            true => MadeReport::Nothing,
+            false => MadeReport::Unread,
+        });
     }
-    add_missed_comments(&mut numbers, &prs, provider).await;
     let id: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO verification_reports \
            (period_start, period_end, start_date, end_date, numbers) \
@@ -207,7 +221,9 @@ async fn make_report(
     .fetch_optional(db)
     .await
     .map_err(|e| e.to_string())?;
-    Ok(id.map(|id| (id, numbers)))
+    Ok(id.map_or(MadeReport::Nothing, |id| {
+        MadeReport::Made(id, Box::new(numbers))
+    }))
 }
 
 /// Makes a report on the days up to `now`, for the user who asked, and starts
@@ -220,7 +236,7 @@ pub async fn make_report_now(
 ) -> Result<Option<Uuid>, String> {
     let db = state.db.pool().map_err(|e| e.to_string())?;
     let period = period_up_to(get_settings(state).await?.schedule, now);
-    let Some((id, numbers)) = make_report(db, period, None, provider).await? else {
+    let MadeReport::Made(id, numbers) = make_report(db, period, None, provider).await? else {
         return Ok(None);
     };
     suggest(state, id, &numbers, deps).await;
@@ -232,8 +248,11 @@ pub async fn make_report_now(
 pub enum DueReport {
     /// Off, or the period has its report.
     NotDue,
-    /// The user decided no PR with a report in these days.
+    /// The user decided no PR with a report in these days, and reviewers found
+    /// nothing it missed on their own.
     Empty(ReportDays),
+    /// Nothing so far, with a PR's comments still to be read.
+    Unread,
     Made(Uuid),
 }
 
@@ -272,8 +291,12 @@ pub async fn make_due_report<Tz: TimeZone>(
     if let Some(github) = github {
         sync_reviews_since(db, github, period.start, now.with_timezone(&Utc)).await?;
     }
-    let Some((id, numbers)) = make_report(db, period, Some(days), provider).await? else {
-        return Ok(DueReport::Empty(days));
+    let (id, numbers) = match make_report(db, period, Some(days), provider).await? {
+        MadeReport::Made(id, numbers) => (id, numbers),
+        // The provider can be back in an hour. A PR the user lost access to
+        // never is, so only the first day waits for it.
+        MadeReport::Unread if now.date_naive() <= days.end => return Ok(DueReport::Unread),
+        MadeReport::Unread | MadeReport::Nothing => return Ok(DueReport::Empty(days)),
     };
     let announced = announce_waiting(db).await;
     suggest(state, id, &numbers, deps).await;

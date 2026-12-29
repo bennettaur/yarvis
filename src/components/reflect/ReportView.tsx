@@ -61,11 +61,13 @@ export default function ReportView({
 }) {
   const [openCheck, setOpenCheck] = useState<string | null>(null);
   const { checks, silentChecks, failedChecks, items, reasons, missed } = report;
+  // Reports made before these were counted don't have them.
+  const { ownPrs = [], reviewersFound = [] } = report;
   const answers = report.agreement.filter((row) => row.answered > 0);
   const shown = OUTCOMES.filter((o) => o.always || checks.some((c) => c[o.id] > 0));
 
   const prLink = (label: string) => {
-    const pr = report.prs.find((p) => p.label === label);
+    const pr = [...report.prs, ...ownPrs].find((p) => p.label === label);
     if (!pr) return label;
     return (
       <button
@@ -198,6 +200,28 @@ export default function ReportView({
                 <span className="text-xs text-zinc-500">
                   {prLink(m.pr)}
                   {place(m.path, m.line)}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {reviewersFound.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-xs font-medium uppercase tracking-wide text-zinc-500">
+            What reviewers found on your PRs where the report showed nothing (
+            {reviewersFound.length})
+          </summary>
+          <ul className="mt-1.5 space-y-1.5">
+            {reviewersFound.map((f) => (
+              <li key={[f.pr, f.author, f.path, f.line, f.comment].join(" ")}>
+                <p className="line-clamp-2" title={f.comment}>
+                  {f.comment}
+                </p>
+                <span className="text-xs text-zinc-500">
+                  {f.author} on {prLink(f.pr)}
+                  {place(f.path, f.line)}
                 </span>
               </li>
             ))}

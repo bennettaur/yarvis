@@ -135,6 +135,16 @@ public struct VerificationReportDetail: Codable, Sendable, Equatable, Identifiab
         public var comment: String
     }
 
+    /// What someone else, or a review bot, wrote on one of the user's own PRs
+    /// where the report showed nothing.
+    public struct ReviewerFound: Codable, Sendable, Equatable {
+        public var pr: String
+        public var author: String
+        public var path: String
+        public var line: Int?
+        public var comment: String
+    }
+
     public var id: String
     public var summary: String
     public var prs: [Pr]
@@ -147,11 +157,18 @@ public struct VerificationReportDetail: Codable, Sendable, Equatable, Identifiab
     public var agreement: [Agreement]
     public var reasons: [Reason]
     public var missed: [Missed]
+    /// The user's own PRs the checks ran on in the period, or with a comment
+    /// in `reviewersFound`. Both are nil on a report from before they were counted.
+    public var ownPrs: [Pr]?
+    public var reviewersFound: [ReviewerFound]?
     /// The PRs whose comments couldn't all be read, by label.
     public var commentsUnread: [String]
     /// The providers that couldn't say who the user is.
     public var accountsUnread: [String]
     public var suggestions: ReportSuggestions
+
+    /// Every PR the report names.
+    public var linkedPrs: [Pr] { prs + (ownPrs ?? []) }
 
     /// The table's columns.
     public var shownOutcomes: [ReportOutcome] {

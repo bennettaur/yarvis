@@ -49,6 +49,16 @@ export interface VerificationReportDetail {
   reasons: { check: string; pr: string; title: string; reason: string }[];
   /** The user's PR comments where the report showed nothing. */
   missed: { pr: string; path: string; line: number | null; comment: string }[];
+  /** The user's own PRs the checks ran on in the period, or with a comment below. */
+  ownPrs?: { label: string; target: AttentionNavTarget }[];
+  /** What other people and bots wrote on them where the report showed nothing. */
+  reviewersFound?: {
+    pr: string;
+    author: string;
+    path: string;
+    line: number | null;
+    comment: string;
+  }[];
   /** The PRs whose comments couldn't all be read, by label. */
   commentsUnread: string[];
   /** The providers that couldn't say who the user is: "GitHub", "Azure DevOps". */

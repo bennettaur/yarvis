@@ -33,7 +33,7 @@ export default function UnreadComments({
     setBusy(false);
   };
 
-  const missing = "Couldn't read all your comments on";
+  const missing = "Couldn't read all the comments on";
   return (
     <div className="flex items-start gap-2 text-xs text-zinc-500">
       <div>

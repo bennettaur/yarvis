@@ -360,8 +360,8 @@ Native:
 - **Reflect.** The reports on how the verification checks are doing, newest
   first, with a dot on one not opened yet. The gear sets when they are made
   and has Make one now. A report has the checks table (click a check for its
-  problems), your answers, comments and reasons, and the suggestions, which
-  can be dismissed or handed to a session. PRs open natively. Its link to the
+  problems), your answers, comments and reasons, what reviewers found on
+  your own PRs, and the suggestions, which can be dismissed or handed to a session. PRs open natively. Its link to the
   reflection routines goes to Automations.
   Reading a PR's Verification or Diagram tab counts as opening its report.
 - **Issues.** GitHub issues, JIRA tickets and Azure Boards work items,

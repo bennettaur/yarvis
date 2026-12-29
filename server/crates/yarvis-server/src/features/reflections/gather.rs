@@ -24,9 +24,9 @@ use crate::features::review_workspaces::verification::report::{Report, is_folded
 const LINE_WINDOW: i64 = 5;
 
 const MAX_PRS: usize = 15;
-const MAX_COMMENTS_PER_PR: usize = 30;
+pub(crate) const MAX_COMMENTS_PER_PR: usize = 30;
 const MAX_FLAGS_PER_PR: usize = 30;
-const COMMENT_CHARS: usize = 600;
+pub(crate) const COMMENT_CHARS: usize = 600;
 /// Titles are only context, so they are kept short.
 const TITLE_CHARS: usize = 300;
 const MAX_ROOT_CAUSES: i64 = 5;
@@ -193,7 +193,7 @@ fn window_of(now: DateTime<Utc>, days: i64) -> (DateTime<Utc>, ReflectionWindow)
     )
 }
 
-fn clip(text: &str, max: usize) -> String {
+pub(crate) fn clip(text: &str, max: usize) -> String {
     match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_string(),
