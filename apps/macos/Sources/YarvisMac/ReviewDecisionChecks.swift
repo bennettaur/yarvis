@@ -18,7 +18,10 @@ struct ReviewDecisionChecks: View {
     }
 
     private func card(_ state: DecisionChecksState) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Built once, since the links make these sets anew on every read.
+        let changed = links.changed
+        let anyFile = changed.union(links.tree)
+        return VStack(alignment: .leading, spacing: 8) {
             header(state)
             Text("This repo's yes/no checks, answered by the decision model from each file's diff, or from the code cited for a claim. They don't change the report or its verdict."
                 + (state.resultModel.map { " Judged by \($0)." } ?? ""))
@@ -27,7 +30,10 @@ struct ReviewDecisionChecks: View {
                 Text("No decision model is set up. Choose one in Settings → Tools & MCP to run these.")
                     .font(.caption).foregroundStyle(.orange)
             }
-            ForEach(state.checks, id: \.name) { row($0) }
+            ForEach(state.checks, id: \.name) { check in
+                // A claim can cite a file the PR doesn't change.
+                row(check, canOpen: check.asksAbout == "claims" ? anyFile : changed)
+            }
             if state.run?.status == "failed" {
                 ReviewErrorText("The last run failed: \(state.run?.error ?? "")")
             } else if state.run?.status == "cancelled" {
@@ -66,7 +72,7 @@ struct ReviewDecisionChecks: View {
         .controlSize(.small)
     }
 
-    private func row(_ check: DecisionChecksState.Check) -> some View {
+    private func row(_ check: DecisionChecksState.Check, canOpen: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(check.name).help(check.question)
@@ -85,16 +91,13 @@ struct ReviewDecisionChecks: View {
                         HStack(spacing: 6) {
                             Chip(decisionCheckChip(file.status))
                             if !file.path.isEmpty {
-                                // A claim can cite a file the PR doesn't change.
-                                let canOpen = links.isChanged(file.path)
-                                    || (file.claim != nil && links.tree.contains(file.path))
-                                ReviewPathLink(path: file.path, line: file.line, canOpen: canOpen) {
+                                ReviewPathLink(path: file.path, line: file.line, canOpen: canOpen.contains(file.path)) {
                                     links.open(file.path, line: file.line)
                                 }
                             }
                             if let probability = file.probability {
                                 Text("\(Int((probability * 100).rounded()))%")
-                                    .help("How likely the model thinks this breaks the rule")
+                                    .help(decisionCheckProbabilityHelp(asksAbout: check.asksAbout))
                             }
                         }
                         // Model-written, so plain text.

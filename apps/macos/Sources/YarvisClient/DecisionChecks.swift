@@ -175,6 +175,21 @@ public func decisionCheckChip(_ status: String) -> ReportChip {
     }
 }
 
+/// Changes with the claim ledger's newest result, and with whether it holds at
+/// the head. An answer about claims shows only while they are the newest, so
+/// the checks are read again when this does.
+public func claimsResultKey(_ checklist: VerificationChecklist?) -> String {
+    guard let result = checklist?.items.first(where: { $0.section == "claims" })?.result else { return "" }
+    return result.id + (result.current ? "" : " old")
+}
+
+/// What a percentage beside an answer means.
+public func decisionCheckProbabilityHelp(asksAbout: String?) -> String {
+    asksAbout == "claims"
+        ? "How likely the model thinks the code doesn't support this claim"
+        : "How likely the model thinks this breaks the rule"
+}
+
 /// Which files or claims the answer covers, for what their list doesn't show.
 public func decisionCheckCoverage(_ result: DecisionChecksState.Result, asksAbout: String? = nil) -> String {
     var parts: [String] = []

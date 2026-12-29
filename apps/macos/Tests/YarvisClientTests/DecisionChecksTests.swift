@@ -39,6 +39,27 @@ import Testing
         #expect(decisionCheckCoverage(nothing, asksAbout: "claims") == "")
     }
 
+    @Test func aNewClaimLedgerChangesWhatTheChecksAreReadFor() throws {
+        func key(_ section: String, id: String, current: Bool) throws -> String {
+            let body = """
+            {"headSha":"h","themes":[],"size":null,"namedTickets":[],"report":null,
+             "items":[{"section":"\(section)","theme":"t","label":"l","description":"d","latest":null,
+                       "result":{"id":"\(id)","status":"succeeded","live":false,"headSha":"h","current":\(current),
+                                 "error":null,"costUsd":null,"startedAt":"s","finishedAt":"f"}}]}
+            """
+            return claimsResultKey(try JSONDecoder().decode(VerificationChecklist.self, from: Data(body.utf8)))
+        }
+        let first = try key("claims", id: "r1", current: true)
+        #expect(try key("claims", id: "r2", current: true) != first)
+        #expect(try key("claims", id: "r1", current: false) != first)
+        #expect(try key("risk", id: "r1", current: true) == claimsResultKey(nil))
+    }
+
+    @Test func aPercentageSaysWhatItIsAbout() {
+        #expect(decisionCheckProbabilityHelp(asksAbout: "claims").contains("support this claim"))
+        #expect(decisionCheckProbabilityHelp(asksAbout: nil).contains("breaks the rule"))
+    }
+
     @Test func marksAnswersThatArentForThePrAsItIsNow() {
         func older(head: String?, base: String?) -> String? {
             let state = DecisionChecksState(modelReady: true, checks: [], resultHeadSha: head, resultMergeBaseSha: base)
