@@ -54,7 +54,7 @@ pub struct TestRemote {
 impl TestRemote {
     /// main: README.md, src/a.ts, src/old.ts, docs/gone.md
     /// PR #1 (branch `feature`): modifies src/a.ts, renames src/old.ts →
-    /// src/new.ts, deletes docs/gone.md, adds image.bin (binary), latin1.txt
+    /// src/new.ts, deletes docs/gone.md, adds image.png (binary), latin1.txt
     /// (not UTF-8), big.txt and huge.txt (one byte over the file cap).
     /// main then moves on (adds later.md) so the merge-base is not main's tip.
     /// PR #2 is the same branch exposed only as an Azure-style merge ref.
@@ -88,7 +88,7 @@ impl TestRemote {
         sh(&work, &["rm", "-q", "docs/gone.md"]);
         write(
             &work,
-            "image.bin",
+            "image.png",
             [0x89u8, 0x50, 0x4e, 0x47, 0, 1, 2, 3, 0, 255],
         );
         write(&work, "big.txt", "x".repeat(5000));

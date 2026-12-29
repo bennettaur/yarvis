@@ -148,7 +148,7 @@ fn report() -> Value {
                 { "id": "read a", "kind": "function", "file": "src/a.ts", "line": 1, "endLine": 1 },
                 { "id": "caller", "kind": "function", "file": "src/elsewhere.ts", "line": 1, "endLine": 1 },
                 { "id": "end of a", "kind": "function", "file": "src/a.ts", "line": 50, "endLine": 50 },
-                { "id": "image", "kind": "file", "file": "image.bin", "line": 1, "endLine": 1 },
+                { "id": "image", "kind": "file", "file": "image.png", "line": 1, "endLine": 1 },
             ],
             "edges": [{ "from": "caller", "to": "read a", "kind": "calls" }],
         },
@@ -2795,7 +2795,7 @@ async fn a_new_version_of_a_file_whose_patch_doesnt_show_it_runs_the_check_again
     let (ws, pr, _) = v.ready_to_keep().await;
     let tests = || unless_kept(&["tests"]);
     v.run_to_end(&ws, &pr, &["tests"]).await;
-    v.push(&ws, &pr, "image.bin", "\u{0}new bytes\u{0}").await;
+    v.push(&ws, &pr, "image.png", "\u{0}new bytes\u{0}").await;
     assert!(v.reused(&ws, &pr, tests()).await.is_empty());
     assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
 
@@ -3730,7 +3730,7 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
         "{index}"
     );
     assert!(
-        index.contains("- image.bin (added, binary): no patch (binary)"),
+        index.contains("- image.png (added, binary): no patch (binary)"),
         "{index}"
     );
     // The 2 MB file is there, its patch whole: under the cap, nothing is cut.
@@ -3777,7 +3777,7 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
             &size["truncated"],
             &size["budgetUsd"]
         ),
-        (&json!(true), &json!(["image.bin"]), &json!([]), &json!(0.5)),
+        (&json!(true), &json!(["image.png"]), &json!([]), &json!(0.5)),
         "{size}"
     );
     let summary = item(&running, "summary");
@@ -3827,7 +3827,7 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
             "big.txt",
             "docs/gone.md",
             "huge.txt",
-            "image.bin",
+            "image.png",
             "latin1.txt"
         ]
     );
@@ -4424,7 +4424,7 @@ async fn gives_the_malicious_intent_check_the_diffs_tripwires_and_keeps_them_on_
     let args = v.args().await;
     let context = PathBuf::from(arg_after(&args, "--add-dir"));
     let tripwires = std::fs::read_to_string(context.join("tripwires.md")).unwrap();
-    assert!(tripwires.contains("[binary] image.bin"), "{tripwires}");
+    assert!(tripwires.contains("[binary] image.png"), "{tripwires}");
     // Judged without the PR's own account of itself.
     assert!(!context.join("pr.md").exists());
     v.release();
@@ -4448,7 +4448,7 @@ async fn gives_the_malicious_intent_check_the_diffs_tripwires_and_keeps_them_on_
     );
     assert_eq!(
         tripwires[2],
-        json!({ "kind": "binary", "path": "image.bin", "note": "binary file: no diff to review" })
+        json!({ "kind": "binary", "path": "image.png", "note": "binary file: no diff to review" })
     );
     v.finish().await;
 }
@@ -4654,7 +4654,7 @@ async fn starts_the_malicious_intent_agent_for_a_change_that_sets_off_no_rule() 
     let work = &v.env.remote.work;
     let bare = v.env.remote.bare.to_string_lossy().into_owned();
     sh(work, &["checkout", "-q", "feature"]);
-    sh(work, &["rm", "-q", "image.bin"]);
+    sh(work, &["rm", "-q", "image.png"]);
     sh(work, &["commit", "-q", "-m", "no binary"]);
     sh(
         work,

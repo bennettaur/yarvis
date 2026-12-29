@@ -295,7 +295,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     let work = &env.remote.work;
     let bare = env.remote.bare.to_string_lossy().into_owned();
     sh(work, &["checkout", "-q", "feature"]);
-    sh(work, &["rm", "-q", "image.bin"]);
+    sh(work, &["rm", "-q", "image.png"]);
     sh(work, &["commit", "-q", "-m", "no binary"]);
     sh(
         work,

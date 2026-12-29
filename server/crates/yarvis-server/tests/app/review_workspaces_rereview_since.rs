@@ -238,7 +238,7 @@ async fn lists_binary_and_too_large_files_with_no_counts_and_reads_neither() {
     let env = Env::new().await;
     let ready = env.ready_pr().await;
     env.mark_here(&ready).await;
-    env.remote.push_to_pr("image.bin", "\u{0}new bytes\u{0}");
+    env.remote.push_to_pr("image.png", "\u{0}new bytes\u{0}");
     env.remote
         .push_to_pr("huge.txt", &format!("{}\n", "w".repeat(99)).repeat(20_001));
     env.refresh(&ready).await;
@@ -260,9 +260,9 @@ async fn lists_binary_and_too_large_files_with_no_counts_and_reads_neither() {
         .collect();
     assert_eq!(
         files,
-        [("huge.txt", false, true, 0), ("image.bin", true, false, 0)]
+        [("huge.txt", false, true, 0), ("image.png", true, false, 0)]
     );
-    for (path, too_large) in [("huge.txt", true), ("image.bin", false)] {
+    for (path, too_large) in [("huge.txt", true), ("image.png", false)] {
         let file = env
             .get_ok(&format!("{base}/since-review/file?path={path}"))
             .await;
