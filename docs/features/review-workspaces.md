@@ -488,8 +488,10 @@ diff there. What some of the checks say:
 
   Reports from before the ledger still show their **Claims**. Unfinished work no claim covers, such as a TODO on the
   main path or a review comment's request the code still doesn't make, is
-  listed as a finding, marked **Unfinished work**. **Checks and scores** names
-  the tickets it read, and **Not covered** any it couldn't.
+  listed as a finding, marked **Unfinished work**. So is a doc page the change
+  made wrong, or a new feature, command or setting the docs leave out when they
+  cover others like it. **Checks and scores** names the tickets it read, and
+  **Not covered** any it couldn't.
 
   The tickets come from three places:
   - The issues the PR closes on GitHub, or its linked work items on Azure
@@ -530,9 +532,10 @@ diff there. What some of the checks say:
   untrusted input and sensitive data through the code to where they end up: a
   missing access check, injection, an email or web page reaching a model's
   prompt unmarked, a guard that lets things through, or personal data in logs,
-  traces or files. Each finding names who can do what. A high one means changes
-  are needed and a medium one holds the approval, where only a high risk concern
-  does.
+  traces or files. It also looks at how personal data is kept: whether it is
+  deleted, encrypted and shared the way the project does it elsewhere. Each
+  finding names who can do what. A high one means changes are needed and a
+  medium one holds the approval, where only a high risk concern does.
 - **Rollout** looks for what breaks while the change is being deployed, turned
   on or rolled back: old and new code running side by side, a migration that
   locks a table or drops something still in use, stored data or queued jobs in

@@ -92,12 +92,20 @@ behaviour no claim covers.
   sample config or a tool description that still gives the old behaviour,
   name, default or limit. Grep the docs for what the PR renamed, removed or
   changed. Cite the changed line, and name the doc and its wrong sentence in
-  `detail`. Docs that were already wrong, or only say less than they could,
-  are not gaps.
+  `detail`. Docs that were already wrong are not gaps.
+- Documentation this change should have added: the PR adds something people use
+  or set up, such as a feature, command, setting or endpoint, and the repo's
+  docs cover others of its kind but not this one. Grep the docs for a sibling's
+  name to prove it. Cite the changed line that adds it, and name the page and
+  the sibling in `detail`. A changelog people write by hand counts too, but not
+  one a release tool writes. Internal code isn't a gap, nor is a kind of thing
+  these docs don't cover, nor a page that covers it in less detail than it
+  could.
 
 Each gap is a finding, as described below. Its `severity` is `high` for a
 broken main path, `medium` for a gap to close before merge and `low` for the
-rest.
+rest. Missing documentation is `low`, or `medium` when nobody could find or set
+up the feature without it.
 
 <!-- yarvis-review:findings -->
 

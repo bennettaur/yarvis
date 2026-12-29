@@ -54,6 +54,12 @@ used.
 - Sensitive data reaching a sink it shouldn't: logs, exception text and
   tracebacks, error reporters that capture local variables, traces, metric
   labels, local files, browser storage, a third party, a default `repr`.
+- Personal data treated worse than the project treats its neighbours: kept when
+  the person or record it belongs to is deleted, or for good where theirs
+  expires; stored readable where theirs is encrypted; sent to another company,
+  or used for something new, without the consent or opt-out that others check;
+  or more of it stored or sent than the feature uses. Health, payment or
+  government id data stored readable counts even with no neighbour to compare.
 - A promise in the code, docs or description ("never logged", "never leaves
   the server") that some path breaks.
 - Secrets in code, and weak or home-made cryptography that protects something.
@@ -75,10 +81,13 @@ change doesn't open, widen or newly reach.
 - `detail` says who sends or sees what, then what they gain.
 - Severity: `high` when someone outside can do it, or it exposes credentials
   or personal data; `medium` when it needs access or a setting most don't have,
-  or a second mistake; `low` for a weak spot nothing reaches yet.
+  or a second mistake; `low` for a weak spot nothing reaches yet. Personal data
+  kept too long or stored readable is `medium` when nobody new can read it.
 - At most 8 findings, most severe first.
-- Report a finding only when you can name the source, the path and the sink.
-  If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
+- Report a finding only when you can name the source, the path and the sink. For
+  personal data kept, stored or shared badly, name the data, where it ends up,
+  and the neighbour or promise it falls short of.
+- If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time, and a missed one ships.
 
 Reply with one JSON object and nothing else:
