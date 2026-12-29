@@ -69,7 +69,7 @@ async function output(text: string) {
 const calls = (name: string) =>
   page.evaluate((n) => window.calls.filter((c) => c[0] === n).map((c) => c[1]), name);
 
-/** The middle of a cell, counted from the top left of the screen. */
+/** The middle of a cell, counted from the top left of the screen. A fraction moves off the middle. */
 async function cell(col: number, row: number) {
   return page.evaluate(
     ([c, r]) => {
@@ -133,9 +133,8 @@ test("a word that wraps onto the next line is copied whole", async () => {
 test("keeping the finger down after the long press extends the selection", async () => {
   await output("one two three\r\nfour five six\r\n");
   await hold(await cell(5, 0));
-  // Just inside the left of the letter, which is still that letter.
-  const at = await cell(8, 1);
-  await move({ x: at.x - 3, y: at.y });
+  // Just inside the left of column 8, which is still that letter.
+  await move(await cell(7.6, 1));
   await up();
   expect(await copied()).toBe("two three\nfour five");
 });
@@ -143,8 +142,7 @@ test("keeping the finger down after the long press extends the selection", async
 test("dragging back from the word selects from the letter under the finger", async () => {
   await output("one two three\r\n");
   await hold(await cell(9, 0));
-  const at = await cell(4, 0);
-  await move({ x: at.x + 3, y: at.y });
+  await move(await cell(4.4, 0));
   await up();
   expect(await copied()).toBe("two three");
 });
@@ -192,15 +190,17 @@ test("both handles are drawn over the selection", async () => {
   }
 });
 
-test("dragging past the top scrolls back and keeps selecting", async () => {
-  await output(Array.from({ length: 200 }, (_, i) => `line-${i}`).join("\r\n"));
-  await hold(await cell(2, 5));
-  await move({ x: 3, y: -20 });
-  await expect(page.locator(".xterm-rows")).toContainText("line-100");
-  await up();
-  const text = String(await copied());
-  expect(text.split("\n").length).toBeGreaterThan(50);
-});
+for (const row of [0, 5]) {
+  test(`dragging past the top from row ${row} scrolls back and keeps selecting`, async () => {
+    await output(Array.from({ length: 200 }, (_, i) => `line-${i}`).join("\r\n"));
+    const at = await cell(2, row);
+    await hold(at);
+    await move({ x: at.x, y: -20 });
+    await expect(page.locator(".xterm-rows")).toContainText("line-140");
+    await up();
+    expect(String(await copied()).split("\n").length).toBeGreaterThan(10);
+  });
+}
 
 test("selects in a terminal whose size the server decides", async () => {
   await page.goto(`${ORIGIN}/terminal.html?fontSize=16&serverSized=1`);

@@ -264,10 +264,11 @@
 
   // Dragging past the top or bottom scrolls, so a selection can be longer than the screen.
   const scrollAtEdge = () => {
-    if (!drag.edge) return; // Still on the word that was pressed.
     const { top, bottom } = container.getBoundingClientRect();
     const { cellH } = grid();
     const y = finger.y - drag.dy;
+    // A word on the first or last line can be pressed without meaning to scroll.
+    if (!drag.edge && y >= top && y <= bottom) return;
     const direction = y < top + cellH / 4 ? -1 : y > bottom - cellH / 4 ? 1 : 0;
     if (direction === 0) return;
     const before = container.scrollTop;
