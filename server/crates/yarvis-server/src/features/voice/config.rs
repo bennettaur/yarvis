@@ -33,6 +33,9 @@ pub struct VoiceConfig {
     /// Keep the microphone open and send each turn when the turn detector
     /// judges it finished.
     pub continuous: bool,
+    /// End a push-to-talk recording when the turn detector judges the turn
+    /// finished. Continuous mode takes precedence.
+    pub auto_stop: bool,
     /// A saved voice replies are spoken in. Blank uses the `tts*` fields, so
     /// a setup from before saved voices keeps working.
     pub active_voice_id: String,
@@ -56,6 +59,7 @@ impl Default for VoiceConfig {
             tts_extras: Map::new(),
             speak_replies: true,
             continuous: false,
+            auto_stop: false,
             active_voice_id: String::new(),
             translation_provider: String::new(),
             translation_model: String::new(),
@@ -73,12 +77,13 @@ impl VoiceConfig {
     }
 
     /// Whether this config turns on speech that `before` didn't use: spoken
-    /// replies, continuous mode, or a different backend. The settings page
+    /// replies, continuous mode, auto-stop, or a different backend. The settings page
     /// saves a provider before its model, so a backend counts once it has both.
     pub fn turns_voice_on(&self, before: &Self) -> bool {
         let picked = |now: [&str; 2], then: [&str; 2]| now != then && !now.contains(&"");
         (self.speak_replies && !before.speak_replies)
             || (self.continuous && !before.continuous)
+            || (self.auto_stop && !before.auto_stop)
             || picked(
                 [&self.stt_provider, &self.stt_model],
                 [&before.stt_provider, &before.stt_model],
@@ -105,6 +110,7 @@ pub struct VoiceConfigPatch {
     pub tts_extras: Option<SynthesisExtras>,
     pub speak_replies: Option<bool>,
     pub continuous: Option<bool>,
+    pub auto_stop: Option<bool>,
     pub active_voice_id: Option<String>,
     pub translation_provider: Option<String>,
     pub translation_model: Option<String>,
@@ -127,6 +133,7 @@ impl VoiceConfigPatch {
         set(&mut config.tts_extras, self.tts_extras);
         set(&mut config.speak_replies, self.speak_replies);
         set(&mut config.continuous, self.continuous);
+        set(&mut config.auto_stop, self.auto_stop);
         set(&mut config.active_voice_id, self.active_voice_id);
         set(&mut config.translation_provider, self.translation_provider);
         set(&mut config.translation_model, self.translation_model);
@@ -179,6 +186,7 @@ mod tests {
         let before = voice(|_| {});
         assert!(voice(|c| c.speak_replies = true).turns_voice_on(&before));
         assert!(voice(|c| c.continuous = true).turns_voice_on(&before));
+        assert!(voice(|c| c.auto_stop = true).turns_voice_on(&before));
         assert!(voice(|c| c.stt_provider = "custom:b".into()).turns_voice_on(&before));
         assert!(voice(|c| c.stt_model = "other".into()).turns_voice_on(&before));
         assert!(voice(|c| c.active_voice_id = "v".into()).turns_voice_on(&before));

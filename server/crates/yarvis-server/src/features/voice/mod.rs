@@ -322,6 +322,8 @@ struct ConfigBody {
     #[serde(default)]
     continuous: Patch<bool>,
     #[serde(default)]
+    auto_stop: Patch<bool>,
+    #[serde(default)]
     active_voice_id: Patch<String>,
     #[serde(default)]
     translation_provider: Patch<String>,
@@ -367,6 +369,7 @@ fn config_patch(body: ConfigBody) -> ApiResult<VoiceConfigPatch> {
         tts_extras,
         speak_replies: optional(body.speak_replies, "speakReplies")?,
         continuous: optional(body.continuous, "continuous")?,
+        auto_stop: optional(body.auto_stop, "autoStop")?,
         active_voice_id: short(body.active_voice_id, "activeVoiceId", 64)?,
         translation_provider: short(body.translation_provider, "translationProvider", 128)?,
         translation_model: short(body.translation_model, "translationModel", 128)?,
@@ -893,7 +896,7 @@ async fn server_provider_route(State(state): State<AppState>) -> ApiResult<Json<
     }
 }
 
-/// Continuous mode's turn detector: its state, without its address or token.
+/// The turn detector for continuous mode and auto-stop: its state, without its address or token.
 async fn turn_detector_status_route(
     State(state): State<AppState>,
 ) -> Json<turn_detector::TurnDetectorStatus> {

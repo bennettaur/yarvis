@@ -26,6 +26,7 @@
     "pickSpecialists": false,
     "triageAttention": "off",
     "decideMemory": "off",
+    "reviewTriage": "off",
     "checkWebPages": false
   },
   "githubPrConfig": {
@@ -80,6 +81,7 @@
     "ttsExtras": {},
     "speakReplies": true,
     "continuous": false,
+    "autoStop": false,
     "activeVoiceId": "",
     "translationProvider": "",
     "translationModel": ""

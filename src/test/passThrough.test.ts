@@ -53,6 +53,12 @@ const SHARED: { module: string; helper: string; stub?: RegExp; reset?: string }[
     reset: "resetAlarms",
   },
   {
+    module: "lib/workspaceReview",
+    helper: "reviewCommentsApi.ts",
+    stub: /stubReviewComments\(/,
+    reset: "resetReviewComments",
+  },
+  {
     module: "lib/pr/cache",
     helper: "prFiles.ts",
     stub: /stubPrFiles\(|stubPrCache\(|setPrFiles\(|setPrFileContent\(/,

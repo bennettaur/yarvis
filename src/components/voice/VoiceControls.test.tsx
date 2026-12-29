@@ -94,6 +94,30 @@ describe("VoiceControls", () => {
     }
   });
 
+  it("saves the Auto-stop toggle, and disables it in continuous mode", async () => {
+    const saved: unknown[] = [];
+    const autoStop = async (config: UseVoiceResult["config"], click: boolean) => {
+      const mounted = await mountForInteraction(
+        createElement(VoiceControls, {
+          voice: voice({ config, updateConfig: async (patch) => void saved.push(patch) }),
+        }),
+        10,
+      );
+      try {
+        const input = [...mounted.host.querySelectorAll("label")]
+          .find((l) => l.textContent?.includes("Auto-stop"))
+          ?.querySelector("input");
+        if (click) input?.click();
+        return input?.disabled;
+      } finally {
+        mounted.unmount();
+      }
+    };
+    expect(await autoStop({ ...DEFAULT_VOICE_CONFIG }, true)).toBe(false);
+    expect(saved).toEqual([{ autoStop: true }]);
+    expect(await autoStop({ ...DEFAULT_VOICE_CONFIG, continuous: true }, false)).toBe(true);
+  });
+
   it("shows how many turns are waiting for the reply to end", async () => {
     expect((await render(voice({ queued: 2 }))).text).toContain("2 queued");
     expect((await render(voice({ queued: 0 }))).text).not.toContain("queued");

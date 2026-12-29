@@ -73,6 +73,10 @@ class VoiceClientTest {
         val patch = server.next()
         assertEquals("PATCH", patch.method)
         assertEquals("""{"continuous":false}""", patch.text)
+
+        server.enqueue(json(200, """{"autoStop":true}"""))
+        assertTrue(client.saveVoiceConfig(VoiceConfigPatch(autoStop = true)).autoStop)
+        assertEquals("""{"autoStop":true}""", server.next().text)
     }
 
     @Test

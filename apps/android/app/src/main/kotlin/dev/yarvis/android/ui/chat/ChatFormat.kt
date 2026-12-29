@@ -22,6 +22,16 @@ fun isNearBottom(itemCount: Int, lastVisibleIndex: Int, lastItemEnd: Int, viewpo
     itemCount == 0 || (lastVisibleIndex >= itemCount - 1 && lastItemEnd - viewportEnd <= slack)
 
 /**
+ * Whether new content moves the list straight to its end, rather than animating
+ * to the top of its last item. A streaming reply jumps because an animation per
+ * chunk would stutter. A turn that ends takes its waiting line with it, which
+ * leaves the last visible index at or past the last item. That jumps too, or
+ * the list would go back to the first line of the reply being read.
+ */
+fun jumpsToEnd(streaming: Boolean, itemCount: Int, lastVisibleIndex: Int): Boolean =
+    streaming || lastVisibleIndex >= itemCount - 1
+
+/**
  * Whether a chat has had no activity for two weeks, which the list folds under "Older".
  * A time that can't be read counts as recent.
  */

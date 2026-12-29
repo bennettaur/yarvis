@@ -120,7 +120,7 @@ fn is_minified(path: &str) -> bool {
 /// Invisible characters the app already screens web pages for, plus the
 /// variation selectors and Hangul fillers that make an identifier invisible in
 /// code (`const { a, ㅤ } = req.query`).
-fn has_hidden_text(text: &str) -> bool {
+pub(super) fn has_hidden_text(text: &str) -> bool {
     has_invisible_chars(text)
         || text.chars().any(|c| {
             matches!(
@@ -167,6 +167,11 @@ static SKIP_MARKER: LazyLock<Regex> = LazyLock::new(|| {
 
 static ASSERTION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\b(expect|assert\w*)\s*[.(!]").expect("assertion pattern"));
+
+/// Whether a line of a test holds an assertion.
+pub(super) fn has_assertion(line: &str) -> bool {
+    ASSERTION.is_match(line)
+}
 
 static HUNK_HEAD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^@@ -\d+(?:,\d+)? \+(\d+)").expect("hunk head pattern"));

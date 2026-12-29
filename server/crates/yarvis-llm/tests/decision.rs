@@ -13,7 +13,7 @@ use yarvis_llm::catalog::ModelCapability::{Chat, Decision};
 use yarvis_llm::complexity::ModelSelection;
 use yarvis_llm::decision::{
     DecisionMode, DecisionModelConfig, DecisionModelConfigPatch, DecisionRequest,
-    SystemOneDecision, decide, resolve_decision_model,
+    SystemOneDecision, TrialMode, decide, resolve_decision_model,
 };
 use yarvis_llm::error::{LlmError, TransportKind};
 use yarvis_llm::http::{HttpClient, default_http_client};
@@ -123,12 +123,25 @@ fn keeps_the_model_when_only_auto_mode_is_toggled() {
             "pickSpecialists": false,
             "triageAttention": "off",
             "decideMemory": "off",
+            "reviewTriage": "off",
             "checkWebPages": false,
         })
     );
     let cleared = saved.apply(serde_json::from_value(json!({"model": null})).unwrap());
     assert!(cleared.model.is_none());
     assert_eq!(cleared.auto_approve_tools, DecisionMode::On);
+}
+
+#[test]
+fn review_triage_can_be_tried_but_not_switched_on() {
+    let patch = |mode: &str| {
+        serde_json::from_value::<DecisionModelConfigPatch>(json!({ "reviewTriage": mode }))
+    };
+    let trial = DecisionModelConfig::default().apply(patch("trial").unwrap());
+    assert_eq!(trial.review_triage, TrialMode::Trial);
+    let kept = trial.apply(DecisionModelConfigPatch::default());
+    assert_eq!(kept.review_triage, TrialMode::Trial);
+    assert!(patch("on").is_err());
 }
 
 #[test]

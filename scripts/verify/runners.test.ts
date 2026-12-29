@@ -81,6 +81,18 @@ it("is wrong", () => expect(clamp(1)).toBe(2));
     expect(git(root, "worktree", "list").split("\n")).toHaveLength(1);
   });
 
+  it("reports a changed test file that can't load on the PR", () => {
+    const root = repo({ "src/a.ts": "export const a = 1;\n" });
+    const base = commitPr(root, {
+      "src/a.test.ts": `import { expect, it } from "bun:test";
+import { a } from "./missing.ts";
+it("reads a", () => expect(a).toBe(1));
+`,
+    });
+    const result = runBaseline(root, base, ["src/a.test.ts"], changedRanges(root, base));
+    expect(result.failingOnHead).toEqual(["src/a.test.ts > (unhandled error)"]);
+  });
+
   it("runs nothing when no test changed", () => {
     const root = repo({ "src/a.ts": "export const a = 1;\n" });
     const base = commitPr(root, { "src/a.ts": "export const a = 2;\n" });

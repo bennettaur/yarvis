@@ -708,7 +708,7 @@ mod real_container {
     #[tokio::test]
     #[ignore = "needs a running container from the base image"]
     async fn a_container_reaches_yarvis_only_through_the_bridge() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let name = std::env::var("YARVIS_BRIDGE_TEST_CONTAINER").unwrap();
         let (session, seen) = stub(r#"{"stdout":"pr 7\n","stderr":"","exitCode":0}"#).await;
         let (model, model_seen) = stub(r#"{"type":"message"}"#).await;

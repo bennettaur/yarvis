@@ -66,6 +66,9 @@ function attr(attrs: string, name: string): string {
   return match ? decodeXml(match[1]) : "";
 }
 
+/** Bun's name for an error thrown outside any test, such as a crashed preload. */
+export const UNHANDLED_ERROR = "(unhandled error)";
+
 /** Reads the testcases out of bun's JUnit report. */
 export function parseJunit(xml: string, prefix: string): TestCase[] {
   const cases: TestCase[] = [];

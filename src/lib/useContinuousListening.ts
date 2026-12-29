@@ -28,6 +28,8 @@ export interface ContinuousListeningOptions {
   onTurn: (audio: Blob) => void;
   /** Microphone loudness, 0..1, about ten times a second; 0 once the mic closes. */
   onLevel: (level: number) => void;
+  /** The microphone's sound as it is captured, at 16 kHz. */
+  onAudio: (samples: Int16Array) => void;
   io: ContinuousIO;
 }
 
@@ -45,7 +47,8 @@ export interface ContinuousListening {
 
 /**
  * Keeps the microphone streaming to the turn detector while `active` is true,
- * and reports each turn the detector hands back.
+ * and reports each turn the detector hands back. Auto-stop uses it too, and
+ * closes it after one turn.
  *
  * The detector is a Python process the server starts on first use. That first
  * start installs its packages and downloads two small models, so it can take a
@@ -56,6 +59,7 @@ export function useContinuousListening({
   onSpeechStart,
   onTurn,
   onLevel,
+  onAudio,
   io,
 }: ContinuousListeningOptions): ContinuousListening {
   const [starting, setStarting] = useState(false);
@@ -71,6 +75,8 @@ export function useContinuousListening({
   onTurnRef.current = onTurn;
   const onLevelRef = useRef(onLevel);
   onLevelRef.current = onLevel;
+  const onAudioRef = useRef(onAudio);
+  onAudioRef.current = onAudio;
   const ioRef = useRef(io);
   ioRef.current = io;
 
@@ -125,6 +131,7 @@ export function useContinuousListening({
               onTurnRef.current(audio);
             },
             onLevel: (rms) => onLevelRef.current(rms),
+            onAudio: (samples) => onAudioRef.current(samples),
             onError: fail,
           },
           abort.signal,

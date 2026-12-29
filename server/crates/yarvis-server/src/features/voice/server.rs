@@ -50,11 +50,7 @@ use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 /// Exact versions, so a new release of these isn't installed untested. `uvx`
 /// still picks the versions of what they depend on. They match `uv.lock`, which
 /// `scripts/speechPackages.test.ts` checks.
-const SERVER_PACKAGES: [&str; 3] = [
-    "mlx-audio[server]==0.4.8",
-    "misaki[en]==0.9.4",
-    "setuptools==80.10.2",
-];
+const SERVER_PACKAGES: [&str; 2] = ["mlx-audio[server]==0.6.9", "misaki[en]==0.9.4"];
 const DOWNLOAD_PACKAGE: &str = "huggingface_hub==1.27.0";
 
 pub const DEFAULT_SPEECH_SERVER_PORT: u16 = 8000;

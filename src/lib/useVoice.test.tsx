@@ -25,6 +25,7 @@ let deliverUtterance: (() => void) | null = null;
 /** Transcriptions a test answers by hand, consumed one per call, in order. */
 const transcribeGates: Promise<string>[] = [];
 let transcribeCalls = 0;
+const transcribedAudio: Blob[] = [];
 /** Transcriptions that have answered or thrown; the hook acts on each right after. */
 let transcriptionsDone = 0;
 /** The config `loadConfig` last answered. */
@@ -185,8 +186,9 @@ async function mountVoice(initial = { streaming: "", busy: false }): Promise<Har
   const harness = { sent, commits: [] as Harness["commits"] } as Harness;
 
   const io = {
-    transcribe: async () => {
+    transcribe: async ({ audio }: { audio: Blob }) => {
       transcribeCalls++;
+      transcribedAudio.push(audio);
       try {
         const gate = transcribeGates.shift();
         if (gate) return await gate;
@@ -313,6 +315,7 @@ afterEach(() => {
   wavError = null;
   transcribeGates.length = 0;
   transcribeCalls = 0;
+  transcribedAudio.length = 0;
   transcriptionsDone = 0;
   loadedConfig = null;
   statusGate = null;
@@ -1361,5 +1364,182 @@ describe("useVoice in continuous mode", () => {
     detector?.onTurn(turnAudio());
     await waitFor(() => active?.sent.length === 1, "the next turn to be sent");
     expect(active.sent).toHaveLength(1);
+  });
+});
+
+describe("useVoice with auto-stop", () => {
+  const turnAudio = () => new Blob(["pcm"], { type: "audio/wav" });
+  const loud = (samples = 1600) => new Int16Array(samples).fill(8000);
+
+  async function recording(): Promise<Harness> {
+    storedConfig = { ...configured, autoStop: true };
+    const harness = await mountVoice();
+    harness.voice.startListening();
+    await waitFor(() => harness.voice.recording, "the mic to open");
+    return harness;
+  }
+
+  const closed = () => streamClosed && active?.voice.recording === false;
+  /** 16-bit mono samples after a 44-byte header. */
+  const wavBytes = (samples: number) => 44 + samples * 2;
+
+  it("sends the turn when the detector ends it, and closes the mic", async () => {
+    active = await recording();
+    detector?.onSpeechStart();
+    const turn = turnAudio();
+    detector?.onTurn(turn);
+    await waitFor(() => active?.sent.length === 1 && closed(), "the turn to be sent");
+    expect(transcribedAudio).toEqual([turn]);
+    expect(active.sent).toEqual([{ text: "turn the build green", source: "voice" }]);
+  });
+
+  it("sends early on a second click, and ignores a turn that lands after it", async () => {
+    active = await recording();
+    detector?.onAudio?.(loud());
+    // Only a hidden window closes the mic.
+    document.dispatchEvent(new Event("visibilitychange"));
+    detector?.onAudio?.(loud());
+    active.voice.stopListening();
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.sent.length === 1 && closed(), "the recording to be sent");
+    expect(transcribedAudio.map((audio) => audio.size)).toEqual([wavBytes(3200)]);
+  });
+
+  it("still speaks the reply when speech is reported after the mic closed", async () => {
+    active = await recording();
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.sent.length === 1 && closed(), "the turn to be sent");
+    await active.rerender({ streaming: "", busy: true });
+    detector?.onSpeechStart();
+    await active.rerender({
+      streaming: "The build is green and the deploy finished a couple of minutes ago. ",
+      busy: true,
+    });
+    await waitFor(() => spoken.length === 1, "the reply to be spoken");
+  });
+
+  it("drops a silent recording and says so", async () => {
+    active = await recording();
+    detector?.onAudio?.(new Int16Array(1600));
+    active.voice.stopListening();
+    await waitFor(() => /Didn't hear anything/.test(active?.voice.error ?? ""), "the notice");
+    expect(transcribeCalls).toBe(0);
+  });
+
+  it("stops at the length cap, sending only a recording with speech in it", async () => {
+    active = await recording();
+    detector?.onAudio?.(loud(60 * 16_000));
+    await waitFor(
+      () => closed() && /Didn't hear anything/.test(active?.voice.error ?? ""),
+      "the recording to be dropped",
+    );
+    expect(transcribeCalls).toBe(0);
+
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open again");
+    detector?.onSpeechStart();
+    detector?.onAudio?.(loud(59 * 16_000));
+    detector?.onAudio?.(loud(16_000));
+    await waitFor(() => active?.sent.length === 1 && closed(), "the recording to be sent");
+    expect(transcribedAudio.map((audio) => audio.size)).toEqual([wavBytes(60 * 16_000)]);
+  });
+
+  it("drops the recording on cancel and on a change of conversation", async () => {
+    active = await recording();
+    detector?.onAudio?.(loud());
+    active.voice.cancel();
+    await waitFor(closed, "the mic to close");
+
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open again");
+    detector?.onAudio?.(loud());
+    await active.rerender({ streaming: "", busy: false, conversation: 1 });
+    await waitFor(closed, "the mic to close");
+    expect(transcribeCalls).toBe(0);
+    expect(active.sent).toEqual([]);
+  });
+
+  it("speaks the next reply after a failed start", async () => {
+    storedConfig = { ...configured, autoStop: true };
+    detectorStatus = { state: "failed", log: [], error: "no uv" };
+    active = await mountVoice();
+    active.voice.startListening();
+    await waitFor(() => /no uv/.test(active?.voice.error ?? ""), "the failure");
+    await active.rerender({ streaming: "", busy: true });
+    await active.rerender({
+      streaming: "The build is green and the deploy finished a couple of minutes ago. ",
+      busy: true,
+    });
+    await waitFor(() => spoken.length === 1, "the reply to be spoken");
+  });
+
+  it("closes the mic and sends nothing when the window is hidden, even mid-start", async () => {
+    const hide = () => {
+      const state = Object.getOwnPropertyDescriptor(document, "visibilityState");
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      if (state) Object.defineProperty(document, "visibilityState", state);
+      else delete (document as { visibilityState?: string }).visibilityState;
+    };
+    active = await recording();
+    detector?.onAudio?.(loud());
+    hide();
+    detector?.onTurn(turnAudio());
+    await waitFor(closed, "the mic to close");
+    expect(transcribeCalls).toBe(0);
+
+    openedUrl = null;
+    detectorStatus = { state: "starting", log: [], error: null };
+    active.voice.startListening();
+    await waitFor(() => active?.voice.starting === true, "the detector to start");
+    hide();
+    await waitFor(() => active?.voice.starting === false, "the start to be dropped");
+    expect(openedUrl).toBeNull();
+  });
+
+  it("drops the recording when the connection does, and records again on the next click", async () => {
+    active = await recording();
+    detector?.onAudio?.(loud());
+    detector?.onError("lost the connection to the turn detector");
+    await waitForRenderAfter(active, (v) => v.error !== null, "the dropped connection");
+    expect(active.voice.recording).toBe(false);
+    expect(transcribeCalls).toBe(0);
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to reopen");
+  });
+
+  it("leaves turn taking to continuous mode until that is turned off", async () => {
+    storedConfig = { ...configured, autoStop: true, continuous: true };
+    active = await mountVoice();
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open");
+    detector?.onAudio?.(loud());
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.sent.length === 1, "the turn to be sent");
+    expect(active.voice.recording).toBe(true);
+
+    await active.voice.updateConfig({ continuous: false });
+    await waitFor(closed, "the mic to close");
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open again");
+    detector?.onTurn(turnAudio());
+    await waitFor(() => active?.sent.length === 2 && closed(), "auto-stop's turn to be sent");
+  });
+});
+
+describe("useVoice in continuous mode, changing conversation", () => {
+  it("drops the turn being spoken, and sends the next one", async () => {
+    storedConfig = { ...configured, continuous: true };
+    active = await mountVoice();
+    active.voice.startListening();
+    await waitFor(() => active?.voice.recording === true, "the mic to open");
+    detector?.onSpeechStart();
+    await active.rerender({ streaming: "", busy: false, conversation: 1 });
+    detector?.onTurn(new Blob(["old"]));
+    const next = new Blob(["next"]);
+    detector?.onSpeechStart();
+    detector?.onTurn(next);
+    await waitFor(() => active?.sent.length === 1, "the next turn to be sent");
+    expect(transcribedAudio).toEqual([next]);
   });
 });

@@ -37,6 +37,8 @@ data class VoiceConfig(
     val speakReplies: Boolean = true,
     /** Keep the mic open and let the turn detector decide when each turn ends. */
     val continuous: Boolean = false,
+    /** Let the turn detector end a push-to-talk recording. Continuous mode takes precedence. */
+    val autoStop: Boolean = false,
     /** Saved voice replies are spoken in; blank uses the `tts*` fields. */
     val activeVoiceId: String = "",
 ) {
@@ -45,7 +47,7 @@ data class VoiceConfig(
 }
 
 @Serializable
-data class VoiceConfigPatch(val speakReplies: Boolean? = null, val continuous: Boolean? = null)
+data class VoiceConfigPatch(val speakReplies: Boolean? = null, val continuous: Boolean? = null, val autoStop: Boolean? = null)
 
 /** [state] is `stopped`, `starting`, `running` or `failed`. */
 @Serializable

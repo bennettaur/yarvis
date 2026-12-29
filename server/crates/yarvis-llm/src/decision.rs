@@ -36,6 +36,17 @@ pub enum DecisionMode {
     On,
 }
 
+/// The mode of a use that can only be tried. It has no `On`, so a save that
+/// asks for one is refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrialMode {
+    #[default]
+    Off,
+    /// Asks and records the answer, but does nothing with it.
+    Trial,
+}
+
 /// Reads a mode saved while the setting was a checkbox: `true` is `On`.
 fn mode_or_flag<'de, D: Deserializer<'de>>(deserializer: D) -> Result<DecisionMode, D::Error> {
     #[derive(Deserialize)]
@@ -82,6 +93,9 @@ pub struct DecisionModelConfig {
     /// Let it save a fact the assistant missed, and replace a stored memory
     /// that a new one makes out of date.
     pub decide_memory: DecisionMode,
+    /// Ask it about each place a verification report's malicious-intent check
+    /// was told to look at, and record its answer beside the check's.
+    pub review_triage: TrialMode,
     /// Let it say whether a web page the assistant fetched looks malicious or
     /// like a prompt injection. Its answer can only add a warning.
     pub check_web_pages: bool,
@@ -102,6 +116,7 @@ pub struct DecisionModelConfigPatch {
     pub pick_specialists: Option<bool>,
     pub triage_attention: Option<DecisionMode>,
     pub decide_memory: Option<DecisionMode>,
+    pub review_triage: Option<TrialMode>,
     pub check_web_pages: Option<bool>,
 }
 
@@ -133,6 +148,9 @@ impl DecisionModelConfig {
             if let Some(value) = value {
                 *field = value;
             }
+        }
+        if let Some(mode) = patch.review_triage {
+            self.review_triage = mode;
         }
         self
     }

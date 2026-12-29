@@ -13,8 +13,9 @@ Automations and Factory. It does nine things:
   reply's link to an artifact opens it over the messages, with the composer and
   approvals still below it. So does **Open artifact** under a tool call's
   result. You can also talk to it, as on the web: the microphone,
-  **Speak replies** and **Continuous** sit below the composer. See
-  [Voice](../../docs/features/voice.md#on-android).
+  **Speak replies**, **Auto-stop** and **Continuous** sit below the composer.
+  **Hands-free** swaps the messages for large controls and reads replies
+  aloud. See [Voice](../../docs/features/voice.md#on-android).
 - **Attention**: what the web UI's attention bell shows. That is Claude Code
   permission prompts, `ask_user` questions from the assistant and from coding
   agents, heads-down questions and merge alerts, items the assistant or the app
@@ -164,7 +165,7 @@ devices list, so you can revoke it there.
   text it gathers. It is plain Kotlin behind small interfaces for the
   microphone, speaker and audio focus, which `PhoneAudio.kt` implements. Speech
   goes through the server's `/api/voice` routes, never the phone's own speech
-  services, and continuous mode streams 16 kHz PCM to the server's turn
+  services, and continuous mode and auto-stop stream 16 kHz PCM to the server's turn
   detector over `/api/voice/turn-detector/socket`. The microphone is open only
   while the chat is on screen, and audio is never written to storage.
 - Attention is live from two places. The bell's items come from the

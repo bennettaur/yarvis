@@ -2,6 +2,8 @@
 //! under `/api/decision-records`. Settings shows each answer beside what
 //! really happened, so the user can judge a use before switching it on.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
@@ -15,8 +17,10 @@ use super::decide::Judged;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::features::QueryPairs;
+use crate::features::jobs::schedule::every_hours;
+use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 
-/// Records older than this aren't reported, and are deleted as new ones come in.
+/// Records older than this aren't reported, and are deleted daily.
 const KEEP_DAYS: i32 = 30;
 
 /// The most records one read returns, newest first. The summary counts all.
@@ -31,22 +35,43 @@ pub enum RecordedDecision {
     AttentionTriage,
     MemorySave,
     MemoryReplace,
+    ReportTripwire,
 }
 
 impl RecordedDecision {
-    fn as_str(self) -> &'static str {
+    const ALL: [Self; 4] = [
+        Self::AttentionTriage,
+        Self::MemorySave,
+        Self::MemoryReplace,
+        Self::ReportTripwire,
+    ];
+
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::AttentionTriage => "attention-triage",
             Self::MemorySave => "memory-save",
             Self::MemoryReplace => "memory-replace",
+            Self::ReportTripwire => "report-tripwire",
         }
     }
 
     fn parse(raw: &str) -> Option<Self> {
-        [Self::AttentionTriage, Self::MemorySave, Self::MemoryReplace]
-            .into_iter()
-            .find(|d| d.as_str() == raw)
+        Self::ALL.into_iter().find(|d| d.as_str() == raw)
     }
+}
+
+/// One thing in a verification report the model was asked about.
+pub struct ReportItem<'a> {
+    pub run_id: Uuid,
+    pub ref_key: &'a str,
+    pub head_sha: &'a str,
+    pub path: &'a str,
+    /// What Settings shows for it.
+    pub subject: &'a str,
+    /// What the check decided, or `None` when there is nothing to compare.
+    pub outcome: Option<&'a str>,
+    /// The text the model was given. No route returns it.
+    pub input: &'a str,
 }
 
 pub struct NewRecord<'a> {
@@ -64,6 +89,7 @@ pub struct NewRecord<'a> {
     pub old_memory_id: Option<Uuid>,
     /// Whether the assistant saved a memory itself on the judged turn.
     pub turn_saved: Option<bool>,
+    pub report_item: Option<ReportItem<'a>>,
 }
 
 impl<'a> NewRecord<'a> {
@@ -83,8 +109,44 @@ impl<'a> NewRecord<'a> {
             memory_id: None,
             old_memory_id: None,
             turn_saved: None,
+            report_item: None,
         }
     }
+}
+
+/// Deletes every record past its age. New records clear old ones of their own
+/// kind, so without this the last ones of a use that is switched off would stay.
+pub async fn prune_decision_records(state: AppState) -> Result<usize, String> {
+    let db = state.db.pool().map_err(|e| e.to_string())?;
+    let deleted = sqlx::query(
+        "DELETE FROM decision_records WHERE created_at < now() - make_interval(days => $1)",
+    )
+    .bind(KEEP_DAYS)
+    .execute(db)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(deleted.rows_affected() as usize)
+}
+
+pub fn jobs() -> Vec<JobDefinition> {
+    vec![JobDefinition {
+        name: "decision-record-expiry".into(),
+        description: "Every day, delete the decision model's recorded answers older than 30 days."
+            .into(),
+        schedule: every_hours(24),
+        lease: None,
+        lane: JobLane::Independent,
+        run: Arc::new(|ctx| {
+            Box::pin(async move {
+                let deleted = prune_decision_records(ctx.state.clone()).await?;
+                Ok(JobResult {
+                    detail: Some(format!("deleted {deleted} records")),
+                    skipped: deleted == 0,
+                    ..JobResult::default()
+                })
+            })
+        }),
+    }]
 }
 
 /// Stores a record. False when the item (in the same mode) or message already
@@ -98,11 +160,13 @@ pub async fn insert_record(db: &mut PgConnection, record: NewRecord<'_>) -> sqlx
     .bind(KEEP_DAYS)
     .execute(&mut *db)
     .await?;
+    let item = record.report_item.as_ref();
     let inserted = sqlx::query(
         "INSERT INTO decision_records
              (decision, mode, choice, reason, acted, elapsed_ms, attention_item_id, message_id,
-              memory_id, old_memory_id, turn_saved)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+              memory_id, old_memory_id, turn_saved, agent_run_id, ref_key, head_sha, path,
+              subject, outcome, input)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          ON CONFLICT DO NOTHING",
     )
     .bind(record.decision.as_str())
@@ -120,6 +184,13 @@ pub async fn insert_record(db: &mut PgConnection, record: NewRecord<'_>) -> sqlx
     .bind(record.memory_id)
     .bind(record.old_memory_id)
     .bind(record.turn_saved)
+    .bind(item.map(|i| i.run_id))
+    .bind(item.map(|i| i.ref_key))
+    .bind(item.map(|i| i.head_sha))
+    .bind(item.map(|i| i.path))
+    .bind(item.map(|i| i.subject))
+    .bind(item.and_then(|i| i.outcome))
+    .bind(item.map(|i| i.input))
     .execute(&mut *db)
     .await?;
     Ok(inserted.rows_affected() > 0)
@@ -135,9 +206,11 @@ struct DecisionRecord {
     acted: bool,
     elapsed_ms: i32,
     created_at: Timestamp,
-    /// What was judged: the item's title, the message or the new memory.
+    /// What was judged: the item's title, the message, the new memory or the
+    /// tripwire.
     subject: Option<String>,
-    /// The item's body, or the memory saved or replaced.
+    /// The item's body, the memory saved or replaced, or the pull request and
+    /// commit the tripwire is in.
     detail: Option<String>,
     /// What really happened, or null when there is nothing to compare.
     outcome: Option<String>,
@@ -164,13 +237,16 @@ macro_rules! judged_cte {
     () => {
         "WITH judged AS (
              SELECT r.id, r.mode, r.choice, r.reason, r.acted, r.elapsed_ms, r.created_at,
-                    left(coalesce(item.title, message.content, memory.content), 300) AS subject,
+                    left(coalesce(r.subject, item.title, message.content, memory.content), 300)
+                        AS subject,
                     left(CASE r.decision
+                        WHEN 'report-tripwire' THEN r.ref_key || ' at ' || left(r.head_sha, 7)
                         WHEN 'attention-triage' THEN item.body
                         WHEN 'memory-save' THEN memory.content
                         ELSE old_memory.content
                     END, 300) AS detail,
                     CASE
+                        WHEN r.decision = 'report-tripwire' THEN r.outcome
                         WHEN r.decision = 'attention-triage' THEN CASE item.status
                             WHEN 'pending' THEN 'waiting'
                             WHEN 'dismissed' THEN 'dismissed'
@@ -228,7 +304,7 @@ async fn list_route(
         .and_then(RecordedDecision::parse)
         .ok_or_else(|| {
             ApiError::bad_request(
-                "decision must be attention-triage, memory-save or memory-replace",
+                "decision must be attention-triage, memory-save, memory-replace or report-tripwire",
             )
         })?;
     Ok(Json(decision_report(state.db.pool()?, decision).await?))

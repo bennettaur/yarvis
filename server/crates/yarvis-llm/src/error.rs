@@ -550,6 +550,25 @@ pub fn describe_error(error: &LlmError) -> String {
     redact_secrets(&detail_parts(error, LOG_BODY_CHARS).join(" "))
 }
 
+/// What kind of error it was and its HTTP status, with nothing the provider
+/// said, which can echo the request.
+pub fn error_kind(error: &LlmError) -> String {
+    let kind = match error {
+        LlmError::RetriesExhausted { last, .. } => return error_kind(last),
+        LlmError::Api(_) => "the provider answered with an error",
+        LlmError::Transport { kind, .. } => return format!("no answer arrived ({kind})"),
+        LlmError::InvalidResponse { .. } => "the provider's answer couldn't be read",
+        LlmError::Cancelled => "the call was cancelled",
+        LlmError::Config(_) => "the provider or model isn't set up",
+        LlmError::Encode(_) => "the request couldn't be encoded",
+        LlmError::UrlSafety(_) => "the provider's address was refused",
+    };
+    match error.status() {
+        Some(status) => format!("{kind} (status {status})"),
+        None => kind.into(),
+    }
+}
+
 /// The one-line error shown inline in the UI: the message plus the HTTP
 /// status. Everything else is in [`error_detail`], behind an expander, so a
 /// failure reads as a sentence first and a diagnosis second.
@@ -971,6 +990,24 @@ mod tests {
             ..ApiError::default()
         });
         assert_eq!(describe_error(&error), "e");
+    }
+
+    #[test]
+    fn the_kind_has_the_status_and_nothing_the_provider_said() {
+        let error = LlmError::RetriesExhausted {
+            attempts: 3,
+            last: Box::new(LlmError::Api(ApiError {
+                message: "echoed".into(),
+                status: Some(500),
+                body: Some("echoed".into()),
+                error_type: Some("echoed".into()),
+                ..ApiError::default()
+            })),
+        };
+        assert_eq!(
+            error_kind(&error),
+            "the provider answered with an error (status 500)"
+        );
     }
 
     #[test]

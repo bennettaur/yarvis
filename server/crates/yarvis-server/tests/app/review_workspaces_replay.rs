@@ -15,6 +15,7 @@ use yarvis_server::features::review_workspaces::verification::{
 };
 
 use super::common::{cli_config, new_schema, server_command};
+use super::review_workspaces_verification::triage::{recorded, with_triage};
 use super::review_workspaces_verification::{
     Verify, at, context_dirs, detail, report_with_second_opinion,
 };
@@ -279,6 +280,21 @@ async fn a_replay_starts_the_agent_of_a_check_the_rules_had_skipped() {
         .map(|(_, _, _, meta)| meta.get("notNeeded").is_some())
         .collect();
     assert_eq!(skipped, [true, false]);
+}
+
+#[tokio::test]
+async fn a_replay_asks_the_decision_model_nothing() {
+    let v = Verify::with_second_opinion(None).await;
+    *v.deps.repo.lock().unwrap() = runs_only(&[ReportSection::Malice]);
+    v.reads_everything();
+    let (ws, pr, head) = v.verified_then_pushed(&["malice"]).await;
+    v.add(&head).await.unwrap();
+    let model = with_triage(&v, "trial").await;
+    v.replay_to_end("before").await;
+    // The PR's own check does ask, about its one binary file.
+    v.first_pass(&ws, &pr, &["malice"]).await;
+    recorded(&v.env.api, 1).await;
+    assert_eq!(model.calls().len(), 1);
 }
 
 #[tokio::test]

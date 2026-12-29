@@ -85,7 +85,7 @@ struct Bridge {
 }
 
 async fn bridge(config: HostConfig) -> Bridge {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let (container_io, host_io) = tokio::io::duplex(64 * 1024);
     let (container_read, container_write) = tokio::io::split(container_io);
     let (host_read, host_write) = tokio::io::split(host_io);
@@ -440,7 +440,7 @@ async fn read_only_registry_at(
         )
         .unwrap();
     let client = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
+        rustls::crypto::aws_lc_rs::default_provider(),
     ))
     .with_safe_default_protocol_versions()
     .unwrap()

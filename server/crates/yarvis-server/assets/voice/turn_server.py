@@ -13,7 +13,7 @@
 # # Exact versions above, but no `exclude-newer` cutoff for what they pull in:
 # # a PyPI mirror that serves no upload dates makes uv drop every file under one.
 # ///
-"""Turn detection for Yarvis's continuous voice mode.
+"""Turn detection for Yarvis's continuous voice mode and auto-stop.
 
 The webview streams 16 kHz mono int16 PCM over a loopback websocket. Silero VAD
 marks speech and pauses, and smart-turn decides at each pause whether the user

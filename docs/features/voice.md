@@ -32,6 +32,8 @@ The controls beside the microphone:
 - **Speak replies** reads the answer aloud as it streams, one sentence at a
   time. Speech starts about a sentence behind the model, not a whole answer
   behind. Code blocks are skipped.
+- **Auto-stop** sends your message when you finish talking, so one press is
+  enough. See [Auto-stop](#auto-stop). It is off by default.
 - **Continuous** keeps the microphone open and sends each turn when you
   finish talking, so you don't press anything between turns. See
   [Continuous mode](#continuous-mode). It is **off by default** on purpose:
@@ -61,6 +63,23 @@ recording you stop yourself is sent unless it is silent. Either way, a dropped
 recording says **Didn't hear anything**, which usually means the browser is
 using the wrong microphone. Pick another under
 [Settings → Voice](#settings).
+
+## Auto-stop
+
+Tick **Auto-stop**, then press the microphone and speak. When you finish, your
+message is sent and the microphone closes. Press the microphone for each new
+message, or press it again while you talk to send early.
+
+It decides that you've finished the way [continuous mode](#continuous-mode)
+does, with the same turn detector, so it needs `uv` on the server's machine and
+its first start can take a few minutes. The rest is as without it: a recording
+is capped at 60 seconds, and opening the microphone stops the spoken reply. If
+the turn detector fails while you're talking, the recording is dropped and an
+error says so. Minimising Yarvis, or switching to another browser tab, closes
+the microphone and drops the recording.
+
+With **Continuous** on, Auto-stop does nothing, since each turn already ends by
+itself.
 
 ## Continuous mode
 
@@ -103,7 +122,7 @@ tab closes the microphone, and drops queued turns. Minimising Yarvis closes
 the microphone too, though turns already queued are still sent.
 
 Both models run on your Mac in a small Python process the app starts the first
-time you use continuous mode. It needs [uv](https://docs.astral.sh/uv/)
+time you use continuous mode or auto-stop. It needs [uv](https://docs.astral.sh/uv/)
 (`brew install uv`). The first start installs its Python packages (a few
 hundred MB, once) and downloads both models (about 10 MB) into the Hugging Face
 cache, so it can take a few minutes. The status beside the microphone says
@@ -126,12 +145,33 @@ speakers. Use headphones.
 
 ## On Android
 
-The Android app has the same microphone, **Speak replies** and **Continuous**
-below the message box, and uses the same settings. Set voice up in the web UI
-first. Turning either switch on or off changes it for every client.
+The Android app has the same microphone, **Speak replies**, **Auto-stop** and
+**Continuous** below the message box, and uses the same settings. Set voice up
+in the web UI first. Turning one of these on or off changes it for every client.
 
 The first tap on the microphone asks for permission. If you refused and Android
 no longer asks, **Open settings** goes to the app's permissions.
+
+**Hands-free**, at the top of a chat, swaps the messages and the message box for
+a large microphone and **Stop**. The phone only shows what it's doing, such as
+**Listening…** or **Thinking…**. It needs both speech to text and text to
+speech.
+
+- Replies are read aloud even with **Speak replies** off. That setting isn't
+  changed.
+- **Auto-stop** and **Continuous** are still there. With Auto-stop, one tap is
+  one message. With Continuous, you tap once and keep talking. With neither, tap
+  again to send.
+- An approval still shows in full, with larger **Approve** and **Deny** buttons.
+  You answer it by tapping, never by voice. Errors show too, and a failed reply
+  has its **Retry**.
+- **Stop** also stops the reply itself, not only the speech.
+- The screen stays on until the answer has been read out.
+- If a call, another app, an unplugged headset or leaving the chat cuts a reply
+  off, hands-free says so. The text is there when you exit.
+- **Exit** or Back brings the messages back. Switching tabs or apps closes the
+  microphone but leaves hands-free on. It turns off by itself if speech is no
+  longer set up.
 
 A few things differ from the web:
 
@@ -186,7 +226,7 @@ A server Yarvis started stops when Yarvis quits.
 With **Start automatically with Yarvis, and restart after a crash** ticked,
 Yarvis starts the server right away and each time Yarvis starts. It also starts
 it, if it isn't running, when you turn voice on: when you tick **Speak
-replies** or **Continuous**, pick a different speech provider or model, or
+replies**, **Auto-stop** or **Continuous**, pick a different speech provider or model, or
 activate a different saved voice.
 
 - **After a crash**, Yarvis restarts it after 5 seconds, and waits twice as
@@ -270,7 +310,7 @@ Settings → Voice:
   is used.
 - **Speech to text:** provider, model, and an optional language.
 - **Text to speech:** provider, model and voice.
-- **Speak replies** and **Continuous** defaults.
+- **Speak replies**, **Auto-stop** and **Continuous** defaults.
 - **Voice cloning & server-specific fields**: a **Reference clip** and up to
   32 **Extra request fields**. An extra field can't set `model`, `input` or
   `ref_audio`, which come from the request itself. See

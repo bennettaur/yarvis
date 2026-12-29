@@ -440,7 +440,7 @@ pub fn refine_in_background(state: &AppState, server_id: &str) {
                         _ => None,
                     }),
                     Err(AskError::NoPick(_)) => Ok(None),
-                    Err(AskError::Failed(e)) => Err(redact_secrets(&e)),
+                    Err(AskError::Failed { message, .. }) => Err(redact_secrets(&message)),
                 }
             })
         };

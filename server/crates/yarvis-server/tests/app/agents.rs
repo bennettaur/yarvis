@@ -334,7 +334,7 @@ mod parsing_a_decision_specialist {
 mod the_catalogue {
     use super::*;
 
-    const BUILTIN_COUNT: usize = 17;
+    const BUILTIN_COUNT: usize = 18;
 
     #[tokio::test]
     async fn ships_the_built_in_definitions_parsed() {
@@ -365,6 +365,7 @@ mod the_catalogue {
                 "offload-agent",
                 "planner",
                 "project-manager",
+                "report-tripwire",
                 "review-scout",
                 "session-summarizer",
                 "specialist-picker",
@@ -427,6 +428,10 @@ mod the_catalogue {
                 ),
                 ("memory-replace", &[][..]),
                 ("memory-save", &["save".to_string(), "skip".into()][..]),
+                (
+                    "report-tripwire",
+                    &["harmless".to_string(), "look-closer".into()][..]
+                ),
                 ("specialist-picker", &[][..]),
                 (
                     "web-page-check",
@@ -825,7 +830,7 @@ pub mod decision_model {
         reply: Arc<Mutex<Option<Value>>>,
         /// Choices for a request holding some text, tried before `reply`.
         choices: Arc<Mutex<Vec<(String, String)>>>,
-        /// Never answers.
+        /// Doesn't answer while set.
         stuck: Arc<Mutex<bool>>,
     }
 
@@ -947,9 +952,13 @@ pub mod decision_model {
             self.fake.choices.lock().unwrap().push(rule);
         }
 
-        /// The fake takes requests and never answers them.
+        /// The fake takes requests and doesn't answer them until [`Self::unstuck`].
         pub fn stuck(&self) {
             *self.fake.stuck.lock().unwrap() = true;
+        }
+
+        pub fn unstuck(&self) {
+            *self.fake.stuck.lock().unwrap() = false;
         }
 
         /// The fake answers System One's way with each option's probability.
@@ -1020,9 +1029,8 @@ pub mod decision_model {
     ) -> (StatusCode, axum::Json<Value>) {
         let asked = body.to_string();
         fake.calls.lock().unwrap().push(body);
-        let stuck = *fake.stuck.lock().unwrap();
-        if stuck {
-            std::future::pending::<()>().await;
+        while *fake.stuck.lock().unwrap() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         let rules = fake.choices.lock().unwrap().clone();
         if let Some((text, choice)) = rules.iter().find(|(text, _)| asked.contains(text)) {
@@ -1120,7 +1128,7 @@ mod ask_decision {
 
         app.answering(None);
         let error = ask(&app, &options()).await.unwrap_err();
-        assert!(matches!(error, AskError::Failed(_)), "{error}");
+        assert!(matches!(error, AskError::Failed { .. }), "{error}");
     }
 
     #[tokio::test]

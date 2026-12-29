@@ -5,6 +5,7 @@ import {
   createResampler,
   createTurnMessageHandler,
   openTurnStream,
+  streamedSpeechWav,
   type TurnStreamHandlers,
   toInt16,
 } from "./turnStream";
@@ -17,6 +18,25 @@ function ramp(length: number): Float32Array {
 function alternating(length: number): Float32Array {
   return Float32Array.from({ length }, (_, i) => (i % 2 === 0 ? 1 : -1));
 }
+
+describe("streamedSpeechWav", () => {
+  it("joins the chunks in order", async () => {
+    const wav = streamedSpeechWav([
+      new Int16Array(1000).fill(8000),
+      new Int16Array(500).fill(-4000),
+      new Int16Array(100).fill(2000),
+    ]);
+    const samples = new Int16Array(await wav.slice(44).arrayBuffer());
+    expect(samples).toHaveLength(1600);
+    expect([0, 999, 1000, 1499, 1500, 1599].map((i) => Math.round(samples[i]! / 1000))).toEqual([
+      8, 8, -4, -4, 2, 2,
+    ]);
+  });
+
+  it("refuses a silent recording", () => {
+    expect(() => streamedSpeechWav([new Int16Array(1600)])).toThrow(/Didn't hear anything/);
+  });
+});
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -322,9 +342,12 @@ describe("openTurnStream", () => {
 
   it("streams the microphone to the detector as 16 kHz 16-bit audio", async () => {
     const { h, levels } = handlers();
+    const heard: Int16Array[] = [];
+    h.onAudio = (samples) => heard.push(samples);
     const { socket } = await opened(h);
 
     capture?.port.onmessage?.({ data: new Float32Array(1536).fill(0.5) });
+    expect(heard).toEqual(socket.sent);
 
     expect(socket.binaryType).toBe("arraybuffer");
     // 1536 samples at 48 kHz are 512 at 16 kHz, give or take the last one.

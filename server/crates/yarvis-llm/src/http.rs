@@ -42,17 +42,16 @@ const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 #[derive(Clone, Debug)]
 pub struct HttpClient(reqwest::Client);
 
-/// Installs ring as the process's rustls crypto provider, once.
+/// Installs aws-lc-rs as the process's rustls crypto provider, once.
 ///
 /// reqwest is built without a provider of its own, so building a client before
-/// one is installed panics. rustls can't pick a default either, because
-/// `monty-pool` compiles in aws-lc-rs beside ring. Test binaries never run
-/// `main`, so every client constructor calls this too.
+/// one is installed panics. Test binaries never run `main`, so every client
+/// constructor calls this too.
 pub fn ensure_crypto_provider() {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         // An error means a provider is already installed, which is fine.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     });
 }
 

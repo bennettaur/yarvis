@@ -21,6 +21,8 @@ const CHOICES: Record<string, string> = {
   skip: "Skip",
   replace: "Replace",
   keep: "Keep both",
+  harmless: "Harmless",
+  "look-closer": "Look closer",
 };
 
 const OUTCOMES: Record<string, string> = {
@@ -34,12 +36,15 @@ const OUTCOMES: Record<string, string> = {
   replaced: "replaced",
   "corrected-later": "replaced later",
   "both-kept": "both kept",
+  reported: "the check reported something in this file",
+  "not-reported": "the check reported nothing in this file",
 };
 
 const DETAIL_PREFIX: Record<RecordedDecision, string> = {
   "attention-triage": "",
   "memory-save": "Saved: ",
   "memory-replace": "Older: ",
+  "report-tripwire": "",
 };
 
 /** A value this build doesn't know shows as it came. */

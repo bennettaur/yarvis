@@ -130,6 +130,9 @@ bun run review:replay candidates   # run the PR checks again on past PRs, to
 bun run headsdown:replay run --label x   # the same for heads-down mode, over
                                     #   invented situations with fake tools; see
                                     #   docs/features/heads-down.md
+bun run review:triage-eval         # how well the decision model judges a
+                                    #   report's tripwires; costs money, so only
+                                    #   the user starts one, at its prompt
 bun run verify:collect             # facts for a PR's verification report;
                                     #   the /verify-pr skill runs it and
                                     #   verify:report, which posts the report
@@ -252,10 +255,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
 ## Conventions
 
 - Package manager is **Bun** everywhere outside `server/` and the native apps.
-  Bun is pinned to an exact version in `mise.toml` and in the `bun-version`
-  of each workflow in `.github/workflows/` (`signed-approval.yml` keeps its own
-  pin). Bump them together, in their own PR, after running the suite on the
-  new version.
+  Bun is pinned to an exact version in `mise.toml`, in the `bun-version` of each
+  workflow in `.github/workflows/` (`signed-approval.yml` keeps its own pin) and
+  in the factory's `base.Containerfile`. Bump them together, in their own PR,
+  after running the suite on the new version.
 - `video/` is a standalone Remotion package for the showcase video, with its
   own `bun.lock`, so the root `bun install` skips it. Its
   scenes import prop-driven components from `src/`, so changing the props of a
@@ -431,8 +434,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   process's start time so a reused pid isn't adopted. Starting it unasked and
   restarting it after a crash is `voice/autostart.rs`'s supervisor, on the
   instance with background workers, and it never undoes the user's Stop.
-  Continuous mode's turn
-  detector (`voice/turn_detector.rs`) is different: Silero VAD plus smart-turn
+  The turn detector for continuous mode and auto-stop
+  (`voice/turn_detector.rs`) is different: Silero VAD plus smart-turn
   in a Python script embedded in the server
   (`server/crates/yarvis-server/assets/voice/turn_server.py`) and run with
   `uv run --script`. Each server starts its own on a port the OS picks, so
@@ -1499,7 +1502,11 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     `may_triage` lists what it may judge by source and kind. An app item
     (`System`) is judged only as `Completed`, so never raise one that needs
     the user under that kind. Memory decisions
-    (`memory/auto.rs`) only add or supersede, never delete.
+    (`memory/auto.rs`) only add or supersede, never delete. Review triage
+    (`review_workspaces/triage.rs`) has no On (`TrialMode`): it runs after a
+    report's malicious intent check is recorded, and must never change or
+    delay a report. Its records hold PR code in `input`, which no route may
+    return.
   - A user file with `extends: <built-in>` adds tools to a shipped task
     specialist and appends its body to the prompt (`apply_extension`), keeping
     the rest. It may set only `extends`, `name`, `tools` and `enabled`, so an

@@ -21,12 +21,20 @@ private const val SILENCE_LEVEL = 0.001f
 private const val LOUDNESS_WINDOW = SPEECH_SAMPLE_RATE / 20
 
 /** One push-to-talk recording: its samples, and whether they are worth sending. */
-class Recording(private val maxSamples: Int = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE) {
+class Recording(
+    private val maxSamples: Int = MAX_UTTERANCE_SECONDS * SPEECH_SAMPLE_RATE,
+    /** False when the turn detector says when it hears speech, which it tells apart from other loud sounds. */
+    private val speechByLevel: Boolean = true,
+) {
     private var samples = ShortArray(SPEECH_SAMPLE_RATE * 4)
     private var size = 0
     private var heardSpeech = false
 
     val full: Boolean get() = size >= maxSamples
+
+    fun speechDetected() {
+        heardSpeech = true
+    }
 
     fun append(chunk: ShortArray) {
         val count = minOf(chunk.size, maxSamples - size)
@@ -34,7 +42,7 @@ class Recording(private val maxSamples: Int = MAX_UTTERANCE_SECONDS * SPEECH_SAM
         if (size + count > samples.size) samples = samples.copyOf(minOf(maxOf(samples.size * 2, size + count), maxSamples))
         chunk.copyInto(samples, size, 0, count)
         size += count
-        if (rms(chunk) >= SPEECH_LEVEL) heardSpeech = true
+        if (speechByLevel && rms(chunk) >= SPEECH_LEVEL) heardSpeech = true
     }
 
     /**

@@ -3,6 +3,8 @@ import type { ModelSelection } from "./complexityModels";
 
 /** Off, showing or recording what it would decide without acting, or acting on it. */
 export type DecisionMode = "off" | "trial" | "on";
+/** The mode of a use that can only be tried. */
+export type TrialMode = Exclude<DecisionMode, "on">;
 
 /**
  * The decision model (a catalogue model tagged `decision`) and the features
@@ -26,6 +28,8 @@ export interface DecisionModelConfig {
   triageAttention: DecisionMode;
   /** Let it save facts from the user's messages and replace outdated memories. */
   decideMemory: DecisionMode;
+  /** Ask it about each place a report's malicious-intent check looked at, and record the answer. */
+  reviewTriage: TrialMode;
   /** Let it flag a web page the assistant fetched as malicious or a prompt injection. */
   checkWebPages: boolean;
 }
@@ -38,6 +42,7 @@ export const DEFAULT_DECISION_MODEL_CONFIG: DecisionModelConfig = {
   pickSpecialists: false,
   triageAttention: "off",
   decideMemory: "off",
+  reviewTriage: "off",
   checkWebPages: false,
 };
 
@@ -132,6 +137,7 @@ export const RECORDED_DECISIONS = [
   { id: "attention-triage", label: "Notifications to keep quiet" },
   { id: "memory-save", label: "Facts to save" },
   { id: "memory-replace", label: "Memories to replace" },
+  { id: "report-tripwire", label: "Report tripwires" },
 ] as const;
 export type RecordedDecision = (typeof RECORDED_DECISIONS)[number]["id"];
 

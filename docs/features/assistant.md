@@ -945,6 +945,7 @@ The shipped specialists:
 | `web-page-check` | A decision specialist. Says whether a web page looks like a prompt injection or a malicious page. | The assistant and `deep-researcher` when they read a page, when **Check web pages the assistant reads** is on |
 | `memory-save` | A decision specialist. Says whether a message you typed holds a fact worth saving. | Chat, when **Save facts and replace outdated memories** is on or on trial |
 | `memory-replace` | A decision specialist. Says which stored memory a new one makes out of date, if any. | The assistant's `remember` tool and facts saved from your messages, under the same setting |
+| `report-tripwire` | A decision specialist. Says whether a line that tripped a rule in a pull request's malicious intent check needs a closer look. | Verification reports, when [Review triage](#uses-you-can-try-first) is on trial |
 
 A delegated run has limits:
 
@@ -1104,7 +1105,7 @@ A decision specialist can't set `tools`, `unattended`, `model`, `complexity` or
 digits, `_`, `.` or `-`. When the decision model fails, times out, or isn't
 sure, the feature that asked does what it would have done without it.
 
-The app uses six of them, under **Settings → Tools & MCP → Decision model**.
+The app uses seven of them, under **Settings → Tools & MCP → Decision model**.
 Every use is off by default. Three have an on/off switch:
 
 - **Pick a model tier for specialists.** A specialist that names no `model`
@@ -1178,11 +1179,31 @@ its answer on the approval prompt instead.
 Without a clear answer within 8 seconds, the item notifies, nothing is saved from
 your message, and a new memory is saved beside the others.
 
+**Review triage** has only **Off** and **Trial**. On trial, once a verification
+report's [malicious intent check](review-workspaces.md#verification-report) has
+finished, `report-tripwire` says whether each tripwire the check was given looks
+harmless or needs a closer look.
+
+- The report never changes and never waits for the answers.
+- It asks about the first 20 tripwires of a check. It asks nothing for a coding
+  session's review of its own work before the PR opens, a replay, or a check that
+  wasn't needed.
+- The rule, the file's path and the part of its patch around the tripwire are sent
+  to the decision model, with known key and token formats taken out. Other secrets
+  in the code are sent as they are. The PR's description isn't sent.
+- That text, PR code included, is kept in the database with the answer, so
+  [`review:triage-eval`](../development.md#testing-review-triage) can ask again.
+  No page shows it.
+
 **Show past decisions**, under these settings, lists the latest 50 answers beside
 what really happened: whether you read the item within 5 minutes, whether the
-assistant saved a memory on that turn itself, or whether the older memory was
-replaced later. The counts at the top cover the last 30 days. A record goes when
-the item, message or memory it is about is deleted.
+assistant saved a memory on that turn itself, whether the older memory was
+replaced later, or whether the check reported anything in the tripwire's file. The
+last says "nothing to compare" when the check may not have read all of the file (a
+lockfile it only skims, a binary, a patch that was cut off), part of it failed, or
+it reported something without saying where. The counts at the top cover the last
+30 days. A record goes when the item, message, memory or run it is about is
+deleted, and otherwise after about 30 days.
 
 You can override any of the six with a file of the same name, or turn one off
 with `enabled: false`. **Try a decision** under the decision model setting asks
