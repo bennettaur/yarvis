@@ -95,6 +95,7 @@ async function mount(next: DecisionChecksState, opened: string[] = []) {
     createElement(DecisionChecks, {
       workspaceId: "ws",
       pr,
+      claimsResult: "",
       onOpen: {
         open: (path, line) => opened.push(line ? `${path}:${line}` : path),
         canOpen: () => true,
@@ -185,14 +186,20 @@ describe("DecisionChecks", () => {
         status: "failed",
         passedFiles: 1,
         files: [
-          { ...claim, path: "src/a.ts", line: 4, claim: "Retries a failed call" },
+          {
+            ...claim,
+            path: "src/a.ts",
+            line: 4,
+            claim: "Retries a failed call",
+            probability: 0.9,
+          },
           { ...claim, path: "src/a.ts", line: 4, claim: "Gives up after three tries" },
         ],
       }),
       result({
         status: "notJudged",
         passedFiles: 0,
-        files: [{ ...nothing, note: "run the verification report first" }],
+        files: [{ ...nothing, note: "run the Claim ledger check first" }],
       }),
     ];
     const next = state(results);
@@ -204,8 +211,9 @@ describe("DecisionChecks", () => {
     expect(rows[0]).toContain("Retries a failed call");
     expect(rows[0]).toContain("Gives up after three tries");
     expect(rows[0]).toContain("It only logs.");
+    expect(host.querySelector('[title*="support this claim"]')?.textContent).toBe("90%");
     expect(rows[1]).toContain("Not judged");
-    expect(rows[1]).toContain("run the verification report first");
+    expect(rows[1]).toContain("run the Claim ledger check first");
     expect(rows[1]).not.toContain("No changed file");
     button(host, "src/a.ts:4")?.click();
     expect(opened).toEqual(["src/a.ts:4"]);

@@ -49,13 +49,16 @@ function coverage(result: DecisionCheckResult, asksAbout: DecisionCheckSubject):
 export default function DecisionChecks({
   workspaceId,
   pr,
+  claimsResult,
   onOpen,
 }: {
   workspaceId: string;
   pr: ReviewWorkspacePr;
+  /** `claimsResultKey` of the PR's checklist. */
+  claimsResult: string;
   onOpen: OpenLocation;
 }) {
-  const { data, error, refresh } = useDecisionChecks(workspaceId, pr.id);
+  const { data, error, refresh } = useDecisionChecks(workspaceId, pr.id, claimsResult);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const run = data?.run ?? null;
@@ -173,12 +176,21 @@ export default function DecisionChecks({
                 <p className="text-[11px] text-zinc-500">{coverage(result, asksAbout)}</p>
                 <ul className="ml-3 space-y-1">
                   {result.files.map((f) => (
-                    <li key={`${f.path}:${f.line}:${f.claim}`} className="text-xs text-zinc-400">
+                    <li
+                      key={`${f.path}:${f.line}:${f.claim}:${f.note}`}
+                      className="text-xs text-zinc-400"
+                    >
                       <span className="flex flex-wrap items-center gap-1.5">
                         <StatusChip status={f.status} />
                         <Location path={f.path} line={f.line} onOpen={onOpen} />
                         {f.probability !== null && (
-                          <span title="How likely the model thinks this breaks the rule">
+                          <span
+                            title={
+                              asksAbout === "claims"
+                                ? "How likely the model thinks the code doesn't support this claim"
+                                : "How likely the model thinks this breaks the rule"
+                            }
+                          >
                             {Math.round(f.probability * 100)}%
                           </span>
                         )}

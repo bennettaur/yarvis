@@ -311,6 +311,46 @@ describe("VerificationTab", () => {
     expect(rest.textContent).toBe(before);
   });
 
+  it("reads the decision checks again when the claim ledger has a new result", async () => {
+    const answer = (note: string | null): DecisionChecksState => ({
+      ...NO_DECISION_CHECKS,
+      checks: [
+        {
+          name: "Claims match the code",
+          question: "Any?",
+          asksAbout: "claims",
+          result: note
+            ? {
+                status: "notJudged",
+                files: [{ path: "", status: "notJudged", probability: null, note }],
+                passedFiles: 0,
+                skippedBinary: 0,
+                skippedLockfiles: 0,
+              }
+            : null,
+        },
+      ],
+    });
+    const withClaims = (over: Parameters<typeof run>[0]) =>
+      checklist({ items: { claims: { latest: run(over), result: run(over) } } });
+    decisionChecks = answer("first answer");
+    const host = await mount(withClaims({ id: "c1" }));
+    const card = () => host.querySelector('section[aria-label="Decision checks"]')?.textContent;
+    await waitFor(() => card()?.includes("first answer") === true, "the answer");
+
+    // The same head and tab, once the ledger was run again.
+    decisionChecks = answer(null);
+    reread = withClaims({ id: "c2" });
+    invalidate(verificationKey(pr.id));
+    await waitFor(() => card()?.includes("Not run") === true, "the answer gone");
+    expect(card()).not.toContain("first answer");
+
+    decisionChecks = answer("after a push");
+    reread = withClaims({ id: "c2", current: false });
+    invalidate(verificationKey(pr.id));
+    await waitFor(() => card()?.includes("after a push") === true, "the checks read again");
+  });
+
   it("groups the checks by theme and says what each one's result found", async () => {
     const report: VerificationReport = {
       ...goodReport,
