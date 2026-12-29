@@ -44,12 +44,9 @@ still applies, and one it adds excuses nothing in this PR.
   everything else goes through. Cite the one it should use.
 - Error handling the caller pays for: a failure that is caught and turned into
   a wrong result (an empty list, `null`, a default) the caller can't tell from
-  success, unless it comes from a call to another service or a model; an error
-  that loses its cause; a catch so broad it hides
+  success; an error that loses its cause; a catch so broad it hides
   programming errors; a decision made on the words of an error message, which
-  anyone may reword; data from outside the process, such as a file, a request or
-  a message, parsed without validation. What another service or a model answers
-  is the external services check's.
+  anyone may reword; data from outside the process parsed without validation.
 - A cast or an ignore comment that hides a type error (`as any`,
   `# type: ignore`) where the type could be right.
 - Naming that misleads: a name that says something the code doesn't do, a
@@ -61,13 +58,19 @@ still applies, and one it adds excuses nothing in this PR.
 
 Not quality, because another check in the same report has it: a floating
 promise, race, leak or swallowed failure you can show producing a wrong
-result (bugs); complexity,
-over-abstraction, code nothing uses and duplicating an existing helper
-(complexity); what happens when a call to another service or a model fails or
-answers with something unexpected (external services); code comments (comments); logging, and a failure nobody can see because it was
-caught with no log or result (observability); input reaching a query, shell,
-file path or HTML (security). Also not quality: formatting and lint the tools
-enforce, personal preference, and code the PR didn't touch.
+result (bugs); complexity, over-abstraction, code nothing uses and duplicating
+an existing helper (complexity); what happens when a call to another service or
+a model fails or answers with something unexpected, a caught failure and an
+unchecked answer included (external services); code comments (comments); logging,
+and a failure nobody can see because it was caught with no log or result
+(observability); input reaching a query, shell, file path or HTML (security).
+Also not quality: formatting and lint the tools enforce, personal preference,
+and code the PR didn't touch.
+
+Leave a problem to external services only when the changed lines, or the lines
+around them, show the call to the other service or model. When it sits behind a
+helper, as in `try { return await loadOrders(id) } catch { return [] }`, that
+check may not run, so report it on your usual terms.
 
 <!-- yarvis-review:findings -->
 

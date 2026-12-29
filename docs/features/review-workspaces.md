@@ -541,7 +541,8 @@ diff there. What some of the checks say:
   there are none, no agent runs and the check shows **not needed**. **Run
   again** starts the agent anyway, and from then on the agent answers for that
   PR. It also runs when Yarvis can't read part of the change: a diff too big or
-  too slow to read, a source file git calls binary, or a submodule that moved.
+  too slow to read, an archive or a source file git calls binary, or a submodule
+  that moved.
 - **External services** looks at calls to anything the code doesn't control: an
   API, another team's service, an email provider or a model. It asks what the
   code does when the other side is slow, fails, limits you or answers with
@@ -557,8 +558,8 @@ diff there. What some of the checks say:
   **not needed**, as **Rollout** does. It always runs an agent for a PR from a
   fork, and when Yarvis can't read part of the change. If you picked a repo's
   checks in **Settings → Repositories → Verification checks**, tick this one
-  there to get it: **Bugs** and **Code quality** leave these problems to it, so
-  without it no check looks for them.
+  there to get it: **Bugs** and **Code quality** leave these problems to it when
+  the change shows the call, and report only those behind a helper.
 - **Observability** looks for errors that are swallowed, logging at the wrong
   level (errors for failures someone must look at, warnings for things that
   matter when they pile up), logging that is too noisy or missing where a

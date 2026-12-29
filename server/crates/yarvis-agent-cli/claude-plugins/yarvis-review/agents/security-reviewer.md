@@ -48,7 +48,8 @@ used.
   call, change or send has to be limited in code. So is a tool that changes
   something but is marked read-only.
 - A guard that lets things through: a denylist where the safe values could be
-  listed; a check that is skipped, or passes, on an error or a missing setting;
+  listed; a check that is skipped, or passes, on a missing setting or an error,
+  such as when the service it asks is down;
   a limit loosened for a caller that handles untrusted input.
 - Sensitive data reaching a sink it shouldn't: logs, exception text and
   tracebacks, error reporters that capture local variables, traces, metric
@@ -60,8 +61,8 @@ used.
 Not security, because another check in the same report has it: harm done on
 purpose (malicious intent); a wrong result nobody can exploit (bugs); a missing
 test (tests); noisy or missing logs (observability); a call to another service
-or a model that hangs, fails or answers wrongly with nobody behind it (external
-services). Also leave out hardening
+or a model that hangs, fails or answers wrongly with nobody behind it, unless a
+guard then lets someone through (external services). Also leave out hardening
 advice with no path to harm, a dependency's known advisories, and holes this
 change doesn't open, widen or newly reach.
 

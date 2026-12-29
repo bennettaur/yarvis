@@ -45,6 +45,12 @@ For any service:
 - Retries that do harm: with no end or no wait between them, on a refusal that
   won't change (400, 403, 422), at two layers so the attempts multiply, or on a
   write that isn't idempotent and carries no idempotency key.
+- A charge, a message or another outside write sent again when a job or step
+  runs twice, whoever reruns it, with nothing to stop the second one.
+- An optional call, such as a Slack message, whose failure stops the work that
+  matters.
+- A decision made on the words of a service's error where the service gives a
+  status or a code.
 - A failure that would pass by itself, given up on at once where it costs the
   user something: a 429 whose `Retry-After` is ignored, a 503, a reset
   connection.
@@ -71,8 +77,9 @@ For a model, also:
 - Instructions in one prompt that contradict each other.
 
 Not external services, because another check in the same report has it: untrusted
-text reaching a prompt, what a model is allowed to do, secrets sent or logged,
-and a URL someone else picks (security); a failure that leaves no log or metric
+text reaching a prompt, what a model is allowed to do, secrets sent or logged, a
+URL someone else picks, and a guard that lets someone through when the service it
+asks fails (security); a failure that leaves no log or metric
 (observability); calls in a loop, or independent calls made one after another
 (performance); hand-written retry or client code where a shared helper exists
 (complexity); a new setting or secret missing somewhere, and changes to an API

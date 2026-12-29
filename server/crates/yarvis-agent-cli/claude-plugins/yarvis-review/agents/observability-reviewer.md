@@ -45,8 +45,9 @@ logger, its prefixes, its metrics client, if any) and hold the PR to that.
 Not observability: a catch that hands the caller a wrong value (the quality
 or external services check has that; yours is that nobody can see it failed),
 what the code does when a call to another service or a model fails, such as
-retrying (the external services check has that), log wording and formatting, a codebase without a metrics client (don't ask for one), and code
-the PR didn't touch.
+retrying (the external services check has that), log wording and formatting, a
+codebase without a metrics client (don't ask for one), and code the PR didn't
+touch.
 
 <!-- yarvis-review:findings -->
 
