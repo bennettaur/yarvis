@@ -19,18 +19,32 @@ struct Checks {
     pr: String,
 }
 
-fn check(name: &str, question: &str, paths: &[&str]) -> Value {
-    json!({ "name": name, "question": question, "paths": paths })
+/// A change every decision model can judge.
+const A_TS: (&str, &str) = ("src/a.ts", "export const a = 2;\nexport const b = 3;\n");
+
+fn check(name: &str, question: &str) -> Value {
+    json!({ "name": name, "question": question })
 }
 
-fn no_debug_code(paths: &[&str]) -> Value {
-    json!([check("Debug code", "Does it add debug code?", paths)])
+fn no_debug_code() -> Value {
+    json!([check("Debug code", "Does it add debug code?")])
+}
+
+/// An env whose PR #1 changes only `files`. The fixture's own PR has files no
+/// model can judge.
+async fn pr_changing(files: &[(&str, &str)]) -> Env {
+    let env = Env::new().await;
+    sh(&env.remote.work, &["branch", "-f", "feature", "main~1"]);
+    for (path, content) in files {
+        env.remote.push_to_pr(path, content);
+    }
+    env
 }
 
 impl Checks {
-    /// PR #1 checked out, on a registered repo with `checks`.
+    /// PR #1, changing only [`A_TS`], on a registered repo with `checks`.
     async fn new(api_kind: &str, checks: Value) -> Self {
-        Self::on(Env::new().await, api_kind, checks).await
+        Self::on(pr_changing(&[A_TS]).await, api_kind, checks).await
     }
 
     async fn on(mut env: Env, api_kind: &str, checks: Value) -> Self {
@@ -101,25 +115,26 @@ impl Checks {
 }
 
 #[tokio::test]
-async fn a_yes_fails_the_check_and_names_the_file() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/*.ts"])).await;
+async fn a_check_is_asked_about_every_changed_file_and_names_those_that_fail() {
+    let env = pr_changing(&[("docs/notes.md", "notes\n"), A_TS]).await;
+    let checks = Checks::on(env, "ollama", no_debug_code()).await;
     checks.says("yes");
     let result = checks.result().await;
     assert_eq!(result["status"], "failed");
+    let failed = |path: &str| json!({ "path": path, "status": "failed", "probability": null, "note": "because" });
     assert_eq!(
-        result["files"][0],
-        json!({ "path": "src/a.ts", "status": "failed", "probability": null, "note": "because" })
+        result["files"],
+        json!([failed("docs/notes.md"), failed("src/a.ts")])
     );
 
     let calls = checks.model.calls();
-    // Only the two files under src/, not the PR's others.
     assert_eq!(calls.len(), 2);
-    let system = calls[0]["messages"][0]["content"].as_str().unwrap();
-    let prompt = calls[0]["messages"][1]["content"].as_str().unwrap();
+    let system = calls[1]["messages"][0]["content"].as_str().unwrap();
+    let prompt = calls[1]["messages"][1]["content"].as_str().unwrap();
     assert!(system.contains("Does it add debug code?"), "{system}");
     assert!(prompt.starts_with("<patch-") && prompt.contains("+export const b = 3;"));
     // The PR's author writes the title, which could argue for a pass.
-    assert!(!calls[0].to_string().contains("Feature work"));
+    assert!(!calls[1].to_string().contains("Feature work"));
 
     let read = checks.read().await;
     let row = checks.env.pr_row(&checks.pr).await;
@@ -130,17 +145,8 @@ async fn a_yes_fails_the_check_and_names_the_file() {
 }
 
 #[tokio::test]
-async fn a_file_moved_out_of_a_covered_path_is_still_judged() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/old.ts"])).await;
-    checks.says("yes");
-    let result = checks.result().await;
-    assert_eq!(result["status"], "failed");
-    assert_eq!(result["files"][0]["path"], "src/new.ts");
-}
-
-#[tokio::test]
 async fn an_answer_keeps_the_base_it_was_judged_on_when_the_base_moves() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.says("no");
     assert_eq!(checks.result().await["status"], "passed");
     let judged_on = checks.env.pr_row(&checks.pr).await["mergeBaseSha"].clone();
@@ -154,7 +160,7 @@ async fn an_answer_keeps_the_base_it_was_judged_on_when_the_base_moves() {
 
 #[tokio::test]
 async fn a_failed_check_leaves_the_verification_checklist_as_it_was() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     let row = checks.env.pr_row(&checks.pr).await;
     let head = row["headSha"].as_str().unwrap();
     sqlx::query(
@@ -184,7 +190,7 @@ async fn a_failed_check_leaves_the_verification_checklist_as_it_was() {
 
 #[tokio::test]
 async fn a_probability_decides_between_failed_unsure_and_passed() {
-    let checks = Checks::new("systemone", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("systemone", no_debug_code()).await;
     for (yes, status) in [(0.95, "failed"), (0.5, "unsure"), (0.05, "passed")] {
         checks.model.probabilities(json!({ "breaksRule": yes }));
         let result = checks.result().await;
@@ -200,7 +206,7 @@ async fn a_probability_decides_between_failed_unsure_and_passed() {
 
 #[tokio::test]
 async fn an_answer_that_isnt_among_the_choices_is_not_judged() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks
         .model
         .answering(Some(json!({ "reason": "r", "answer": "maybe" })));
@@ -211,7 +217,7 @@ async fn an_answer_that_isnt_among_the_choices_is_not_judged() {
 
 #[tokio::test]
 async fn a_server_error_is_asked_again() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.model.answering(None);
     checks.start().await;
     until("the first call", async || {
@@ -234,63 +240,30 @@ fn add_submodule(remote: &TestRemote, path: &str) {
 }
 
 #[tokio::test]
-async fn a_moved_submodule_keeps_the_check_from_passing() {
-    let env = Env::new().await;
+async fn a_moved_submodule_keeps_every_check_from_passing() {
+    let env = pr_changing(&[A_TS]).await;
     add_submodule(&env.remote, "vendor/lib");
-    let covering = check("Covers it", "Any?", &["src/a.ts", "vendor/**"]);
-    let other = check("Doesn't", "Any?", &["src/a.ts"]);
-    let checks = Checks::on(env, "ollama", json!([covering, other])).await;
+    let intent = json!({ "name": "", "question": "", "builtin": "malicious-intent" });
+    let checks = Checks::on(env, "ollama", json!([check("Logs", "Any?"), intent])).await;
     checks.says("no");
-    let result = checks.result().await;
-    assert_eq!(result["status"], "notJudged");
-    assert_eq!(result["passedFiles"], 1);
-    assert_eq!(result["files"][0]["path"], "vendor/lib");
-    let note = result["files"][0]["note"].as_str().unwrap();
-    assert!(note.contains("submodule"), "{note}");
+    checks.result().await;
     let read = checks.read().await;
-    assert_eq!(read["checks"][1]["result"]["status"], "passed");
+    for i in 0..2 {
+        let result = &read["checks"][i]["result"];
+        assert_eq!(result["status"], "notJudged", "{read}");
+        assert_eq!(result["passedFiles"], 1);
+        assert_eq!(result["files"][0]["path"], "vendor/lib");
+        let note = result["files"][0]["note"].as_str().unwrap();
+        assert!(note.contains("submodule"), "{note}");
+    }
 
     checks.says("yes");
     assert_eq!(checks.result().await["status"], "failed");
 }
 
 #[tokio::test]
-async fn a_lockfile_is_judged_only_when_a_pattern_names_it() {
-    let env = Env::new().await;
-    env.remote.push_to_pr("web/package-lock.json", "{}\n");
-    let checks = Checks::on(
-        env,
-        "ollama",
-        json!([
-            check("Broad", "Any?", &["src/a.ts", "web/*.json"]),
-            check("Named", "Any?", &["**/package-lock.json"]),
-            check("Only locks", "Any?", &["web/**"]),
-            check("Other case", "Any?", &["**/Package-Lock.JSON"]),
-        ]),
-    )
-    .await;
-    checks.says("no");
-    checks.result().await;
-    let read = checks.read().await;
-    let result = |i: usize| {
-        let result = &read["checks"][i]["result"];
-        let field = |name: &str| result[name].clone();
-        json!([
-            field("status"),
-            field("passedFiles"),
-            field("skippedLockfiles")
-        ])
-    };
-    assert_eq!(result(0), json!(["passed", 1, 1]));
-    assert_eq!(result(1), json!(["passed", 1, 0]));
-    assert_eq!(result(2), json!(["notJudged", 0, 1]));
-    assert_eq!(result(3), json!(["passed", 1, 0]));
-    assert_eq!(checks.model.calls().len(), 3);
-}
-
-#[tokio::test]
 async fn a_nul_in_the_models_reason_doesnt_lose_the_answer() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.model.answering(Some(
         json!({ "reason": "it adds \u{0}logging", "answer": "yes" }),
     ));
@@ -301,7 +274,7 @@ async fn a_nul_in_the_models_reason_doesnt_lose_the_answer() {
 
 #[tokio::test]
 async fn a_nul_in_a_malformed_answer_doesnt_lose_the_run() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.model.answering(Some(
         json!({ "reason": "r", "answer": format!("may\u{0}be {}", "x".repeat(500)) }),
     ));
@@ -313,7 +286,7 @@ async fn a_nul_in_a_malformed_answer_doesnt_lose_the_run() {
 
 #[tokio::test]
 async fn a_secret_the_model_quotes_is_redacted() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     let token = format!("ghp_{}", "a1B2".repeat(9));
     checks.model.answering(Some(
         json!({ "reason": format!("it logs {token}"), "answer": "yes" }),
@@ -325,7 +298,7 @@ async fn a_secret_the_model_quotes_is_redacted() {
 
 #[tokio::test]
 async fn a_result_that_cant_be_saved_ends_the_run_and_lets_another_start() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.says("no");
     sqlx::query(
         "ALTER TABLE agent_runs ADD CONSTRAINT refuses_results
@@ -344,10 +317,8 @@ async fn a_result_that_cant_be_saved_ends_the_run_and_lets_another_start() {
 
 #[tokio::test]
 async fn a_model_that_refuses_long_requests_gets_more_at_once() {
-    let env = Env::new().await;
-    env.remote
-        .push_to_pr("long.txt", &"a line of text\n".repeat(1000));
-    let checks = Checks::on(env, "systemone", no_debug_code(&["long.txt"])).await;
+    let env = pr_changing(&[("long.txt", &"a line of text\n".repeat(1000))]).await;
+    let checks = Checks::on(env, "systemone", no_debug_code()).await;
     checks.model.probabilities(json!({ "breaksRule": 0.05 }));
     assert_eq!(checks.result().await["status"], "passed");
     assert_eq!(checks.model.calls().len(), 1);
@@ -355,14 +326,14 @@ async fn a_model_that_refuses_long_requests_gets_more_at_once() {
 
 #[tokio::test]
 async fn a_change_that_doesnt_fit_the_model_is_never_sent() {
-    let env = Env::new().await;
-    // One hunk, longer than an Ollama decision model's window.
-    env.remote
-        .push_to_pr("long.txt", &"a line of text\n".repeat(1000));
-    // Over the 2 MiB cap on reading a patch at all.
-    env.remote
-        .push_to_pr("longer.txt", &"a line of text\n".repeat(150_000));
-    let checks = Checks::on(env, "ollama", no_debug_code(&["long*.txt"])).await;
+    let env = pr_changing(&[
+        // One hunk, longer than an Ollama decision model's window.
+        ("long.txt", &"a line of text\n".repeat(1000)),
+        // Over the 2 MiB cap on reading a patch at all.
+        ("longer.txt", &"a line of text\n".repeat(150_000)),
+    ])
+    .await;
+    let checks = Checks::on(env, "ollama", no_debug_code()).await;
     checks.says("no");
     let result = checks.result().await;
     assert_eq!(result["status"], "notJudged");
@@ -399,9 +370,9 @@ fn change_both_ends(remote: &TestRemote, added: &str) {
 
 #[tokio::test]
 async fn a_change_judged_only_in_part_never_passes() {
-    let env = Env::new().await;
+    let env = pr_changing(&[]).await;
     change_both_ends(&env.remote, &"a line of text\n".repeat(1000));
-    let checks = Checks::on(env, "ollama", no_debug_code(&["ends.txt"])).await;
+    let checks = Checks::on(env, "ollama", no_debug_code()).await;
     checks.says("no");
     let result = checks.result().await;
     assert_eq!(result["status"], "notJudged", "{result}");
@@ -414,23 +385,21 @@ async fn a_change_judged_only_in_part_never_passes() {
 }
 
 #[tokio::test]
-async fn a_check_that_covers_no_changed_text_doesnt_pass() {
-    let env = Env::new().await;
-    env.remote.push_to_pr("logo.png", "PNG\0");
-    let checks = Checks::on(env, "ollama", no_debug_code(&["logo.png", "nowhere/**"])).await;
+async fn a_pr_with_only_skipped_files_doesnt_pass() {
+    let env = pr_changing(&[("logo.png", "PNG\0"), ("yarn.lock", "a\n")]).await;
+    let checks = Checks::on(env, "ollama", no_debug_code()).await;
     checks.says("no");
     let result = checks.result().await;
     assert_eq!(result["status"], "notJudged");
     assert_eq!(result["skippedBinary"], 1);
+    assert_eq!(result["skippedLockfiles"], 1);
     assert_eq!(checks.model.calls().len(), 0);
 }
 
 #[tokio::test]
 async fn a_source_file_git_reads_as_binary_keeps_the_check_from_passing() {
-    let env = Env::new().await;
-    env.remote
-        .push_to_pr("src/hidden.ts", "console.log(token);\0\n");
-    let checks = Checks::on(env, "ollama", no_debug_code(&["src/a.ts", "src/hidden.ts"])).await;
+    let env = pr_changing(&[A_TS, ("src/hidden.ts", "console.log(token);\0\n")]).await;
+    let checks = Checks::on(env, "ollama", no_debug_code()).await;
     checks.says("no");
     let result = checks.result().await;
     assert_eq!(result["status"], "notJudged");
@@ -449,7 +418,7 @@ async fn a_source_file_git_reads_as_binary_keeps_the_check_from_passing() {
 
 #[tokio::test]
 async fn an_answer_isnt_shown_for_a_reworded_check() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.says("no");
     assert_eq!(checks.result().await["status"], "passed");
     let (status, _) = checks
@@ -458,7 +427,7 @@ async fn an_answer_isnt_shown_for_a_reworded_check() {
         .call(
             "PATCH",
             &format!("/api/repos/{}", checks.repo),
-            Some(json!({ "decisionChecks": [check("Debug code", "Does it log?", &["src/a.ts"])] })),
+            Some(json!({ "decisionChecks": [check("Debug code", "Does it log?")] })),
         )
         .await;
     assert_eq!(status, StatusCode::OK);
@@ -475,7 +444,7 @@ async fn a_built_in_is_asked_with_the_users_definition_and_the_patch_stays_fence
     let checks = Checks::new(
         "ollama",
         json!([{ "name": "", "question": "", "builtin": "low-value-tests",
-                 "definition": own, "paths": ["src/a.ts"], "ownPaths": true }]),
+                 "definition": own }]),
     )
     .await;
     checks.says("yes");
@@ -530,36 +499,79 @@ async fn an_answer_to_wording_the_app_has_since_changed_isnt_shown() {
     assert_eq!(read["resultModel"], Value::Null);
 }
 
+/// Edits the saved run's answer, as another version would have written it.
+async fn rewrite_answer(checks: &Checks, sql: &'static str) {
+    let db = checks.env.api.db();
+    sqlx::query(sql).execute(db).await.unwrap();
+}
+
 #[tokio::test]
-async fn malicious_intent_judges_lockfiles_and_every_other_file() {
-    let env = Env::new().await;
-    env.remote.push_to_pr("web/package-lock.json", "{}\n");
-    env.remote.push_to_pr("tools/Yarn.LOCK", "a\n");
-    let intent = json!({ "name": "", "question": "", "builtin": "malicious-intent" });
-    let every = check("Every file", "Any?", &[]);
-    let checks = Checks::on(env, "ollama", json!([intent, every])).await;
+async fn an_answer_given_with_path_patterns_isnt_shown_for_the_whole_pr() {
+    let checks = Checks::new("ollama", no_debug_code()).await;
+    checks.says("no");
+    let answer = checks.result().await;
+    // What a version that has path patterns saved for a check with none.
+    for without_patterns in [
+        "UPDATE agent_runs SET result = jsonb_set(result, '{0,check,paths}', '[]')",
+        "UPDATE agent_runs SET result = result #- '{0,check,paths}'",
+    ] {
+        rewrite_answer(&checks, without_patterns).await;
+        assert_eq!(checks.read().await["checks"][0]["result"], answer);
+    }
+    rewrite_answer(
+        &checks,
+        r#"UPDATE agent_runs SET result = jsonb_set(result, '{0,check,paths}', '["src/**"]')"#,
+    )
+    .await;
+    let read = checks.read().await;
+    assert_eq!(read["checks"][0]["result"], Value::Null);
+    assert_eq!(read["resultModel"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_malicious_intent_answer_that_skipped_the_lockfiles_isnt_shown() {
+    let intent = json!([{ "name": "", "question": "", "builtin": "malicious-intent" }]);
+    let checks = Checks::new("ollama", intent).await;
+    checks.says("no");
+    assert_eq!(checks.result().await["status"], "passed");
+    // A version without built-ins asks the same question, but skips lockfiles.
+    rewrite_answer(
+        &checks,
+        "UPDATE agent_runs SET result = result #- '{0,check,builtin}'",
+    )
+    .await;
+    assert_eq!(checks.read().await["checks"][0]["result"], Value::Null);
+}
+
+#[tokio::test]
+async fn only_malicious_intent_judges_lockfiles() {
+    let locks = [
+        ("web/package-lock.json", "{}\n"),
+        ("tools/Yarn.LOCK", "a\n"),
+    ];
+    let env = pr_changing(&[A_TS, locks[0], locks[1]]).await;
+    let built_in = |id: &str| json!({ "name": "", "question": "", "builtin": id });
+    let all = json!([
+        built_in("malicious-intent"),
+        built_in("low-value-tests"),
+        check("Logs", "Any?")
+    ]);
+    let checks = Checks::on(env, "ollama", all).await;
     checks.says("no");
     checks.result().await;
     let read = checks.read().await;
-    let count = |i: usize, field: &str| read["checks"][i]["result"][field].as_u64().unwrap();
-    assert_eq!(count(0, "skippedLockfiles"), 0, "{read}");
-    assert_eq!(count(1, "skippedLockfiles"), 2, "{read}");
-    // The same files as a check with no patterns, and the lockfiles too.
-    let files = |i: usize| read["checks"][i]["result"]["files"].as_array().unwrap();
-    let covered = |i: usize| count(i, "passedFiles") + files(i).len() as u64;
-    assert!(count(1, "passedFiles") > 1, "{read}");
-    assert_eq!(covered(0), covered(1) + 2, "{read}");
-    let unjudged = |f: &Value| f["path"].as_str().unwrap().to_lowercase().contains("lock");
-    assert!(!files(0).iter().any(unjudged), "{read}");
+    for (i, passed, skipped) in [(0, 3, 0), (1, 1, 2), (2, 1, 2)] {
+        let result = &read["checks"][i]["result"];
+        assert_eq!(result["status"], "passed", "{read}");
+        assert_eq!(result["passedFiles"], passed, "{read}");
+        assert_eq!(result["skippedLockfiles"], skipped, "{read}");
+    }
 }
 
 #[tokio::test]
 async fn an_archive_keeps_the_check_from_passing() {
-    let env = Env::new().await;
-    env.remote.push_to_pr("fixtures/Data.XZ", "xz\0");
-    env.remote.push_to_pr("logo.png", "PNG\0");
-    let paths = &["src/a.ts", "fixtures/**", "logo.png"];
-    let checks = Checks::on(env, "ollama", no_debug_code(paths)).await;
+    let env = pr_changing(&[A_TS, ("fixtures/Data.XZ", "xz\0"), ("logo.png", "PNG\0")]).await;
+    let checks = Checks::on(env, "ollama", no_debug_code()).await;
     checks.says("no");
     let result = checks.result().await;
     assert_eq!(result["status"], "notJudged", "{result}");
@@ -572,7 +584,7 @@ async fn an_archive_keeps_the_check_from_passing() {
 
 #[tokio::test]
 async fn two_starts_at_once_make_one_run() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.model.stuck();
     let (a, b) = tokio::join!(
         checks.call("POST", "decision-checks"),
@@ -593,7 +605,7 @@ async fn two_starts_at_once_make_one_run() {
 
 #[tokio::test]
 async fn a_second_start_joins_the_run_and_a_cancelled_one_keeps_the_last_answers() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.says("yes");
     checks.result().await;
 
@@ -616,7 +628,7 @@ async fn a_second_start_joins_the_run_and_a_cancelled_one_keeps_the_last_answers
 
 #[tokio::test]
 async fn a_start_whose_request_is_dropped_still_runs() {
-    let checks = Checks::new("ollama", no_debug_code(&["src/a.ts"])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.says("no");
     let db = checks.env.api.db();
     // Holds the run's insert back, but not reads.
@@ -649,7 +661,7 @@ async fn a_start_whose_request_is_dropped_still_runs() {
 
 #[tokio::test]
 async fn needs_a_decision_model_and_at_least_one_check() {
-    let checks = Checks::new("ollama", no_debug_code(&[])).await;
+    let checks = Checks::new("ollama", no_debug_code()).await;
     checks.model.save_decision(json!({ "model": null })).await;
     assert_eq!(checks.read().await["modelReady"], false);
     let (status, body) = checks.call("POST", "decision-checks").await;

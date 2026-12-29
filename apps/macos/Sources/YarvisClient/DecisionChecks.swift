@@ -9,31 +9,22 @@ public struct DecisionCheck: Codable, Sendable, Equatable, Hashable {
     public var name: String
     /// "Yes" means the change breaks the rule.
     public var question: String
-    /// Globs from the repo's root; empty covers every changed file except lockfiles.
-    public var paths: [String]
     /// The built-in check this is. The server fills in its name and question.
     public var builtin: String?
     /// The user's own definition; without one the built-in uses Yarvis's.
     public var definition: String?
-    /// Whether a built-in's `paths` are the user's rather than Yarvis's. Nil for no.
-    public var ownPaths: Bool?
 
-    public init(name: String, question: String, paths: [String], builtin: String? = nil,
-                definition: String? = nil, ownPaths: Bool? = nil) {
+    public init(name: String, question: String, builtin: String? = nil, definition: String? = nil) {
         self.name = name
         self.question = question
-        self.paths = paths
         self.builtin = builtin
         self.definition = definition
-        self.ownPaths = ownPaths
     }
 
     var json: JSONValue {
-        var o: [String: JSONValue] = ["name": .string(name), "question": .string(question),
-                                      "paths": .array(paths.map(JSONValue.string))]
+        var o: [String: JSONValue] = ["name": .string(name), "question": .string(question)]
         if let builtin { o["builtin"] = .string(builtin) }
         if let definition { o["definition"] = .string(definition) }
-        if let ownPaths { o["ownPaths"] = .bool(ownPaths) }
         return .object(o)
     }
 }
@@ -50,18 +41,14 @@ public struct BuiltInDecisionCheck: Codable, Sendable, Equatable, Identifiable {
 
     /// The part of its question a repo can replace; nil when there is none.
     public var definition: Definition?
-    public var paths: [String]
 }
 
 /// One check as the repo form edits it.
 public struct DecisionCheckDraft: Sendable, Equatable {
     public var name = ""
     public var question = ""
-    /// One glob per line.
-    public var paths = ""
     public private(set) var builtin: String?
     public var definition: String?
-    public private(set) var ownPaths: Bool?
     /// A built-in switched off in this form, kept so switching it back on loses nothing.
     public fileprivate(set) var off = false
 
@@ -75,31 +62,16 @@ public struct DecisionCheckDraft: Sendable, Equatable {
     public init(_ check: DecisionCheck) {
         name = check.name
         question = check.question
-        paths = check.paths.joined(separator: "\n")
         builtin = check.builtin
         definition = check.definition
-        ownPaths = check.ownPaths
     }
 
     var check: DecisionCheck {
-        DecisionCheck(name: name, question: question, paths: paths.split(whereSeparator: \.isNewline).map(String.init),
-                      builtin: builtin, definition: definition, ownPaths: ownPaths)
-    }
-
-    /// Paths of the user's own for a built-in, or nil to go back to Yarvis's.
-    public mutating func setOwnPaths(_ own: String?) {
-        paths = own ?? ""
-        ownPaths = own == nil ? nil : true
+        DecisionCheck(name: name, question: question, builtin: builtin, definition: definition)
     }
 
     /// Whether the user changed a built-in, which a save with it off loses.
-    public var hasEdits: Bool { definition != nil || ownPaths == true }
-
-    /// What the paths box shows. A built-in the user hasn't edited shows what
-    /// this version ships, since its saved copy can be older.
-    public func shownPaths(_ shipped: BuiltInDecisionCheck) -> String {
-        ownPaths == true ? paths : shipped.paths.joined(separator: "\n")
-    }
+    public var hasEdits: Bool { definition != nil }
 }
 
 extension [DecisionCheckDraft] {
@@ -148,8 +120,7 @@ public struct DecisionChecksState: Codable, Sendable, Equatable {
         public var files: [File]
         public var passedFiles: Int
         public var skippedBinary: Int
-        /// Lockfiles that none of the check's patterns names. Nil from a
-        /// server that doesn't skip them.
+        /// Nil from a server that doesn't skip them.
         public var skippedLockfiles: Int?
     }
 
@@ -205,6 +176,6 @@ public func decisionCheckCoverage(_ result: DecisionChecksState.Result) -> Strin
         parts.append("\(locks) \(locks == 1 ? "lockfile" : "lockfiles") skipped")
     }
     let nothingJudged = result.files.isEmpty && result.passedFiles == 0
-    if parts.isEmpty { return nothingJudged ? "No changed file matches its paths." : "" }
+    if parts.isEmpty { return nothingJudged ? "No changed file was judged." : "" }
     return "Files: \(parts.joined(separator: ", "))\(nothingJudged ? ", so nothing was judged" : "")."
 }

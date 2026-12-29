@@ -5,6 +5,7 @@ import {
   type CreateRepoInput,
   checkEnvTemplate,
   createRepo,
+  type DecisionCheck,
   deleteRepo,
   type EnvTemplateWarning,
   type GithubIdentity,
@@ -31,14 +32,7 @@ import {
   type BuilderIsolation,
 } from "../lib/settings";
 
-interface DecisionCheckDraft {
-  name: string;
-  question: string;
-  /** One glob per line. */
-  paths: string;
-  builtin?: string;
-  definition?: string;
-  ownPaths?: boolean;
+interface DecisionCheckDraft extends DecisionCheck {
   /** A built-in switched off in this form, kept so switching it back on loses nothing. */
   off?: boolean;
 }
@@ -132,7 +126,7 @@ function draftFromRepo(r: Repo): Draft {
     jiraProjectKey: t?.provider === "jira" ? t.projectKey : "",
     playbooks: playbookDraft(r.playbooks),
     verificationChecks: r.verificationChecks,
-    decisionChecks: (r.decisionChecks ?? []).map((c) => ({ ...c, paths: c.paths.join("\n") })),
+    decisionChecks: r.decisionChecks ?? [],
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
@@ -255,9 +249,7 @@ export default function ReposSection() {
         tracker: tracker.tracker,
         playbooks: draft.playbooks,
         verificationChecks: draft.verificationChecks,
-        decisionChecks: draft.decisionChecks
-          .filter((c) => !c.off)
-          .map(({ off: _, ...c }) => ({ ...c, paths: c.paths.split("\n") })),
+        decisionChecks: draft.decisionChecks.filter((c) => !c.off).map(({ off: _, ...c }) => c),
         envTemplate: draft.envTemplate.trim() || null,
         envPath: draft.envPath.trim() || null,
         envTtlMinutes: envTtl ? Number(envTtl) : null,
@@ -814,8 +806,6 @@ function VerificationChecks({
 
 const CHECK_INPUT_CLASS =
   "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
-const PATHS_PLACEHOLDER =
-  "One pattern per line, e.g. src/**/*.ts. Blank covers every file except lockfiles.";
 
 /** The repo's yes/no checks, which the decision model answers from the Verification tab. */
 function DecisionChecksEditor({
@@ -870,21 +860,13 @@ function DecisionChecksEditor({
                 onChange={(e) => edit(i, { question: e.target.value })}
                 className={CHECK_INPUT_CLASS}
               />
-              <textarea
-                aria-label="Paths"
-                value={check.paths}
-                rows={2}
-                placeholder={PATHS_PLACEHOLDER}
-                onChange={(e) => edit(i, { paths: e.target.value })}
-                className={`${CHECK_INPUT_CLASS} font-mono`}
-              />
             </div>
           ),
         )}
       </div>
       <button
         type="button"
-        onClick={() => onChange([...checks, { name: "", question: "", paths: "" }])}
+        onClick={() => onChange([...checks, { name: "", question: "" }])}
         className="mt-2 rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
       >
         Add check
@@ -918,7 +900,7 @@ function BuiltInChecks({
   const toggle = (id: string, name: string, draft: DecisionCheckDraft | undefined) =>
     draft
       ? edit(id, { off: !draft.off })
-      : onChange([...checks, { builtin: id, name, question: "", paths: "" }]);
+      : onChange([...checks, { builtin: id, name, question: "" }]);
   // Turned on by a newer Yarvis. A save has to keep it, so it is shown too.
   const unknown = shipped
     ? checks.filter((c) => c.builtin && !shipped.some((s) => s.id === c.builtin))
@@ -927,10 +909,10 @@ function BuiltInChecks({
   return (
     <div className="mb-3 space-y-2">
       {error && <p className="text-xs text-red-400">Couldn't load the built-in checks: {error}</p>}
-      {(shipped ?? []).map(({ id, name, description, definition, paths }) => {
+      {(shipped ?? []).map(({ id, name, description, definition }) => {
         const draft = checks.find((c) => c.builtin === id);
         const on = draft !== undefined && !draft.off;
-        const hasEdits = draft?.definition !== undefined || draft?.ownPaths;
+        const hasEdits = draft?.definition !== undefined;
         return (
           <div key={id} className="space-y-2 rounded-md border border-zinc-800 p-2">
             <BuiltInSwitch
@@ -958,26 +940,6 @@ function BuiltInChecks({
                   <ResetButton
                     label="Use Yarvis's definition"
                     onClick={() => edit(id, { definition: undefined })}
-                  />
-                )}
-              </div>
-            )}
-            {on && (
-              <div>
-                <Labeled label="Paths, one pattern per line">
-                  <textarea
-                    aria-label={`${name}: Paths, one pattern per line`}
-                    value={draft.ownPaths ? draft.paths : paths.join("\n")}
-                    rows={3}
-                    placeholder={PATHS_PLACEHOLDER}
-                    onChange={(e) => edit(id, { paths: e.target.value, ownPaths: true })}
-                    className={`${CHECK_INPUT_CLASS} font-mono`}
-                  />
-                </Labeled>
-                {draft.ownPaths && (
-                  <ResetButton
-                    label="Use Yarvis's paths"
-                    onClick={() => edit(id, { paths: "", ownPaths: undefined })}
                   />
                 )}
               </div>

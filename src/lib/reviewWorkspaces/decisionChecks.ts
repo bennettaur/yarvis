@@ -26,7 +26,6 @@ export interface DecisionCheckResult {
   files: DecisionCheckFile[];
   passedFiles: number;
   skippedBinary: number;
-  /** Lockfiles that none of the check's patterns names. */
   skippedLockfiles: number;
 }
 

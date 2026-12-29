@@ -16,7 +16,7 @@ describe("listBuiltInDecisionChecks", () => {
   const route = "GET /api/sidecar/api/repos/builtin-decision-checks";
 
   it("reads the list, or says why it couldn't", async () => {
-    const list = [{ id: "a", name: "A", description: "", definition: null, paths: [] }];
+    const list = [{ id: "a", name: "A", description: "", definition: null }];
     let reply = () => Response.json(list);
     const server = stubServerRoutes({ [route]: () => reply() });
     try {

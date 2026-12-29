@@ -93,14 +93,10 @@ export type RepoPlaybooks = Partial<Record<PlaybookKey, string>>;
 export interface DecisionCheck {
   name: string;
   question: string;
-  /** Globs from the repo's root; empty covers every changed file except lockfiles. */
-  paths: string[];
   /** The built-in check this is. The server fills in its name and question. */
   builtin?: string;
   /** The user's own definition; without one the built-in uses Yarvis's. */
   definition?: string;
-  /** Whether a built-in's `paths` are the user's rather than Yarvis's. */
-  ownPaths?: boolean;
 }
 
 /** A decision check Yarvis ships, off until turned on for a repo. */
@@ -110,7 +106,6 @@ export interface BuiltInDecisionCheck {
   description: string;
   /** The part of its question a repo can replace; null when there is none. */
   definition: { label: string; text: string } | null;
-  paths: string[];
 }
 
 /** A repo yarvis manages a primary clone + worktrees for. */

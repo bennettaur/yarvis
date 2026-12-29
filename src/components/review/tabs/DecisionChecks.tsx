@@ -35,7 +35,7 @@ function coverage(result: DecisionCheckResult): string {
     parts.push(`${skippedLockfiles} ${skippedLockfiles === 1 ? "lockfile" : "lockfiles"} skipped`);
   }
   const nothingJudged = files.length + passedFiles === 0;
-  if (parts.length === 0) return nothingJudged ? "No changed file matches its paths." : "";
+  if (parts.length === 0) return nothingJudged ? "No changed file was judged." : "";
   return `Files: ${parts.join(", ")}${nothingJudged ? ", so nothing was judged" : ""}.`;
 }
 

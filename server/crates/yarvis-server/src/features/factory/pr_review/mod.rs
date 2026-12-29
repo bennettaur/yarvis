@@ -53,8 +53,6 @@ use yarvis_agent_cli::args::RunPolicy;
 use yarvis_agent_cli::plugins::PluginName;
 use yarvis_db::Timestamp;
 
-#[cfg(test)]
-pub use self::floor::LOCKFILES;
 pub use self::floor::{is_archive, is_binary_type, is_lockfile};
 use self::ledger::{NOT_ALL_CHECKED, UserWords, ledger_prompt, said_prompt, settle, user_words};
 use self::reviewer::DIFF_FILE;

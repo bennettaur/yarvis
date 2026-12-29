@@ -8,8 +8,9 @@
 //! The model sees only the patch, which the PR's author wrote and which may
 //! argue for a pass. A file it couldn't be asked about, or gave no answer
 //! for, is "not judged" and keeps the check from passing. So does a submodule
-//! the PR moves, whose changes aren't in the PR's diff. Images, fonts and media,
-//! and lockfiles no pattern names, are skipped and counted instead.
+//! the PR moves, whose changes aren't in the PR's diff. Images, fonts and media
+//! are skipped and counted instead, and so are lockfiles, except by a built-in
+//! check that judges them.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::LazyLock;
@@ -157,8 +158,7 @@ struct CheckResult {
     passed_files: usize,
     /// Images, fonts and media, which have no patch to judge.
     skipped_binary: usize,
-    /// Lockfiles that none of the check's patterns names. Missing from runs
-    /// saved before they were skipped.
+    /// Missing from runs saved before lockfiles were skipped.
     #[serde(default)]
     skipped_lockfiles: usize,
 }
@@ -238,7 +238,14 @@ async fn read(state: &AppState, workspace_id: Uuid, pr_id: Uuid) -> ReviewResult
     let judged: Vec<JudgedCheck> = answered
         .as_ref()
         .and_then(|run| run.result.clone())
-        .and_then(|result| serde_json::from_value(result).ok())
+        .and_then(|mut result| {
+            // An answer saved with path patterns covers only the files they matched.
+            result.as_array_mut()?.retain(|judged| {
+                let paths = judged["check"]["paths"].as_array();
+                paths.is_none_or(Vec::is_empty)
+            });
+            serde_json::from_value(result).ok()
+        })
         .unwrap_or_default();
     // The run whose answers show below: none when every check was edited since.
     let shown = answered.filter(|_| checks.iter().any(|c| judged.iter().any(|j| j.check == *c)));
@@ -399,10 +406,9 @@ async fn judge_pr(
     let sources = review_patch_sources(state, pr, deps.as_ref(), max_patch_bytes)
         .await?
         .sources;
-    Run::new(judge, judge.max_request_bytes, cancel)
+    Ok(Run::new(judge, judge.max_request_bytes, cancel)
         .judge(checks, &sources, &submodules)
-        .await
-        .map_err(ReviewWorkspaceError::internal)
+        .await)
 }
 
 /// What a run has of one check so far.
@@ -471,7 +477,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Asks every check about every file it covers. A file whose call times
+    /// Asks every check about every changed file. A file whose call times
     /// out, or fails for another passing reason, is set aside and tried once
     /// more after all the others. A cancelled run returns early with nothing,
     /// since its caller doesn't read it.
@@ -480,19 +486,10 @@ impl<'a> Run<'a> {
         checks: &[DecisionCheck],
         sources: &[PatchSource],
         submodules: &[String],
-    ) -> Result<Vec<JudgedCheck>, String> {
-        let matchers = checks
-            .iter()
-            .map(DecisionCheck::matcher)
-            .collect::<Result<Vec<_>, _>>()?;
+    ) -> Vec<JudgedCheck> {
         let mut progress: Vec<Progress> = Vec::new();
         let mut set_aside: VecDeque<(usize, OpenFile, String)> = VecDeque::new();
-        for (i, (check, matcher)) in checks.iter().zip(&matchers).enumerate() {
-            // A pattern that names a lockfile finds it in any case.
-            let covers = |path: &str| {
-                matcher.as_ref().is_none_or(|m| m.is_match(path))
-                    || (is_lockfile(path) && check.names_file(path))
-            };
+        for (i, check) in checks.iter().enumerate() {
             let mut current = Progress::default();
             for source in sources {
                 // One that replaces a file, or the reverse, is a source too.
@@ -500,15 +497,9 @@ impl<'a> Run<'a> {
                     continue;
                 }
                 let old_path = source.old_path.as_deref();
-                // A file moved out of a covered folder is still a change to it.
-                if !covers(&source.path) && !old_path.is_some_and(covers) {
-                    continue;
-                }
-                let named =
-                    check.names_file(&source.path) || old_path.is_some_and(|p| check.names_file(p));
                 // Both names, or a move to a lockfile's name could hide code.
                 let lockfile = is_lockfile(&source.path) && old_path.is_none_or(is_lockfile);
-                if lockfile && !named {
+                if lockfile && !check.judges_lockfiles() {
                     current.skipped_lockfiles += 1;
                     continue;
                 }
@@ -521,7 +512,7 @@ impl<'a> Run<'a> {
                     continue;
                 }
                 if self.cancel.is_cancelled() {
-                    return Ok(Vec::new());
+                    return Vec::new();
                 }
                 if self.model_stopped() {
                     current
@@ -543,15 +534,13 @@ impl<'a> Run<'a> {
                     Err(note) => set_aside.push_back((i, file, note)),
                 }
             }
-            let covered = submodules.iter().filter(|p| check.covers_submodule(p));
-            current
-                .files
-                .extend(covered.map(|path| not_judged(path, SUBMODULE)));
+            let moved = submodules.iter().map(|path| not_judged(path, SUBMODULE));
+            current.files.extend(moved);
             progress.push(current);
         }
         while let Some((i, mut file, note)) = set_aside.pop_front() {
             if self.cancel.is_cancelled() {
-                return Ok(Vec::new());
+                return Vec::new();
             }
             let result = if self.model_stopped() {
                 not_judged(&file.worst.path, note)
@@ -569,14 +558,14 @@ impl<'a> Run<'a> {
             };
             progress[i].files.push(result);
         }
-        Ok(checks
+        checks
             .iter()
             .zip(progress)
             .map(|(check, p)| JudgedCheck {
                 check: check.clone(),
                 result: check_result(p),
             })
-            .collect())
+            .collect()
     }
 
     fn model_stopped(&self) -> bool {
@@ -1152,7 +1141,7 @@ mod tests {
         cancel: &CancellationToken,
     ) -> Vec<CheckResult> {
         let mut run = Run::new(model, max_request_bytes, cancel);
-        let judged = run.judge(checks, sources, &[]).await.unwrap();
+        let judged = run.judge(checks, sources, &[]).await;
         judged.into_iter().map(|j| j.result).collect()
     }
 
@@ -1290,8 +1279,7 @@ mod tests {
         let cancel = CancellationToken::new();
         let judged = Run::new(&model, REQUEST_BYTES, &cancel)
             .judge(&[check("Logs")], &sources, &submodules)
-            .await
-            .unwrap();
+            .await;
         let expected = check_result(Progress {
             files: vec![
                 file("a.ts", Status::Passed),
@@ -1339,20 +1327,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_moved_lockfile_is_judged_when_a_pattern_names_its_old_path() {
+    async fn only_malicious_intent_judges_a_moved_lockfile() {
         let model = Scripted {
             replies: vec![Says(Yes)],
             prompts: Mutex::default(),
         };
         let mut moved = source("web/yarn.lock", HEADER.into());
         moved.old_path = Some("yarn.lock".into());
-        let named = DecisionCheck {
-            paths: vec!["yarn.lock".into()],
-            ..check("Locks")
+        let intent = DecisionCheck {
+            builtin: Some("malicious-intent".into()),
+            ..Default::default()
         };
+        let checks = [intent.as_asked(), check("Logs")];
         let cancel = CancellationToken::new();
-        let results = judge(&model, &[named], &[moved], REQUEST_BYTES, &cancel).await;
+        let results = judge(&model, &checks, &[moved], REQUEST_BYTES, &cancel).await;
         assert_eq!(results[0].files, [file("web/yarn.lock", Status::Failed)]);
+        assert_eq!(
+            (&results[1].files, results[1].skipped_lockfiles),
+            (&vec![], 1)
+        );
     }
 
     #[tokio::test]

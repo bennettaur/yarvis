@@ -149,7 +149,7 @@ describe("DecisionChecks", () => {
     expect(rows[2]).toContain("too big");
     expect(rows[3]).toContain("Passed");
     expect(rows[3]).toContain("2 passed, 1 binary skipped");
-    expect(rows[4]).toContain("No changed file matches its paths.");
+    expect(rows[4]).toContain("No changed file was judged.");
     button(host, "src/a.ts")?.click();
     expect(opened).toEqual(["src/a.ts"]);
   });

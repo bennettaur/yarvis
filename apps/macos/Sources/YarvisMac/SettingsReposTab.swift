@@ -242,10 +242,6 @@ private struct RepoEditor: View {
                     BorderedEditor(text: decisionCheck(i, \.question),
                                    placeholder: "Does this change write an access token or password to a log?")
                         .accessibilityLabel("Question")
-                    BorderedEditor(text: decisionCheck(i, \.paths),
-                                   placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file except lockfiles.",
-                                   monospaced: true)
-                        .accessibilityLabel("Paths")
                 }
                 .padding(8)
                 .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
@@ -278,20 +274,6 @@ private struct RepoEditor: View {
                         }
                         .buttonStyle(.link).font(.caption)
                     }
-                }
-                LabeledField(label: "Paths, one pattern per line") {
-                    BorderedEditor(text: Binding(
-                        get: { model.draft?.decisionChecks.switchedOn(shipped.id)?.shownPaths(shipped) ?? "" },
-                        set: { own in model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(own) } }),
-                        placeholder: "One pattern per line, e.g. src/**/*.ts. Blank covers every file except lockfiles.",
-                        monospaced: true)
-                        .accessibilityLabel("\(shipped.name): Paths, one pattern per line")
-                }
-                if draft.ownPaths == true {
-                    Button("Use Yarvis's paths") {
-                        model.draft?.decisionChecks.edit(shipped.id) { $0.setOwnPaths(nil) }
-                    }
-                    .buttonStyle(.link).font(.caption)
                 }
             }
         }

@@ -12,14 +12,12 @@ const BUILT_IN = [
     name: "Malicious intent",
     description: "Looks for harm.",
     definition: null,
-    paths: ["**"],
   },
   {
     id: "low-value-tests",
     name: "Low-value tests",
     description: "Looks for weak tests.",
     definition: { label: "What counts as low value", text: "Yarvis's definition." },
-    paths: ["**/*.test.*", "**/test_*"],
   },
 ];
 
@@ -511,7 +509,7 @@ describe("ReposSection env template", () => {
   });
 
   it("edits, adds and removes the repo's decision checks", async () => {
-    const saved = (name: string) => ({ name, question: "Any?", paths: ["src/**", "docs/**"] });
+    const saved = (name: string) => ({ name, question: "Any?" });
     listed = { ...REPO, decisionChecks: [saved("Logs"), saved("Old")] };
     const { host } = await mountWithRepo();
     button(host, "Edit")?.click();
@@ -531,13 +529,12 @@ describe("ReposSection env template", () => {
     };
     await type("Check name", "Flags");
     await type("Question", "Does it add a flag?");
-    await type("Paths", "web/**");
     button(host, "Save")?.click();
 
     await waitFor(() => updates.length === 1, "the update call");
     expect(updates[0]?.input.decisionChecks).toEqual([
       saved("Logs"),
-      { name: "Flags", question: "Does it add a flag?", paths: ["web/**"] },
+      { name: "Flags", question: "Does it add a flag?" },
     ]);
   });
 
@@ -561,12 +558,10 @@ describe("ReposSection env template", () => {
     const edited: DecisionCheck = {
       name: "Low-value tests",
       question: "Whole question?",
-      paths: ["e2e/**"],
       builtin: "low-value-tests",
       definition: "Mine.",
-      ownPaths: true,
     };
-    const own = { name: "Logs", question: "Any?", paths: ["src/**"] };
+    const own = { name: "Logs", question: "Any?" };
 
     it("are off until switched on, and switching one on saves no copy of its text", async () => {
       const host = await openForm([own]);
@@ -581,19 +576,13 @@ describe("ReposSection env template", () => {
       expect(field(host, "Low-value tests: What counts as low value")?.value).toBe(
         "Yarvis's definition.",
       );
-      expect(field(host, "Low-value tests: Paths, one pattern per line")?.value).toBe(
-        "**/*.test.*\n**/test_*",
-      );
       toggle(host, "Malicious intent")?.click();
-      await waitFor(
-        () => field(host, "Malicious intent: Paths, one pattern per line") !== null,
-        "the other's paths",
-      );
+      await waitFor(() => toggle(host, "Malicious intent")?.checked === true, "the other one on");
       expect(field(host, "Malicious intent: What counts as low value")).toBeNull();
       // Neither is listed among the repo's own checks.
       expect(host.querySelectorAll('[aria-label="Check name"]')).toHaveLength(1);
 
-      const blank = { question: "", paths: [""] };
+      const blank = { question: "" };
       expect(await save(host)).toEqual([
         own,
         { ...blank, name: "Low-value tests", builtin: "low-value-tests" },
@@ -601,29 +590,23 @@ describe("ReposSection env template", () => {
       ]);
     });
 
-    it("save an edited definition and paths", async () => {
-      const { definition: _, ownPaths: __, ...unedited } = edited;
+    it("save an edited definition", async () => {
+      const { definition: _, ...unedited } = edited;
       const host = await openForm([own, unedited]);
       expect(field(host, "Low-value tests: What counts as low value")?.value).toBe(
         "Yarvis's definition.",
       );
       expect(button(host, "Use Yarvis's definition")).toBeUndefined();
-      for (const [label, text] of [
-        ["Low-value tests: What counts as low value", "Any test that sleeps."],
-        ["Low-value tests: Paths, one pattern per line", "web/**"],
-      ] as const) {
-        const input = field(host, label);
-        if (!input) throw new Error(`no ${label}`);
-        typeInto(input, text);
-        await waitFor(() => field(host, label)?.value === text, `the ${label} typed`);
-      }
-      expect(await save(host)).toEqual([
-        own,
-        { ...edited, definition: "Any test that sleeps.", paths: ["web/**"] },
-      ]);
+      const label = "Low-value tests: What counts as low value";
+      const text = "Any test that sleeps.";
+      const input = field(host, label);
+      if (!input) throw new Error(`no ${label}`);
+      typeInto(input, text);
+      await waitFor(() => field(host, label)?.value === text, "the definition typed");
+      expect(await save(host)).toEqual([own, { ...edited, definition: text }]);
     });
 
-    it("go back to Yarvis's definition and paths", async () => {
+    it("go back to Yarvis's definition", async () => {
       const host = await openForm([edited]);
       expect(field(host, "Low-value tests: What counts as low value")?.value).toBe("Mine.");
       button(host, "Use Yarvis's definition")?.click();
@@ -633,17 +616,8 @@ describe("ReposSection env template", () => {
           "Yarvis's definition.",
         "the shipped definition",
       );
-      expect(field(host, "Low-value tests: Paths, one pattern per line")?.value).toBe("e2e/**");
-      button(host, "Use Yarvis's paths")?.click();
-      await waitFor(
-        () =>
-          field(host, "Low-value tests: Paths, one pattern per line")?.value ===
-          "**/*.test.*\n**/test_*",
-        "the shipped paths",
-      );
       const [saved] = (await save(host)) ?? [];
       expect(saved?.definition).toBeUndefined();
-      expect(saved?.ownPaths).toBeUndefined();
       expect(saved?.builtin).toBe("low-value-tests");
     });
 
@@ -662,34 +636,16 @@ describe("ReposSection env template", () => {
       expect(await save(host)).toEqual([own]);
     });
 
-    it.each([
-      ["definition", { ownPaths: undefined }],
-      ["paths", { definition: undefined }],
-    ])("warn before dropping an edit to only the %s", async (_, unchanged) => {
-      const host = await openForm([{ ...edited, ...unchanged }]);
-      toggle(host, "Low-value tests")?.click();
-      await waitFor(() => toggle(host, "Low-value tests")?.checked === false, "it switched off");
-      expect(host.textContent).toContain("Saving with this off removes your edits to it.");
-    });
-
     it("say nothing about edits when one without any is switched off", async () => {
-      const { definition: _, ownPaths: __, ...unedited } = edited;
+      const { definition: _, ...unedited } = edited;
       const host = await openForm([unedited]);
       toggle(host, "Low-value tests")?.click();
       await waitFor(() => toggle(host, "Low-value tests")?.checked === false, "it switched off");
       expect(host.textContent).not.toContain("removes your edits");
     });
 
-    it("show the shipped paths when the saved copy of them is old", async () => {
-      const { definition: _, ownPaths: __, ...unedited } = edited;
-      const host = await openForm([{ ...unedited, paths: ["old/**"] }]);
-      expect(field(host, "Low-value tests: Paths, one pattern per line")?.value).toBe(
-        "**/*.test.*\n**/test_*",
-      );
-    });
-
     it("come before the repo's own checks, each with its description", async () => {
-      const host = await openForm([{ name: "Logs", question: "Any?", paths: [] }, edited]);
+      const host = await openForm([{ name: "Logs", question: "Any?" }, edited]);
       const own = host.querySelector('[aria-label="Check name"]');
       for (const { name, description } of BUILT_IN) {
         const builtIn = toggle(host, name);
@@ -700,16 +656,16 @@ describe("ReposSection env template", () => {
     });
 
     it("show and keep one from a newer version", async () => {
-      const later = { name: "Claims", question: "Any?", paths: [], builtin: "later" };
+      const later = { name: "Claims", question: "Any?", builtin: "later" };
       const host = await openForm([own, edited, later]);
       expect(toggle(host, "Claims")?.checked).toBe(true);
       // The two shipped ones aren't listed a second time, and nor is the repo's own.
       expect(host.querySelectorAll('input[role="switch"]')).toHaveLength(3);
-      expect(await save(host)).toEqual([own, edited, { ...later, paths: [""] }]);
+      expect(await save(host)).toEqual([own, edited, later]);
     });
 
     it("list a newer version's until it is saved off", async () => {
-      const later = { name: "Claims", question: "Any?", paths: [], builtin: "later" };
+      const later = { name: "Claims", question: "Any?", builtin: "later" };
       const host = await openForm([later]);
       toggle(host, "Claims")?.click();
       await waitFor(() => toggle(host, "Claims")?.checked === false, "it switched off");
