@@ -1224,7 +1224,10 @@ A repo with checks has a **Decision checks** card below the report on the
 and not review prep. Yarvis asks each question about one changed file at a
 time, so a run costs one question per check per changed file, and more for a
 file whose change is too big to send at once. A check reads only the files the
-PR changes, never the rest of the repo. It takes the worst answer any file got:
+PR changes, never the rest of the repo.
+[Claims match the code](#claims-match-the-code) is the exception: it is asked
+about one claim at a time, and reads the code cited for it. A check takes the
+worst answer any file or claim got:
 
 - **Failed**: the model says the rule is broken in at least one file.
 - **Not judged**: a call failed or timed out, a change was too big to send, the
@@ -1269,6 +1272,8 @@ off the start of a request without an error.
 
 With no decision model set up, the card says so and **Run** is off. A cloud
 decision model is sent the changed code; a local one keeps it on your machine.
+**Claims match the code** also sends the claims, the claim ledger's reasons, and
+the code and tests cited for them, which the PR may not have changed.
 
 #### Built-in decision checks
 
@@ -1301,9 +1306,9 @@ are off until you switch them on for a repo.
   model is told to answer no for a file whose change touches no test. The check
   can still be **Not judged**, for a file too big to send, for example.
 - **Claims match the code** double-checks the report's
-  [claim ledger](#verification-report). It takes each claim the ledger marked
-  verified or partial and asks whether the code cited for it fails to support
-  it. See [how it works](#claims-match-the-code).
+  [claim ledger](#verification-report). It takes each claim the ledger found
+  support for, in full or in part, and asks whether the code cited for it really
+  supports it. See [how it works](#claims-match-the-code).
 
 You can edit the definition of Low-value tests. A blank one means Yarvis's, and
 **Use Yarvis's definition** goes back to the original. What you haven't edited
@@ -1321,13 +1326,15 @@ built-ins on again.
 
 #### Claims match the code
 
-This check is asked about claims, not files. Run the
-verification report first: the check reads the claims in its **Claim ledger**.
-**Failed** means the model says the code doesn't support the claim. Each claim
-that didn't pass is listed with its words, the path and line cited for it, and
-the model's reason.
+This check is asked about claims, not files. Run the report's **Claim ledger**
+check first, since that is where the claims come from. A report run can leave
+that check out. Only claims it found support for are checked: in full (marked
+**Tested** or **Argued**, or with what its proof showed) or in part (marked
+**Partial**). **Failed** means the model says the code doesn't support the
+claim. Each claim that didn't pass is listed with its words, the path and line
+cited for it, and the model's reason.
 
-The model sees the claim, whether the ledger marked it verified or partial, the
+The model sees the claim, whether the ledger found full or partial support, the
 ledger's reason, and up to 40 lines on each side of the cited line, with what
 the PR adds and removes marked. If the ledger cited a test too, the model sees
 that the same way. It is told that the ledger's reason may be wrong. Less is
@@ -1336,9 +1343,13 @@ shown when it wouldn't fit the model.
 **Not judged** covers a few more cases here, and none counts as a pass:
 
 - The PR has no claim ledger, or its ledger is for an earlier commit.
-- The ledger has no verified or partial claim.
+- The ledger found support for none of the claims.
+- The ledger left out some of the PR's claims, for example because it takes at
+  most 12. A row says how many. The rest are still checked.
 - The ledger cites no line for a claim, which can happen for a partial one.
 - The cited code or test can't be read, or is too big to send.
+- What the PR changes in a cited file can't be read, so the model couldn't be
+  told which lines are new.
 
 An answer shows only while its claims are the newest. After a new claim ledger
 the check says **Not run** until you run it again. Like the other checks, it
