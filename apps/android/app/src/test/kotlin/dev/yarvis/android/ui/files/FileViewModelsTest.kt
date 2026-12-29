@@ -11,7 +11,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -193,9 +195,9 @@ class FileViewModelsTest {
 
     @Test
     fun `a folder shows only what it holds, folders apart from files`() = runTest {
-        for (path in listOf("README.md", "app/build.gradle", "app/src/Main.kt", "app/src/ui/Screen.kt", "App2/x", "docs/a.md")) api.files[path] = ""
+        for (path in listOf("docs/a.md", "README.md", "App2/x", "app/src/ui/Screen.kt", "build.gradle", "app/build.gradle", "app/src/Main.kt")) api.files[path] = ""
         val vm = RepoFilesViewModel(api, "w1", "wr1")
-        assertEquals(FolderContents(listOf("app", "App2", "docs"), listOf(".env", "README.md")), vm.state.value.contents)
+        assertEquals(FolderContents(listOf("app", "App2", "docs"), listOf(".env", "build.gradle", "README.md")), vm.state.value.contents)
 
         vm.openFolder("app")
         assertEquals(FolderContents(listOf("app/src"), listOf("app/build.gradle")), vm.state.value.contents)
@@ -230,6 +232,23 @@ class FileViewModelsTest {
         api.files -= "app/src/ui/Screen.kt"
         vm.refresh()
         assertEquals("app", vm.state.value.folder)
+
+        api.filesFailure = IOException("offline")
+        vm.refresh()
+        assertEquals("Couldn't list the files: offline", vm.state.value.error)
+        assertEquals("app" to listOf("app/a.kt"), vm.state.value.folder to vm.state.value.contents.files)
+    }
+
+    @Test
+    fun `each folder keeps its own scroll position, and a new search starts at the top`() = runTest {
+        val vm = RepoFilesViewModel(api, "w1", "wr1")
+        val root = vm.folderScroll("")
+        assertNotSame(root, vm.folderScroll("app"))
+        assertSame(root, vm.folderScroll(""))
+
+        val first = vm.searchScroll
+        vm.search("env")
+        assertNotSame(first, vm.searchScroll)
     }
 
     @Test

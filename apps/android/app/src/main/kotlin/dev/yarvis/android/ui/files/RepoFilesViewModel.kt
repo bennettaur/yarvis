@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.files
 
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.WorkspacesApi
@@ -12,7 +13,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class RepoFilesState(
-    /** Every path in the repo, from its root. */
+    /** The repo's files, as paths from its root, without those in a folder ignored as a whole. */
     val files: List<String> = emptyList(),
     /** The open folder's path, empty for the repo's root. */
     val folder: String = "",
@@ -23,7 +24,7 @@ data class RepoFilesState(
     val searching: Boolean = query.isNotBlank()
 
     /** What's in the open folder. */
-    val contents: FolderContents = folderContents(files, folder)
+    val contents: FolderContents by lazy { folderContents(files, folder) }
 
     /** Files anywhere in the repo that match the search. */
     val matches: List<String> = if (searching) matchingFiles(files, query) else emptyList()
@@ -43,6 +44,12 @@ class RepoFilesViewModel(
 ) : ViewModel() {
     private val _state = MutableStateFlow(RepoFilesState())
     val state: StateFlow<RepoFilesState> = _state.asStateFlow()
+
+    private val folderScrolls = mutableMapOf<String, LazyListState>()
+
+    /** Where the search results are scrolled to. A new search starts at the top. */
+    var searchScroll = LazyListState()
+        private set
 
     private var load: Job? = null
 
@@ -65,7 +72,13 @@ class RepoFilesViewModel(
         }
     }
 
-    fun search(query: String) = _state.update { it.copy(query = query) }
+    fun search(query: String) {
+        searchScroll = LazyListState()
+        _state.update { it.copy(query = query) }
+    }
+
+    /** Where [folder] is scrolled to. Kept here because opening a file drops the screen's own state. */
+    fun folderScroll(folder: String): LazyListState = folderScrolls.getOrPut(folder) { LazyListState() }
 
     fun openFolder(path: String) = _state.update { it.copy(folder = path) }
 
@@ -83,7 +96,10 @@ internal fun folderContents(files: List<String>, folder: String): FolderContents
 
 /** [folder], or the closest one above it that still holds files. */
 private fun nearestFolder(files: List<String>, folder: String): String =
-    generateSequence(folder, ::parentFolder).first { path -> path.isEmpty() || files.any { it.startsWith("$path/") } }
+    generateSequence(folder, ::parentFolder).first { path ->
+        val prefix = "$path/"
+        path.isEmpty() || files.any { it.startsWith(prefix) }
+    }
 
 /** The folders from the repo's root down to [folder], itself included, without the root. */
 internal fun folderTrail(folder: String): List<String> =

@@ -5,16 +5,19 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -38,7 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -61,11 +64,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 /** A repo's folders and files. A search covers the whole repo, whichever folder is open. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RepoFilesScreen(viewModel: RepoFilesViewModel, repoName: String, onOpen: (path: String) -> Unit, modifier: Modifier = Modifier) {
+fun RepoFilesScreen(viewModel: RepoFilesViewModel, repoName: String, onOpenFile: (path: String) -> Unit, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     BackHandler(enabled = state.query.isNotEmpty() || state.folder.isNotEmpty()) { viewModel.back() }
-    // Keeps each folder's scroll position, so going back up lands where it was left.
-    val positions = rememberSaveableStateHolder()
     Column(modifier.fillMaxSize().imePadding()) {
         OutlinedTextField(
             value = state.query,
@@ -79,13 +80,15 @@ fun RepoFilesScreen(viewModel: RepoFilesViewModel, repoName: String, onOpen: (pa
             ),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         )
-        if (!state.searching) Breadcrumbs(repoName, state.folder, onOpen = viewModel::openFolder)
+        if (!state.searching) Breadcrumbs(repoName, state.folder, onOpenFolder = viewModel::openFolder)
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
         PullToRefreshBox(isRefreshing = state.loading, onRefresh = viewModel::refresh, modifier = Modifier.weight(1f).fillMaxWidth()) {
             if (state.searching) {
-                SearchResults(state, onOpen)
+                SearchResults(state, viewModel.searchScroll, onOpenFile)
             } else {
-                positions.SaveableStateProvider(state.folder) { FolderList(state.contents, onOpenFolder = viewModel::openFolder, onOpen = onOpen) }
+                key(state.folder) {
+                    FolderList(state.contents, viewModel.folderScroll(state.folder), onOpenFolder = viewModel::openFolder, onOpenFile = onOpenFile)
+                }
             }
         }
     }
@@ -93,33 +96,43 @@ fun RepoFilesScreen(viewModel: RepoFilesViewModel, repoName: String, onOpen: (pa
 
 /** The way from the repo's root to [folder]. Tapping a name goes there. */
 @Composable
-private fun Breadcrumbs(repoName: String, folder: String, onOpen: (folder: String) -> Unit) {
+private fun Breadcrumbs(repoName: String, folder: String, onOpenFolder: (path: String) -> Unit) {
     val scroll = rememberScrollState()
     // The open folder is at the end, so a long trail shows that end first.
     LaunchedEffect(folder, scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     Row(Modifier.fillMaxWidth().horizontalScroll(scroll).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Crumb(repoName, open = folder.isEmpty(), onClick = { onOpen("") })
+        Crumb(repoName, open = folder.isEmpty(), onClick = { onOpenFolder("") })
         for (path in folderTrail(folder)) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Crumb(fileName(path), open = path == folder, onClick = { onOpen(path) })
+            Crumb(fileName(path), open = path == folder, onClick = { onOpenFolder(path) })
         }
     }
 }
 
 @Composable
 private fun Crumb(name: String, open: Boolean, onClick: () -> Unit) {
-    TextButton(onClick = onClick, enabled = !open, contentPadding = PaddingValues(horizontal = 8.dp)) {
-        Text(name, color = if (open) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary, maxLines = 1)
+    if (open) {
+        // As tall as the buttons beside it, so the row keeps its height at the root.
+        Box(Modifier.heightIn(min = 48.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            Text(name, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    } else {
+        TextButton(onClick = onClick, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(name, maxLines = 1) }
     }
 }
 
 @Composable
-private fun FolderList(contents: FolderContents, onOpenFolder: (path: String) -> Unit, onOpen: (path: String) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+private fun FolderList(
+    contents: FolderContents,
+    scroll: LazyListState,
+    onOpenFolder: (path: String) -> Unit,
+    onOpenFile: (path: String) -> Unit,
+) {
+    LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
         items(contents.folders) { path ->
             ListItem(
                 leadingContent = { Icon(FolderIcon, contentDescription = "Folder", tint = MaterialTheme.colorScheme.primary) },
-                headlineContent = { FileName(path) },
+                headlineContent = { EntryName(path) },
                 trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
                 modifier = Modifier.clickable { onOpenFolder(path) },
             )
@@ -129,8 +142,8 @@ private fun FolderList(contents: FolderContents, onOpenFolder: (path: String) ->
             ListItem(
                 // Lines the names up with the folders'.
                 leadingContent = { Spacer(Modifier.size(24.dp)) },
-                headlineContent = { FileName(path) },
-                modifier = Modifier.clickable { onOpen(path) },
+                headlineContent = { EntryName(path) },
+                modifier = Modifier.clickable { onOpenFile(path) },
             )
             HorizontalDivider()
         }
@@ -138,14 +151,14 @@ private fun FolderList(contents: FolderContents, onOpenFolder: (path: String) ->
 }
 
 @Composable
-private fun SearchResults(state: RepoFilesState, onOpen: (path: String) -> Unit) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+private fun SearchResults(state: RepoFilesState, scroll: LazyListState, onOpenFile: (path: String) -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), state = scroll, contentPadding = PaddingValues(bottom = 24.dp)) {
         items(state.matches) { path ->
             val folder = parentFolder(path)
             ListItem(
-                headlineContent = { FileName(path) },
+                headlineContent = { EntryName(path) },
                 supportingContent = if (folder.isEmpty()) null else ({ Text(folder, maxLines = 1, overflow = TextOverflow.StartEllipsis) }),
-                modifier = Modifier.clickable { onOpen(path) },
+                modifier = Modifier.clickable { onOpenFile(path) },
             )
             HorizontalDivider()
         }
@@ -154,7 +167,7 @@ private fun SearchResults(state: RepoFilesState, onOpen: (path: String) -> Unit)
                 ListItem(
                     headlineContent = { Text("Open “$path”") },
                     supportingContent = { Text("For a file that isn't listed, such as one in an ignored folder") },
-                    modifier = Modifier.clickable { onOpen(path) },
+                    modifier = Modifier.clickable { onOpenFile(path) },
                 )
             }
         }
@@ -162,7 +175,7 @@ private fun SearchResults(state: RepoFilesState, onOpen: (path: String) -> Unit)
 }
 
 @Composable
-private fun FileName(path: String) =
+private fun EntryName(path: String) =
     Text(fileName(path), fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
 /** A folder, drawn here because material-icons-core lacks one. */
