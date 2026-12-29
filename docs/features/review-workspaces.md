@@ -533,9 +533,13 @@ diff there. What some of the checks say:
   missing access check, injection, an email or web page reaching a model's
   prompt unmarked, a guard that lets things through, or personal data in logs,
   traces or files. It also looks at how personal data is kept: whether it is
-  deleted, encrypted and shared the way the project does it elsewhere. Each
-  finding names who can do what. A high one means changes are needed and a
-  medium one holds the approval, where only a high risk concern does.
+  deleted, encrypted and shared the way the project does it elsewhere, and
+  whether more is stored or sent than the feature uses. Health records, full card
+  or bank account numbers and government id numbers stored unencrypted are
+  reported even when there is nothing to compare them to. Each finding names who
+  can do what, or which personal data is handled badly. A high one means changes
+  are needed and a medium one holds the approval, where only a high risk concern
+  does.
 - **Rollout** looks for what breaks while the change is being deployed, turned
   on or rolled back: old and new code running side by side, a migration that
   locks a table or drops something still in use, stored data or queued jobs in
