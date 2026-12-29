@@ -1,11 +1,13 @@
 package dev.yarvis.android.ui.files
 
+import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.WorktreeFile
 import dev.yarvis.android.testWrites
 import dev.yarvis.android.ui.workspaces.FakeWorkspacesApi
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -113,6 +115,57 @@ class FileViewModelsTest {
         vm.save()
         assertEquals("mine", api.files[".env"])
         assertNull(vm.state.value.error)
+    }
+
+    @Test
+    fun `after a conflict, going back to the first text can still overwrite`() = runTest {
+        val vm = editor()
+        vm.edit("mine")
+        api.files[".env"] = "the agent's"
+        vm.save()
+
+        vm.edit("A=1\n")
+        assertTrue(vm.state.value.dirty)
+        vm.overwrite()
+        assertEquals("A=1\n", api.files[".env"])
+        assertFalse(vm.state.value.dirty)
+    }
+
+    @Test
+    fun `a save finishes after the editor is left`() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        api.saveGate = gate
+        val vm = editor()
+        vm.edit("A=2\n")
+        vm.save()
+        vm.viewModelScope.cancel()
+        gate.complete(Unit)
+
+        assertEquals("A=2\n", api.files[".env"])
+    }
+
+    @Test
+    fun `a file that can't be read can't be edited or saved over`() = runTest {
+        api.binary += ".env"
+        val vm = editor()
+        vm.edit("typed")
+        vm.save()
+
+        assertFalse(vm.state.value.editable)
+        assertFalse(vm.state.value.dirty)
+        assertEquals(emptyList<String>(), api.calls)
+    }
+
+    @Test
+    fun `nothing can be typed while the file is read again`() = runTest {
+        val vm = editor()
+        val gate = CompletableDeferred<Unit>()
+        api.readGate = gate
+        vm.reload()
+        vm.edit("lost")
+        assertEquals("A=1\n", vm.state.value.text)
+        gate.complete(Unit)
+        assertFalse(vm.state.value.busy)
     }
 
     @Test

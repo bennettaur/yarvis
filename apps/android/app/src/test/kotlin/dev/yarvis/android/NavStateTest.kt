@@ -99,6 +99,20 @@ class NavStateTest {
     }
 
     @Test
+    fun `going elsewhere on its tab keeps a file open for editing underneath`() {
+        val editor = Route.FileEditor("w1", "wr1", ".env")
+        val editing = NavState().select(Tab.Workspaces).push(Route.Workspace("w1", "api")).push(editor)
+
+        val away = editing.select(Tab.Attention).open(AttentionDestination.Workspace("w2", "web", terminal = "ws-claude:w2"))
+        assertEquals(Route.Terminal("ws-claude:w2", "web · Claude", cwd = null), away.top)
+        assertEquals(editing.stack, away.pop().pop().stack)
+        assertEquals(editing.stack, away.pop().reselect().stack)
+        // A second visit replaces the first rather than piling up on it.
+        val again = away.open(AttentionDestination.Workspace("w3", "cli", terminal = null))
+        assertEquals(editing.stack + Route.Workspace("w3", "cli"), again.stack)
+    }
+
+    @Test
     fun `opening leaves the other tabs' stacks alone`() {
         val start = NavState().select(Tab.Chat).push(Route.ChatThread("c9"))
 

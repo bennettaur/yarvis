@@ -27,7 +27,7 @@ data class RepoFilesState(
 class RepoFilesViewModel(
     private val api: WorkspacesApi,
     private val workspaceId: String,
-    private val repoId: String,
+    private val workspaceRepoId: String,
 ) : ViewModel() {
     private val _state = MutableStateFlow(RepoFilesState())
     val state: StateFlow<RepoFilesState> = _state.asStateFlow()
@@ -43,7 +43,7 @@ class RepoFilesViewModel(
         _state.update { it.copy(loading = true) }
         load = viewModelScope.launch {
             try {
-                val files = api.repoFiles(workspaceId, repoId)
+                val files = api.repoFiles(workspaceId, workspaceRepoId)
                 _state.update { it.copy(files = files, loading = false, error = null) }
             } catch (e: CancellationException) {
                 throw e

@@ -25,7 +25,9 @@ data class FileEditorState(
     val conflict: Boolean = false,
 ) {
     val editable: Boolean get() = file?.content != null
-    val dirty: Boolean get() = editable && text != file?.content
+
+    /** After a conflict even the text that was first read differs from what's on disk. */
+    val dirty: Boolean get() = editable && (conflict || text != file?.content)
     val busy: Boolean get() = loading || saving
 }
 
@@ -40,7 +42,7 @@ data class FileEditorState(
 class FileEditorViewModel(
     private val api: WorkspacesApi,
     private val workspaceId: String,
-    private val repoId: String,
+    private val workspaceRepoId: String,
     private val path: String,
     private val writes: CoroutineScope,
 ) : ViewModel() {
@@ -57,7 +59,7 @@ class FileEditorViewModel(
         _state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
             try {
-                val file = api.repoFile(workspaceId, repoId, path)
+                val file = api.repoFile(workspaceId, workspaceRepoId, path)
                 _state.value = FileEditorState(file, text = file.content.orEmpty())
             } catch (e: CancellationException) {
                 throw e
@@ -69,13 +71,13 @@ class FileEditorViewModel(
 
     fun edit(text: String) = _state.update { if (it.loading) it else it.copy(text = text) }
 
-    fun save() = write { file -> file }
+    fun save() = saveOver { file -> file }
 
     /** Saves over whatever is on disk now, after a conflict. */
-    fun overwrite() = write { api.repoFile(workspaceId, repoId, path) }
+    fun overwrite() = saveOver { api.repoFile(workspaceId, workspaceRepoId, path) }
 
-    /** Saves the text over the version [base] gives, which starts from the one that was read. */
-    private fun write(base: suspend (WorktreeFile) -> WorktreeFile) {
+    /** Saves the text over the version [versionToReplace] returns, given the file as last read. */
+    private fun saveOver(versionToReplace: suspend (WorktreeFile) -> WorktreeFile) {
         val current = _state.value
         val file = current.file ?: return
         if (current.busy || !current.dirty) return
@@ -83,8 +85,8 @@ class FileEditorViewModel(
         _state.update { it.copy(saving = true, error = null) }
         writes.launch {
             try {
-                val hash = base(file).hash ?: throw IllegalStateException("the file is now too large to edit")
-                val saved = api.saveRepoFile(workspaceId, repoId, path, text, hash)
+                val hash = versionToReplace(file).hash ?: throw IllegalStateException("the file is now too large to edit")
+                val saved = api.saveRepoFile(workspaceId, workspaceRepoId, path, text, hash)
                 // Anything typed while it saved stays in the editor, unsaved.
                 _state.update { it.copy(file = file.copy(content = text, hash = saved.hash, size = saved.size), conflict = false) }
             } catch (e: CancellationException) {

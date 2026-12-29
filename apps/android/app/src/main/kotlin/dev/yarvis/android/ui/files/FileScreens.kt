@@ -1,5 +1,6 @@
 package dev.yarvis.android.ui.files
 
+import android.view.inputmethod.EditorInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,12 +27,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.PlatformTextInputInterceptor
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -96,6 +101,13 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
     val state by viewModel.state.collectAsStateWithLifecycle()
     var asking by remember { mutableStateOf<Ask?>(null) }
     BackHandler(enabled = state.dirty) { asking = Ask.Leave }
+    // The save the user was leaving behind went through, so there's nothing left to ask.
+    LaunchedEffect(state.dirty) {
+        if (asking == Ask.Leave && !state.dirty) {
+            asking = null
+            onClose()
+        }
+    }
 
     Column(modifier.fillMaxSize().imePadding()) {
         Row(
@@ -112,7 +124,7 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
                 modifier = Modifier.weight(1f),
             )
             if (state.editable) {
-                TextButton(onClick = { asking = Ask.Revert }, enabled = state.dirty && !state.busy) { Text("Revert") }
+                TextButton(onClick = { asking = Ask.Reload }, enabled = state.dirty && !state.busy) { Text("Revert") }
                 Button(onClick = viewModel::save, enabled = state.dirty && !state.busy && !state.conflict) {
                     Text(if (state.saving) "Saving…" else "Save")
                 }
@@ -120,7 +132,7 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
         }
         if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
-        if (state.conflict) ConflictBar(state.busy, onReload = { asking = Ask.Revert }, onOverwrite = viewModel::overwrite)
+        if (state.conflict) ConflictBar(state.busy, onReload = { asking = Ask.Reload }, onOverwrite = viewModel::overwrite)
         val file = state.file
         when {
             file == null -> if (!state.loading) TextButton(onClick = viewModel::reload) { Text("Try again") }
@@ -129,15 +141,17 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(12.dp),
             )
-            else -> OutlinedTextField(
-                value = state.text,
-                onValueChange = viewModel::edit,
-                readOnly = state.loading,
-                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
-                    .semantics { contentDescription = "Contents of $path" },
-            )
+            else -> UnlearnedInput {
+                OutlinedTextField(
+                    value = state.text,
+                    onValueChange = viewModel::edit,
+                    readOnly = state.loading,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false),
+                    modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                        .semantics { contentDescription = "Contents of $path" },
+                )
+            }
         }
     }
 
@@ -165,8 +179,24 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
     }
 }
 
+/** Asks the keyboard not to learn what's typed in [content], since a file such as `.env` holds secrets. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun UnlearnedInput(content: @Composable () -> Unit) {
+    val interceptor = remember {
+        PlatformTextInputInterceptor { request, next ->
+            next.startInputMethod { attributes ->
+                request.createInputConnection(attributes).also {
+                    attributes.imeOptions = attributes.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
+                }
+            }
+        }
+    }
+    InterceptPlatformTextInput(interceptor, content)
+}
+
 /** What the discard dialog is about to do. */
-private enum class Ask { Leave, Revert }
+private enum class Ask { Leave, Reload }
 
 @Composable
 private fun ConflictBar(busy: Boolean, onReload: () -> Unit, onOverwrite: () -> Unit) {

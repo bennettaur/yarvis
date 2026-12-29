@@ -860,8 +860,8 @@ overwrite with your version.
 In the Android app, **Files** on a workspace's repo opens a plain text editor
 with the same rules, for a small change while you're away from the Mac. Its list
 also has files git ignores, such as `.env`, except those in a folder that is
-ignored as a whole. For one of those, type its path. A file filled in from
-1Password can't be opened there either.
+ignored as a whole. For one of those, type its path. As on the web, a file
+filled in from 1Password can't be opened.
 
 ### Changed, and reviewing your own work
 

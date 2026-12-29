@@ -1006,8 +1006,9 @@ Features:
   approvals, permission prompts and agent questions need `approve`, and so
   do merging a PR past its branch rules (`POST .../merge-bypass`) and marking
   one safe to ship (`POST` or `DELETE .../safe-to-ship`).
-  Saving a file into a worktree, or filling or removing its env file, needs
-  `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
+  Reading a worktree's files needs only `read`, ignored ones such as `.env`
+  included (`GET .../files?untracked=1` lists those). Saving a file into a
+  worktree, or filling or removing its env file, needs `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
   routing (`SCOPE_RULES` in `features/scopes.rs`, applied by
   `native_guard`). A path with `..`, an encoded slash or backslash, or an

@@ -229,13 +229,13 @@ internal sealed interface Route {
     @Serializable
     data class Teammate(val workspaceId: String, val id: String, val name: String) : Route
 
-    /** The files of one of a workspace's repos. [repoId] is the workspace repo's id. */
+    /** The files of one of a workspace's repos. */
     @Serializable
-    data class RepoFiles(val workspaceId: String, val repoId: String, val repoName: String) : Route
+    data class RepoFiles(val workspaceId: String, val workspaceRepoId: String, val repoName: String) : Route
 
     /** One of those files, open for editing. */
     @Serializable
-    data class FileEditor(val workspaceId: String, val repoId: String, val path: String) : Route
+    data class FileEditor(val workspaceId: String, val workspaceRepoId: String, val path: String) : Route
 
     /** The New workspace form, filled in when it opens from a task. [formId] tells apart two
      * forms for the same task, so the second doesn't open with the first one's edits. */
@@ -309,8 +309,8 @@ internal data class NavState(
 
     fun select(tab: Tab) = copy(tab = tab)
 
-    /** Tapping the open tab again goes back to its first screen. */
-    fun reselect() = copy(stacks = stacks + (tab to listOf(tab.root())))
+    /** Tapping the open tab again goes back to its first screen, or to a file open for editing under this one. */
+    fun reselect() = copy(stacks = stacks + (tab to keptFor(tab)))
 
     fun push(route: Route) = copy(stacks = stacks + (tab to stack + route))
 
@@ -368,7 +368,17 @@ internal data class NavState(
         return show(Tab.Chat, stack).copy(chatArtifact = artifactId)
     }
 
-    private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to stack))
+    private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to keptFor(tab) + stack.drop(1)))
+
+    /**
+     * What stays on [tab] when it's sent elsewhere: its first screen, or everything up to a file
+     * open for editing, which may have unsaved text that only its own page asks about.
+     */
+    private fun keptFor(tab: Tab): List<Route> {
+        val stack = stacks[tab].orEmpty()
+        val editor = stack.indexOfLast { it is Route.FileEditor }
+        return if (editor < 0) listOf(tab.root()) else stack.take(editor + 1)
+    }
 
     /**
      * A key per screen on every stack, the open tab's top last. A key names the
@@ -586,12 +596,12 @@ private fun RouteContent(
             )
         }
         is Route.RepoFiles -> {
-            val vm = viewModel(key = "files:${session.id}:${top.repoId}") { RepoFilesViewModel(session.client, top.workspaceId, top.repoId) }
-            RepoFilesScreen(vm, onOpen = { path -> navigate { it.push(Route.FileEditor(top.workspaceId, top.repoId, path)) } })
+            val vm = viewModel(key = "files:${session.id}:${top.workspaceRepoId}") { RepoFilesViewModel(session.client, top.workspaceId, top.workspaceRepoId) }
+            RepoFilesScreen(vm, onOpen = { path -> navigate { it.push(Route.FileEditor(top.workspaceId, top.workspaceRepoId, path)) } })
         }
         is Route.FileEditor -> {
-            val vm = viewModel(key = "file:${session.id}:${top.repoId}:${top.path}") {
-                FileEditorViewModel(session.client, top.workspaceId, top.repoId, top.path, session.writes)
+            val vm = viewModel(key = "file:${session.id}:${top.workspaceRepoId}:${top.path}") {
+                FileEditorViewModel(session.client, top.workspaceId, top.workspaceRepoId, top.path, session.writes)
             }
             FileEditorScreen(vm, top.path, onClose = { navigate { if (it.top == top) it.pop() else it } })
         }

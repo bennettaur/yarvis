@@ -151,6 +151,12 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
     val files = mutableMapOf<String, String>()
     var filesFailure: Exception? = null
 
+    /** Paths in [files] that come back described rather than read. */
+    val binary = mutableSetOf<String>()
+
+    /** Set to hold reads back until it completes. */
+    var readGate: CompletableDeferred<Unit>? = null
+
     /** Set to hold saves back until it completes. */
     var saveGate: CompletableDeferred<Unit>? = null
 
@@ -161,7 +167,9 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
 
     override suspend fun repoFile(workspaceId: String, workspaceRepoId: String, path: String): WorktreeFile {
         filesFailure?.let { throw it }
+        readGate?.await()
         val content = files[path] ?: throw ApiException(404, "file not found")
+        if (path in binary) return WorktreeFile(path, unreadable = "binary", hash = "${content.hashCode()}")
         return WorktreeFile(path, content, hash = "${content.hashCode()}", size = content.length.toLong())
     }
 
