@@ -558,8 +558,9 @@ diff there. What some of the checks say:
   **not needed**, as **Rollout** does. It always runs an agent for a PR from a
   fork, and when Yarvis can't read part of the change. If you picked a repo's
   checks in **Settings → Repositories → Verification checks**, tick this one
-  there to get it: **Bugs** and **Code quality** leave these problems to it when
-  the change shows the call, and report only those behind a helper.
+  there to get it. **Bugs** and **Code quality** leave these problems to it when
+  it has an agent on the commit. When it doesn't, because it wasn't needed,
+  wasn't picked or couldn't start, they report the ones they find.
 - **Observability** looks for errors that are swallowed, logging at the wrong
   level (errors for failures someone must look at, warnings for things that
   matter when they pile up), logging that is too noisy or missing where a
@@ -569,8 +570,8 @@ diff there. What some of the checks say:
   such as its `CLAUDE.md`, then the code around it, then the language's own
   practice. A written rule wins when nearby code breaks it. It also covers weak
   error handling and names that mislead.
-  Complexity, comments, logging and calls to other services are left to their
-  own checks.
+  Complexity, comments and logging are left to their own checks, and so are
+  calls to other services when **External services** has an agent.
 - **Complexity** looks for code that could be simpler, logic that already exists
   elsewhere, and dead code: what the PR adds and nothing uses, or leaves unused.
 - **Bugs** hunts for the input, state or timing that makes the changed code

@@ -200,6 +200,8 @@ pub(crate) struct FakeVerification {
     second_opinion: Mutex<SecondOpinionConfig>,
     /// Its own, so a fake a test leaves running can't hold another test's slot.
     slots: Arc<Semaphore>,
+    /// A section left on its default tier, which the "oc" harness has no model for.
+    without_model: Mutex<Option<ReportSection>>,
 }
 
 #[async_trait]
@@ -245,6 +247,7 @@ impl VerificationDeps for FakeVerification {
             max_budget_usd: Some(*self.budget.lock().unwrap()),
             sections: REPORT_SECTIONS
                 .iter()
+                .filter(|s| Some(**s) != *self.without_model.lock().unwrap())
                 .map(|s| (section_name(*s), haiku))
                 .collect(),
             harness: self.saved_harness.lock().unwrap().clone(),
@@ -448,6 +451,7 @@ fi
                 harness: None,
             }),
             slots: Arc::new(Semaphore::new(12)),
+            without_model: Mutex::default(),
         });
         let sandbox = Arc::new(FakeSandbox::default());
         let state = std::mem::take(&mut env.api.state.review_workspaces);
@@ -4627,6 +4631,87 @@ async fn starts_the_rollout_agent_when_a_migration_is_moved_away() {
     v.verify_sections(&ws, &pr, &["rollout"]).await;
     v.args().await;
     v.release();
+    v.finish().await;
+}
+
+impl Verify {
+    /// What the last run of `agent` was told about the external services check.
+    pub(crate) fn told_of_external_services(&self, agent: &str) -> Option<String> {
+        let given = self.read_fake(&format!("given-{agent}.txt"));
+        let line = |l: &str| l.strip_prefix("EXTERNAL_SERVICES=").map(str::to_string);
+        given.lines().find_map(line)
+    }
+}
+
+#[tokio::test]
+async fn bugs_and_quality_are_told_whether_external_services_has_an_agent() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    let told = |expected: &str| {
+        for agent in ["bug-hunter", "quality-reviewer"] {
+            let line = v.told_of_external_services(agent);
+            assert_eq!(line.as_deref(), Some(expected), "{agent}");
+        }
+    };
+    let both = ["bugs", "quality"];
+    // Not picked.
+    v.run_to_end(&ws, &pr, &["bugs", "quality", "tests"]).await;
+    told("no");
+    assert_eq!(v.told_of_external_services("test-reviewer"), None);
+
+    // Picked, and skipped by the rules, which changes nothing for the others.
+    let picked = ["bugs", "externalServices", "quality"];
+    let kept = v.reused(&ws, &pr, unless_kept(&picked)).await;
+    assert_eq!(kept, both);
+    assert!(v.not_needed(&ws, &pr, "externalServices").await.is_some());
+
+    // Its agent has answered at this head, so they run again and are told.
+    v.run_to_end(&ws, &pr, &["externalServices"]).await;
+    assert_eq!(v.not_needed(&ws, &pr, "externalServices").await, None);
+    assert!(v.reused(&ws, &pr, unless_kept(&both)).await.is_empty());
+    told("yes");
+    assert_eq!(v.reused(&ws, &pr, unless_kept(&both)).await, both);
+
+    // That answer is about the last commit.
+    v.push(&ws, &pr, "src/a.ts", "export const a = await fetch(url);\n")
+        .await;
+    v.run_to_end(&ws, &pr, &both).await;
+    told("no");
+
+    // Its agent starts with them.
+    v.run_to_end(&ws, &pr, &picked).await;
+    told("yes");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn bugs_is_told_when_external_services_is_running_or_couldnt_start() {
+    let v = Verify::new().await;
+    *v.deps.from_fork.lock().unwrap() = Some(true);
+    let (ws, pr, _) = v.ready().await;
+    *v.deps.without_model.lock().unwrap() = Some(ReportSection::ExternalServices);
+    let picked = with_harness(&["bugs", "externalServices"], "oc");
+    let (_, started) = v.verify(&ws, &pr, Some(picked)).await;
+    assert_eq!(sections_of(&started, "runs"), ["bugs"], "{started}");
+    assert_eq!(sections_of(&started, "failed"), ["externalServices"]);
+    v.wait_for_fake("given-bug-hunter.txt").await;
+    assert_eq!(
+        v.told_of_external_services("bug-hunter").as_deref(),
+        Some("no")
+    );
+    v.release();
+    v.runs_done().await;
+
+    v.hold();
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    v.args().await;
+    std::fs::remove_file(v.fake_file("given-bug-hunter.txt")).unwrap();
+    v.verify_sections(&ws, &pr, &["bugs"]).await;
+    v.wait_for_fake("given-bug-hunter.txt").await;
+    assert_eq!(
+        v.told_of_external_services("bug-hunter").as_deref(),
+        Some("yes")
+    );
     v.finish().await;
 }
 

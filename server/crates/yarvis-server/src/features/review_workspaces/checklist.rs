@@ -451,6 +451,37 @@ async fn replay_run_rows(db: &PgPool, replay: &ReplayRuns<'_>) -> sqlx::Result<V
     .await
 }
 
+/// Whether an agent is writing `section` at `head`, or its answer holds there.
+fn has_agent(rows: &[RunRow], section: ReportSection, head: &str) -> bool {
+    rows.iter().any(|row| {
+        row.writes(section)
+            && matches!(row.status.as_str(), "running" | "succeeded")
+            && !row.is_not_needed()
+            && row.holds_at(head)
+    })
+}
+
+/// [`has_agent`] for a PR's runs, or a draft's.
+pub async fn has_agent_on_pr(
+    db: &PgPool,
+    ref_key: &str,
+    section: ReportSection,
+    head: &str,
+) -> sqlx::Result<bool> {
+    let rows = verification_run_rows(db, ref_key).await?;
+    Ok(has_agent(&rows, section, head))
+}
+
+/// [`has_agent`] for one replay's runs.
+pub async fn has_agent_in_replay(
+    db: &PgPool,
+    replay: &ReplayRuns<'_>,
+    section: ReportSection,
+) -> sqlx::Result<bool> {
+    let rows = replay_run_rows(db, replay).await?;
+    Ok(has_agent(&rows, section, replay.head_sha))
+}
+
 /// The runs a coding session's reviews of one branch made at `head_sha`
 /// against `base_ref`, newest first.
 pub(super) async fn draft_run_rows(

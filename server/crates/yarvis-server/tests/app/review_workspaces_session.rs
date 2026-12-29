@@ -417,7 +417,8 @@ async fn a_draft_skips_the_external_services_agent_only_when_yarvis_read_all_of_
         ("a submodule", submodule, false),
     ] {
         let s = Session::new().await;
-        s.v.deps.repo.lock().unwrap().default_sections = vec![ReportSection::ExternalServices];
+        s.v.deps.repo.lock().unwrap().default_sections =
+            vec![ReportSection::ExternalServices, ReportSection::Bugs];
         change(&s.tree);
         let review = s.review(json!({})).await;
         assert_eq!(review["status"], "done", "{what}: {review}");
@@ -428,6 +429,12 @@ async fn a_draft_skips_the_external_services_agent_only_when_yarvis_read_all_of_
             .find(|r| r.3["sections"] == json!(["externalServices"]))
             .unwrap();
         assert_eq!(run.3["notNeeded"] == "externalServices", skips, "{what}");
+        let told = s.v.told_of_external_services("bug-hunter");
+        assert_eq!(
+            told.as_deref(),
+            Some(if skips { "no" } else { "yes" }),
+            "{what}"
+        );
         s.settled().await;
     }
 }

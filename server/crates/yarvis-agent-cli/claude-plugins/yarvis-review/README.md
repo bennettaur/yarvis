@@ -43,6 +43,9 @@ list to the check's answer itself, so the agent can't drop one.
 The rollout and external services checks start no agent when the change gives them nothing to look at (`review_workspaces/not_needed.rs`).
 They also start when Yarvis can't read part of the change, and external services
 always does for a PR from a fork.
+The bugs and quality checks are told whether external services has an agent on
+the commit (`EXTERNAL_SERVICES=yes` or `no` in their task), and leave problems
+with calls to other services to it only then.
 For the second opinion it writes the other checks' findings at the same head as
 `findings.md` and leaves out `pr.md`
 (`review_workspaces/verification/second_opinion.rs`). The agent answers by the

@@ -37,6 +37,7 @@ use crate::features::review_workspaces::agent_context::{
 };
 use crate::features::review_workspaces::checklist::{
     DRAFT_KEY, ReplayRuns, earlier_runs, first_pass_at_head, first_pass_in_replay,
+    has_agent_in_replay, has_agent_on_pr,
 };
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
@@ -688,6 +689,8 @@ pub async fn start_checks(
             fresh: options.fresh,
         };
         // The claim ledger first copies the whole checkout, which the others needn't wait for.
+        // They start in report order, so bugs and quality can be told whether external services,
+        // which comes before them, has an agent.
         let (ledger, others): (Vec<_>, Vec<_>) = to_start
             .into_iter()
             .partition(|s| *s == ReportSection::Claims);
@@ -914,6 +917,34 @@ async fn record_not_needed(
     .map_err(ReviewWorkspaceError::internal)
 }
 
+/// Whether the external services check has an agent on this commit, so another check can leave
+/// problems to it. No when that can't be told: a problem reported twice beats one nobody reports.
+async fn external_services_runs(inputs: &RunInputs<'_>) -> bool {
+    let RunInputs { pr, head_sha, .. } = inputs;
+    let section = ReportSection::ExternalServices;
+    let read = async {
+        let db = inputs.state.db.pool()?;
+        let found = match &inputs.replay {
+            None => has_agent_on_pr(db, &pr.ref_key, section, head_sha).await?,
+            Some(replay) => {
+                let target_key = target_key_for(&pr.ref_key, head_sha);
+                let runs = ReplayRuns {
+                    entry: replay.entry,
+                    label: &replay.label,
+                    target_key: &target_key,
+                    head_sha,
+                };
+                has_agent_in_replay(db, &runs, section).await?
+            }
+        };
+        ReviewResult::Ok(found)
+    };
+    read.await.unwrap_or_else(|e| {
+        tracing::error!("[verification] could not look up the external services check: {e}");
+        false
+    })
+}
+
 enum SectionStart {
     /// The task ends once the run's row is complete.
     Started(Uuid, JoinHandle<()>),
@@ -1108,10 +1139,15 @@ async fn start_section_run(
     if let Some(second) = second_opinion {
         write_file(FINDINGS_FILE, &second.first_pass.findings_file())?;
     }
-    let task = match &followed {
+    let mut task = match &followed {
         Some((lines, _)) => format!("{}\n{lines}", material.task),
         None => material.task.clone(),
     };
+    if matches!(section, ReportSection::Bugs | ReportSection::Quality) {
+        let runs = external_services_runs(inputs).await;
+        task.push_str("\nEXTERNAL_SERVICES=");
+        task.push_str(if runs { "yes" } else { "no" });
+    }
 
     // Repo verification also runs commands, whose results depend on more than what it read.
     let earlier = inputs.earlier.as_ref();

@@ -60,18 +60,21 @@ and input reaching a query, shell, file path or HTML (security); what breaks
 only while old and new versions run together, or because of how a flag or
 setting is switched on, off or left unset (rollout); what the code does when
 a call to another service or a model is slow, fails, is retried or repeated, or
-answers with something unexpected (external services); missing or weak tests (tests);
-slow code (performance); naming and style, and practice that is wrong in general
-but produces no wrong result you can show (quality); a design that could be
-simpler (complexity and improvements); swallowed errors with no log
-(observability). A floating promise, a race, a leak or a swallowed failure is
+answers with something unexpected (external services, when your task says
+`EXTERNAL_SERVICES=yes`); missing or weak tests (tests); slow code
+(performance); naming and style, and practice that is wrong in general but
+produces no wrong result you can show (quality); a design that could be simpler
+(complexity and improvements); swallowed errors with no log (observability). A
+floating promise, a race, a leak or a swallowed failure is
 yours when you can show the wrong result it produces. A real bug that also has a
 security angle is yours on the same terms.
 
-Leave a problem to external services only when the changed lines, or the lines
-around them, show the call to the other service or model. When it sits behind a
-helper, as in `try { return await loadOrders(id) } catch { return [] }`, that
-check may not run, so report it on your usual terms.
+With `EXTERNAL_SERVICES=yes`, leave every problem with a call to another service
+or a model to external services, even one behind a helper, or a job run twice
+that repeats a charge or a message. With `EXTERNAL_SERVICES=no`, or no such
+line, that check has no agent on this commit, so report them on your usual
+terms. The items above about the project's own steps, retries and writes then
+cover calls to other services too.
 
 <!-- yarvis-review:findings -->
 

@@ -61,16 +61,16 @@ promise, race, leak or swallowed failure you can show producing a wrong
 result (bugs); complexity, over-abstraction, code nothing uses and duplicating
 an existing helper (complexity); what happens when a call to another service or
 a model fails or answers with something unexpected, a caught failure and an
-unchecked answer included (external services); code comments (comments); logging,
-and a failure nobody can see because it was caught with no log or result
-(observability); input reaching a query, shell, file path or HTML (security).
+unchecked answer included (external services, when your task says
+`EXTERNAL_SERVICES=yes`); code comments (comments); logging, and a failure
+nobody can see because it was caught with no log or result (observability); input reaching a query, shell, file path or HTML (security).
 Also not quality: formatting and lint the tools enforce, personal preference,
 and code the PR didn't touch.
 
-Leave a problem to external services only when the changed lines, or the lines
-around them, show the call to the other service or model. When it sits behind a
-helper, as in `try { return await loadOrders(id) } catch { return [] }`, that
-check may not run, so report it on your usual terms.
+With `EXTERNAL_SERVICES=yes`, leave every problem with a call to another service
+or a model to external services, even one behind a helper. With
+`EXTERNAL_SERVICES=no`, or no such line, that check has no agent on this commit,
+so report them on your usual terms.
 
 <!-- yarvis-review:findings -->
 
