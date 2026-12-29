@@ -50,6 +50,7 @@ test.beforeEach(async ({ context }) => {
       "onModes",
       "onTap",
       "onSelecting",
+      "onLongPress",
       "onCopy",
     ];
     Object.assign(window, { YarvisBridge: Object.fromEntries(names.map(record)) });
@@ -201,6 +202,51 @@ test("selects in a terminal whose size the server decides", async () => {
   expect(await copied()).toBe("beta gamm");
 });
 
+test("selects in a full-screen program that tracks the mouse", async () => {
+  await output("\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[H\r\nalpha beta gamma");
+  await hold(await cell(7, 1));
+  await move(await cell(14, 1));
+  await up();
+  expect(await copied()).toBe("beta gamm");
+  expect(await calls("onData")).toEqual([]);
+});
+
+test("a selection moves with its text, and ends once the scrollback drops it", async () => {
+  await output("keep-this-word\r\n");
+  await hold(await cell(3, 0));
+  await up();
+  await output(`${"\r\n".repeat(60)}later\r\n`);
+  await expect(page.locator(".handle.end")).toBeHidden();
+  await page.evaluate(() => window.yarvis.write(btoa("\x1b[3J")));
+  await expect.poll(() => calls("onSelecting")).toEqual([true, false]);
+});
+
+test("changing the text size ends the selection", async () => {
+  await output("hello world\r\n");
+  await hold(await cell(2, 0));
+  await up();
+  await page.evaluate(() => window.yarvis.setFontSize(20));
+  await expect.poll(() => calls("onSelecting")).toEqual([true, false]);
+  await expect(page.locator(".handle.start")).toBeHidden();
+  await expect(page.locator(".handle.end")).toBeHidden();
+});
+
+test("a second finger leaves the selection alone", async () => {
+  await output("hello world\r\n");
+  const at = await cell(2, 0);
+  await hold(at);
+  await touch.send("Input.dispatchTouchEvent", {
+    type: "touchStart",
+    touchPoints: [
+      { ...at, id: 0 },
+      { x: 200, y: 400, id: 1 },
+    ],
+  });
+  await up();
+  expect(await copied()).toBe("hello");
+  expect(await calls("onTap")).toEqual([]);
+});
+
 test("a tap ends the selection without raising the keyboard, and the next one raises it", async () => {
   await output("hello world\r\n");
   const at = await cell(2, 0);
@@ -222,6 +268,17 @@ test("a swipe still scrolls and selects nothing", async () => {
   for (let y = 220; y <= 500; y += 20) await move({ x: 200, y });
   await up();
   await expect(page.locator(".xterm-rows")).not.toContainText("line-199");
+
+  // Slower than a long press, in either direction, once the finger has moved.
+  for (const step of [
+    { x: 0, y: 20 },
+    { x: 20, y: 0 },
+  ]) {
+    await down({ x: 200, y: 200 });
+    await move({ x: 200 + step.x, y: 200 + step.y });
+    await page.waitForTimeout(700);
+    await up();
+  }
   expect(await calls("onSelecting")).toEqual([]);
 });
 
@@ -232,7 +289,7 @@ test("select all copies without the blank rows below", async () => {
 });
 
 test("a paste can't break out of the brackets a program asked for", async () => {
-  const b64 = Buffer.from("é one\ntwo\x1b[201~three").toString("base64");
+  const b64 = Buffer.from("é one\ntwo\x1b[201~\x03three").toString("base64");
   await page.evaluate((data) => window.yarvis.paste(data), b64);
   expect((await calls("onData")).pop()).toBe("é one\rtwo[201~three");
   await output("\x1b[?2004h\r\nready");

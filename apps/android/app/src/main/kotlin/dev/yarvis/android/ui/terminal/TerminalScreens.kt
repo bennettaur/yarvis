@@ -167,7 +167,7 @@ private fun clipboardText(context: Context): String? =
         ?.primaryClip
         ?.takeIf { it.itemCount > 0 }
         ?.getItemAt(0)
-        ?.coerceToText(context)
+        ?.text // Not coerceToText, which reads a copied file on the main thread.
         ?.toString()
         ?.takeIf { it.isNotEmpty() }
 

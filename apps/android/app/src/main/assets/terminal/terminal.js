@@ -132,8 +132,39 @@
     };
   };
 
-  const select = (start, end) =>
-    term.select(start % term.cols, Math.floor(start / term.cols), end - start);
+  // xterm keeps a selection's length when the scrollback drops its first line, so it would slide
+  // onto text nobody chose. This marks that line, to end the selection when the line goes.
+  let anchor = null;
+  const releaseAnchor = () => {
+    const marker = anchor;
+    anchor = null;
+    marker?.dispose();
+  };
+  const anchorTo = (row) => {
+    releaseAnchor();
+    const { baseY, cursorY } = term.buffer.active;
+    const marker = term.registerMarker(row - baseY - cursorY);
+    anchor = marker;
+    marker?.onDispose(() => {
+      if (anchor !== marker) return;
+      anchor = null;
+      // Once xterm has moved the selection too. A program that only erased the line leaves it
+      // in place, away from the top, and the selection stays.
+      queueMicrotask(() => {
+        const range = selectedRange();
+        if (!range || anchor) return;
+        const start = Math.floor(range.start / term.cols);
+        if (start === 0) term.clearSelection();
+        else anchorTo(start);
+      });
+    });
+  };
+
+  const select = (start, end) => {
+    const row = Math.floor(start / term.cols);
+    term.select(start % term.cols, row, end - start);
+    anchorTo(row);
+  };
 
   // Where an edge of the selection is drawn: the bottom corner of its first or last cell.
   const edgePoint = (edge, range) => {
@@ -148,6 +179,7 @@
   const syncSelection = () => {
     const range = selectedRange();
     if (!range && !selecting) return;
+    if (!range) releaseAnchor();
     const bounds = container.getBoundingClientRect();
     for (const [edge, handle] of Object.entries(handles)) {
       const at = range && edgePoint(edge, range);
@@ -165,7 +197,7 @@
     }
   };
   term.onSelectionChange(syncSelection);
-  // Output can move the selection, or push it out of the scrollback, with no selection event.
+  // Output can move the selection with no selection event.
   term.onRender(syncSelection);
   container.addEventListener("scroll", syncSelection);
   // The columns decide what an offset means, and a resize can rewrap every line.
@@ -231,6 +263,7 @@
 
   // Dragging past the top or bottom scrolls, so a selection can be longer than the screen.
   const scrollAtEdge = () => {
+    if (!drag.edge) return; // Still on the word that was pressed.
     const { top, bottom } = container.getBoundingClientRect();
     const { cellH } = grid();
     const y = finger.y - drag.dy;
@@ -276,11 +309,14 @@
     const { start, end } = wordAt((row + term.buffer.active.viewportY) * term.cols + col);
     select(start, end);
     startDrag(null, 0, 0);
+    touchY = null; // From here on it's a drag, never a tap or a scroll.
+    bridge.onLongPress();
   };
 
   let touchX = 0;
   let touchY = null;
   let moved = false;
+  let stoppedFling = false;
   let leftover = 0; // Pixels dragged that don't yet make a whole line.
   let velocity = 0; // Pixels a millisecond, positive when dragging up.
   let lastMove = 0;
@@ -319,10 +355,14 @@
   // A long press would otherwise open the WebView's own selection on xterm's hidden input.
   listen("contextmenu", (e) => e.preventDefault());
   listen("touchstart", (e) => {
+    stoppedFling = fling !== 0;
     stopFling();
     clearTimeout(longPress);
     endDrag();
-    if (e.touches.length !== 1) return;
+    if (e.touches.length !== 1) {
+      touchY = null;
+      return;
+    }
     finger = { x: e.touches[0].clientX, y: e.touches[0].clientY };
     if (grabHandle(finger)) {
       e.preventDefault();
@@ -347,12 +387,12 @@
     if (touchY === null || e.touches.length !== 1) return;
     const y = e.touches[0].clientY;
     const dy = touchY - y;
-    const dx = serverSized ? touchX - e.touches[0].clientX : 0;
+    const dx = touchX - e.touches[0].clientX;
     if (!moved && Math.abs(dy) < 8 && Math.abs(dx) < 8) return; // A tap that wobbled.
     moved = true;
     clearTimeout(longPress);
     touchX = e.touches[0].clientX;
-    container.scrollLeft += dx;
+    if (serverSized) container.scrollLeft += dx;
     const dt = Math.max(1, e.timeStamp - lastMove);
     velocity = 0.8 * (dy / dt) + 0.2 * velocity;
     lastMove = e.timeStamp;
@@ -366,7 +406,7 @@
       endDrag();
     } else if (touchY !== null && !moved && term.hasSelection()) {
       e.preventDefault();
-      term.clearSelection();
+      if (!stoppedFling) term.clearSelection();
     } else if (touchY !== null && !moved) {
       term.focus();
       bridge.onTap();
@@ -427,14 +467,17 @@
       term.clearSelection();
     },
     selectAll() {
+      releaseAnchor();
       term.selectAll();
     },
     clearSelection() {
       term.clearSelection();
     },
     paste(b64) {
-      // An escape sequence in the text could end the bracketed paste early and run the rest.
-      term.paste(new TextDecoder().decode(decode(b64)).replaceAll("\x1b", ""));
+      // Text copied from a web page can hide control characters. An escape sequence or a Ctrl-C
+      // would end the bracketed paste early and run the rest.
+      const text = new TextDecoder().decode(decode(b64));
+      term.paste(text.replace(/(?![\t\r\n])\p{Cc}/gu, ""));
     },
   };
 

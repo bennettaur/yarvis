@@ -249,10 +249,10 @@ class TerminalWebView(
         fun onTap() = post { listener.onTap() }
 
         @JavascriptInterface
-        fun onSelecting(selecting: Boolean) = post {
-            if (selecting) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-            listener.onSelecting(selecting)
-        }
+        fun onSelecting(selecting: Boolean) = post { listener.onSelecting(selecting) }
+
+        @JavascriptInterface
+        fun onLongPress() = post { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS) }
 
         @JavascriptInterface
         fun onCopy(text: String) = post { listener.onCopy(text) }
