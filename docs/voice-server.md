@@ -43,7 +43,7 @@ From the repo root:
 
 ```bash
 uv sync
-uv run mlx_audio.server --host 127.0.0.1 --port 8000 --allowed-origins http://127.0.0.1:8000
+uv run python server/crates/yarvis-server/assets/voice/speech_server.py --host 127.0.0.1 --port 8000 --allowed-origins http://127.0.0.1:8000
 ```
 
 `uv sync` creates `.venv/` in the repo (it is gitignored). The second command
@@ -52,8 +52,12 @@ starts the server in the foreground. Leave it running in its own terminal.
 Keep `--host 127.0.0.1`. That binds the server to your machine only, so
 nothing else on your network can reach it. The server has no authentication,
 so any program on your Mac can still use it. Only leave it running if you're
-fine with that. `--allowed-origins` matters too: without it the server accepts
-requests from any web page you have open. The Voice page always passes it.
+fine with that.
+
+Start it through `speech_server.py` as above, not with `mlx_audio.server`. The
+script runs the same server, but refuses requests from web pages you have open.
+The Voice page starts it the same way. If you already have a server set up with
+`mlx_audio.server`, such as the login item below, change it to use the script.
 
 ## 2. Point Yarvis at it
 
@@ -102,7 +106,8 @@ and `/Users/you` in the log paths to your home folder.
   <array>
     <string>/opt/homebrew/bin/uv</string>
     <string>run</string>
-    <string>mlx_audio.server</string>
+    <string>python</string>
+    <string>server/crates/yarvis-server/assets/voice/speech_server.py</string>
     <string>--host</string>
     <string>127.0.0.1</string>
     <string>--port</string>

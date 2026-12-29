@@ -271,7 +271,8 @@ Follow `docs/voice-server.md`:
 1. Check `uname -m` is `arm64`. mlx-audio doesn't run on Intel Macs. On Intel,
    offer Gemini for voice instead.
 2. `uv sync` in the repo.
-3. Start the server: `uv run mlx_audio.server --host 127.0.0.1 --port 8000`.
+3. Start the server with the `uv run python …/speech_server.py` command in the
+   doc's step 1.
    Like the app, it's long-running. Suggest a terminal of their own, or the
    `launchd` agent in the doc if they want it always on.
 4. Walk them through adding the `local speech` provider and **Settings →
