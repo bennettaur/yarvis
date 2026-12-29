@@ -26,6 +26,10 @@ fn check(name: &str, question: &str) -> Value {
     json!({ "name": name, "question": question })
 }
 
+fn built_in(id: &str) -> Value {
+    json!({ "name": "", "question": "", "builtin": id })
+}
+
 fn no_debug_code() -> Value {
     json!([check("Debug code", "Does it add debug code?")])
 }
@@ -244,7 +248,7 @@ fn add_submodule(remote: &TestRemote, path: &str) {
 async fn a_moved_submodule_keeps_every_check_from_passing() {
     let env = pr_changing(&[A_TS]).await;
     add_submodule(&env.remote, "vendor/lib");
-    let intent = json!({ "name": "", "question": "", "builtin": "malicious-intent" });
+    let intent = built_in("malicious-intent");
     let checks = Checks::on(env, "ollama", json!([check("Logs", "Any?"), intent])).await;
     checks.says("no");
     checks.result().await;
@@ -350,12 +354,12 @@ async fn a_change_that_doesnt_fit_the_model_is_never_sent() {
     assert_eq!(checks.model.calls().len(), 0);
 }
 
-/// Has the PR add `added` at the top of a long file from its base, and one
-/// line at the end, so the file's patch has two hunks.
-fn change_both_ends(remote: &TestRemote, added: &str) {
+/// Has the PR add each of `blocks` to a file from its base, far enough apart
+/// that the file's patch has a hunk for each.
+fn add_blocks(remote: &TestRemote, blocks: &[&str]) {
     let work = &remote.work;
-    let base = "unchanged\n".repeat(50);
-    write(work, "ends.txt", &base);
+    let gap = "unchanged\n".repeat(50);
+    write(work, "blocks.txt", gap.repeat(blocks.len() - 1));
     sh(work, &["add", "-A"]);
     sh(work, &["commit", "-q", "-m", "a long file"]);
     let bare = remote.bare.to_string_lossy().into_owned();
@@ -363,13 +367,14 @@ fn change_both_ends(remote: &TestRemote, added: &str) {
     sh(work, &["checkout", "-q", "feature"]);
     sh(work, &["merge", "-q", "--no-edit", "main"]);
     sh(work, &["checkout", "-q", "main"]);
-    remote.push_to_pr("ends.txt", &format!("{added}{base}the last line\n"));
+    remote.push_to_pr("blocks.txt", &blocks.join(&gap));
 }
 
 #[tokio::test]
 async fn a_change_judged_only_in_part_never_passes() {
     let env = pr_changing(&[]).await;
-    change_both_ends(&env.remote, &"a line of text\n".repeat(1000));
+    let too_big = "a line of text\n".repeat(1000);
+    add_blocks(&env.remote, &[&too_big, "the last line\n"]);
     let checks = Checks::on(env, "ollama", no_debug_code()).await;
     checks.says("no");
     let result = checks.result().await;
@@ -380,6 +385,44 @@ async fn a_change_judged_only_in_part_never_passes() {
     let prompt = calls[0]["messages"][1]["content"].as_str().unwrap();
     assert!(system.contains("part 1 of 2"), "{system}");
     assert!(prompt.contains("+the last line") && !prompt.contains("+a line of text"));
+}
+
+#[tokio::test]
+async fn a_built_in_check_reads_a_big_change_in_parts() {
+    let env = pr_changing(&[]).await;
+    let blocks = ["first\n", "second\n", "third\n"].map(|line| line.repeat(2000 / line.len()));
+    add_blocks(&env.remote, &blocks.each_ref().map(String::as_str));
+    let checks = Checks::on(env, "ollama", json!([built_in("malicious-intent")])).await;
+    checks.says("no");
+    let result = checks.result().await;
+    assert_eq!(result["status"], "passed", "{result}");
+    assert_eq!(result["passedFiles"], 1);
+    let calls = checks.model.calls();
+    assert_eq!(calls.len(), 3);
+    for (i, line) in ["+first", "+second", "+third"].into_iter().enumerate() {
+        let system = calls[i]["messages"][0]["content"].as_str().unwrap();
+        let prompt = calls[i]["messages"][1]["content"].as_str().unwrap();
+        assert!(system.contains(&format!("part {} of 3", i + 1)), "{system}");
+        assert!(prompt.contains(line), "{prompt}");
+    }
+}
+
+#[tokio::test]
+async fn a_built_in_question_leaves_less_room_for_a_new_file() {
+    let env = pr_changing(&[("new.txt", &"a line of text\n".repeat(250))]).await;
+    let both = json!([
+        built_in("malicious-intent"),
+        check("Debug code", "Does it add debug code?")
+    ]);
+    let checks = Checks::on(env, "ollama", both).await;
+    checks.says("no");
+    let result = checks.result().await;
+    assert_eq!(result["status"], "notJudged", "{result}");
+    let note = result["files"][0]["note"].as_str().unwrap();
+    assert!(note.contains("too big to send"), "{note}");
+    let read = checks.read().await;
+    assert_eq!(read["checks"][1]["result"]["status"], "passed", "{read}");
+    assert_eq!(checks.model.calls().len(), 1);
 }
 
 #[tokio::test]
@@ -483,7 +526,7 @@ async fn a_built_in_is_asked_with_the_users_definition_and_the_patch_stays_fence
 
 #[tokio::test]
 async fn an_answer_to_wording_the_app_has_since_changed_isnt_shown() {
-    let intent = json!([{ "name": "", "question": "", "builtin": "malicious-intent" }]);
+    let intent = json!([built_in("malicious-intent")]);
     let checks = Checks::new("ollama", intent).await;
     checks.says("no");
     checks.result().await;
@@ -561,7 +604,7 @@ async fn an_answer_given_with_path_patterns_isnt_shown_for_the_whole_pr() {
 
 #[tokio::test]
 async fn a_malicious_intent_answer_that_skipped_the_lockfiles_isnt_shown() {
-    let intent = json!([{ "name": "", "question": "", "builtin": "malicious-intent" }]);
+    let intent = json!([built_in("malicious-intent")]);
     let checks = Checks::new("ollama", intent).await;
     checks.says("no");
     assert_eq!(checks.result().await["status"], "passed");
@@ -581,7 +624,6 @@ async fn only_malicious_intent_judges_lockfiles() {
         ("tools/Yarn.LOCK", "a\n"),
     ];
     let env = pr_changing(&[A_TS, locks[0], locks[1]]).await;
-    let built_in = |id: &str| json!({ "name": "", "question": "", "builtin": id });
     let all = json!([
         built_in("malicious-intent"),
         built_in("low-value-tests"),
