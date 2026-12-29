@@ -99,6 +99,9 @@ export interface DecisionCheck {
   definition?: string;
 }
 
+/** What a check is asked about, one at a time. Claims are those of the report's claim ledger. */
+export type DecisionCheckSubject = "changedFiles" | "claims";
+
 /** A decision check Yarvis ships, off until turned on for a repo. */
 export interface BuiltInDecisionCheck {
   id: string;

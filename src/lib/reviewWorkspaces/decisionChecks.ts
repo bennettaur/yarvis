@@ -1,6 +1,6 @@
 import type { AgentRunStatus } from "../agentRuns";
 import { ensureOk, sidecarFetch } from "../api";
-import type { DecisionCheck } from "../repos";
+import type { DecisionCheck, DecisionCheckSubject } from "../repos";
 
 /**
  * A repo's decision checks on one PR: yes/no questions the decision model
@@ -12,17 +12,22 @@ import type { DecisionCheck } from "../repos";
 export type DecisionCheckStatus = "failed" | "notJudged" | "unsure" | "passed";
 
 export interface DecisionCheckFile {
+  /** For a claim, the path cited for it. Empty when there is none. */
   path: string;
+  /** Set when this is about a claim rather than a file. */
+  claim?: string;
+  /** The line cited for the claim. */
+  line?: number;
   status: DecisionCheckStatus;
   /** How likely the model thought the rule is broken; null when it doesn't say. */
   probability: number | null;
-  /** The model's reason, or why the file wasn't judged. */
+  /** The model's reason, or why it wasn't judged. */
   note: string | null;
 }
 
 export interface DecisionCheckResult {
   status: DecisionCheckStatus;
-  /** Every file that didn't pass, worst first. */
+  /** Every file or claim that didn't pass, worst first. */
   files: DecisionCheckFile[];
   passedFiles: number;
   skippedBinary: number;
@@ -33,7 +38,10 @@ export interface DecisionChecksState {
   /** Whether a usable decision model is saved. Always false for a repo with no checks. */
   modelReady: boolean;
   /** The repo's checks as saved now; `result` is null until one is judged as it stands. */
-  checks: (Pick<DecisionCheck, "name" | "question"> & { result: DecisionCheckResult | null })[];
+  checks: (Pick<DecisionCheck, "name" | "question"> & {
+    asksAbout: DecisionCheckSubject;
+    result: DecisionCheckResult | null;
+  })[];
   /** What the results were judged on, and by which model; null with no result to show. */
   resultHeadSha: string | null;
   resultMergeBaseSha: string | null;

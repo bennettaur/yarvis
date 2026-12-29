@@ -291,6 +291,7 @@ describe("VerificationTab", () => {
         {
           name: "Debug code",
           question: "Does it add debug code?",
+          asksAbout: "changedFiles",
           result: {
             status: "failed",
             files: [{ path: "src/a.ts", status: "failed", probability: 0.97, note: null }],

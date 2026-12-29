@@ -22,6 +22,7 @@ pub struct BuiltInCheck {
     pub name: &'static str,
     /// What Settings says about it.
     pub description: &'static str,
+    #[serde(skip)]
     pub asks_about: AsksAbout,
     #[serde(skip)]
     question: &'static str,

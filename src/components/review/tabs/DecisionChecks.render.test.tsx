@@ -38,6 +38,7 @@ const state = (
   checks: results.map((r, i) => ({
     name: `Check ${i + 1}`,
     question: "Any?",
+    asksAbout: "changedFiles",
     result: r,
   })),
   resultHeadSha: HEAD,
@@ -94,7 +95,10 @@ async function mount(next: DecisionChecksState, opened: string[] = []) {
     createElement(DecisionChecks, {
       workspaceId: "ws",
       pr,
-      onOpen: { open: (path) => opened.push(path), canOpen: () => true },
+      onOpen: {
+        open: (path, line) => opened.push(line ? `${path}:${line}` : path),
+        canOpen: () => true,
+      },
     }),
   );
   unmount = view.unmount;
@@ -155,7 +159,7 @@ describe("DecisionChecks", () => {
   });
 
   it("says how many lockfiles were skipped, and why a file wasn't judged", async () => {
-    const note = "the decision model stopped answering before this file's turn";
+    const note = "the decision model stopped answering before its turn";
     const file = { path: "src/a.ts", status: "notJudged" as const, probability: null, note };
     const host = await mount(
       state([
@@ -170,6 +174,41 @@ describe("DecisionChecks", () => {
     expect(rows[1]).toContain("Files: 1 lockfile skipped, so nothing was judged.");
     expect(rows[2]).toContain(note);
     expect(rows[2]).not.toContain("Files:");
+  });
+
+  it("shows a claim's words, its cited line and the reason", async () => {
+    const opened: string[] = [];
+    const claim = { status: "failed" as const, probability: null, note: "It only logs." };
+    const nothing = { path: "", status: "notJudged" as const, probability: null };
+    const results = [
+      result({
+        status: "failed",
+        passedFiles: 1,
+        files: [
+          { ...claim, path: "src/a.ts", line: 4, claim: "Retries a failed call" },
+          { ...claim, path: "src/a.ts", line: 4, claim: "Gives up after three tries" },
+        ],
+      }),
+      result({
+        status: "notJudged",
+        passedFiles: 0,
+        files: [{ ...nothing, note: "run the verification report first" }],
+      }),
+    ];
+    const next = state(results);
+    for (const check of next.checks) check.asksAbout = "claims";
+    const host = await mount(next, opened);
+    await waitFor(() => host.querySelectorAll("li").length > 0, "the checks");
+    const rows = [...host.querySelectorAll("section > ul > li")].map((li) => li.textContent);
+    expect(rows[0]).toContain("Claims: 1 passed.");
+    expect(rows[0]).toContain("Retries a failed call");
+    expect(rows[0]).toContain("Gives up after three tries");
+    expect(rows[0]).toContain("It only logs.");
+    expect(rows[1]).toContain("Not judged");
+    expect(rows[1]).toContain("run the verification report first");
+    expect(rows[1]).not.toContain("No changed file");
+    button(host, "src/a.ts:4")?.click();
+    expect(opened).toEqual(["src/a.ts:4"]);
   });
 
   it("marks answers from an older head", async () => {
