@@ -830,6 +830,10 @@ extension YarvisClient {
 
     // MARK: Repos
 
+    public func builtInDecisionChecks() async throws -> [BuiltInDecisionCheck] {
+        try await get([BuiltInDecisionCheck].self, Self.sidecar("/api/repos/builtin-decision-checks"))
+    }
+
     public func createRepo(_ input: RepoInput) async throws {
         try await send("POST", Self.sidecar("/api/repos"), body: input.json)
     }

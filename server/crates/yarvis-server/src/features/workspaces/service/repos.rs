@@ -16,7 +16,7 @@ use super::{Repo, WorkspaceError, WorkspaceResult, is_unique_violation};
 use crate::AppState;
 use crate::factory_lines::BuilderIsolation;
 use crate::features::factory::app_identity::GithubIdentity;
-use crate::features::workspaces::decision_checks::DecisionCheck;
+use crate::features::workspaces::decision_checks::{DecisionCheck, refuse_unknown_built_ins};
 use crate::features::workspaces::tracker::RepoTracker;
 
 #[derive(Debug, Clone, Default)]
@@ -113,6 +113,7 @@ pub async fn create_repo(
     root: &Path,
     input: CreateRepoInput,
 ) -> WorkspaceResult<Repo> {
+    refuse_unknown_built_ins(&input.decision_checks, &[]).map_err(WorkspaceError::Invalid)?;
     assert_safe_clone_url(&input.clone_url).map_err(WorkspaceError::Invalid)?;
     let parsed = parse_git_url(&input.clone_url).ok_or_else(|| {
         WorkspaceError::invalid(format!(
@@ -334,6 +335,8 @@ pub async fn update_repo(
             .push_bind(json_or_null(checks.as_ref()));
     }
     if let Some(checks) = patch.decision_checks {
+        refuse_unknown_built_ins(&checks, &saved.decision_checks)
+            .map_err(WorkspaceError::Invalid)?;
         query.push(", decision_checks = ").push_bind(Json(checks));
     }
     if let Some(url) = patch.clone_url {

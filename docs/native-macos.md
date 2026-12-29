@@ -375,6 +375,8 @@ Native:
   `PATCH …/repos/{id}` and asks for a code if the server wants one. The app is
   signed ad hoc, so it can't have the associated domain native passkeys need:
   adding a key and signing an approval happen in the default browser.
+  The repo form's built-in decision checks come from
+  `GET …/repos/builtin-decision-checks`.
   Browsing history (in Assistant) uses `/api/browser-history` through
   `BrowserHistoryAPI.swift`.
   The server uses a saved secret from its next call, so a secret change

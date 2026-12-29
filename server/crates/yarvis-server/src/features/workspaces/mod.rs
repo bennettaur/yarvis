@@ -6,6 +6,7 @@ pub mod agent_busy;
 pub mod agent_session_ingest;
 pub mod agent_sessions;
 pub mod brief;
+pub mod builtin_checks;
 pub mod claude_assets;
 pub mod claude_session;
 pub mod claude_settings;

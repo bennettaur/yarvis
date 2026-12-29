@@ -7,7 +7,7 @@ private func client(_ handler: @escaping StubProtocol.Handler) -> (YarvisClient,
     return (YarvisClient(baseURL: base, token: "tok", session: session), id)
 }
 
-private func detail(_ extraChecks: String = "", suggestions: String = """
+private func detail(_ extraChecks: String = "", extra: String = "", suggestions: String = """
     {"state":"tooFewAnswers","error":null,"leftOut":{"named":0,"repeated":0,"unsupported":0,"overLimit":0},
      "costUsd":null,"items":[]}
     """) throws -> VerificationReportDetail {
@@ -22,7 +22,7 @@ private func detail(_ extraChecks: String = "", suggestions: String = """
        {"section":"security","title":"Leak","path":"a.rs","line":4,"pr":"a/b#1","outcome":"real"}],
      "agreement":[{"label":"Risk","answered":12,"agreed":9,"percent":75,"tooHigh":2,"tooLow":1}],
      "reasons":[{"check":"Security","pr":"a/b#1","title":"Noise","reason":"Test only"}],
-     "missed":[{"pr":"a/b#1","path":"c.rs","line":null,"comment":"Why?"}],
+     "missed":[{"pr":"a/b#1","path":"c.rs","line":null,"comment":"Why?"}],\(extra)
      "commentsUnread":[],"accountsUnread":[],"suggestions":\(suggestions)}
     """))
 }
@@ -32,6 +32,16 @@ private func detail(_ extraChecks: String = "", suggestions: String = """
         let report = try detail()
         #expect(report.items(of: report.checks[0]).map(\.title) == ["Leak", "Noise"])
         #expect(prRef(navTarget: report.prs[0].target) == .github(owner: "a", repo: "b", number: 1))
+    }
+
+    @Test func readsWhatReviewersFoundOnTheUsersOwnPRs() throws {
+        let report = try detail(extra: """
+        "ownPrs":[{"label":"a/api#9","target":{"type":"pr","owner":"a","repo":"api","number":9}}],
+        "reviewersFound":[{"pr":"a/api#9","author":"octocat","path":"q.ts","line":12,"comment":"Drops the last page"}],
+        """)
+        #expect(report.reviewersFound?.map(\.author) == ["octocat"])
+        #expect(report.linkedPrs.map(\.label) == ["a/b#1", "a/api#9"])
+        #expect(try detail().reviewersFound == nil)
     }
 
     @Test func theLastTwoColumnsShowOnlyWithSomethingInThem() throws {

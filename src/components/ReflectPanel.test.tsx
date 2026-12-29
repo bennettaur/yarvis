@@ -62,6 +62,21 @@ const detail = (id: string): VerificationReportDetail => ({
     { check: "Bugs", pr: "acme/web#7", title: "Token is written", reason: "It's a test token" },
   ],
   missed: [{ pr: "acme/web#7", path: "src/z.ts", line: 40, comment: "Round this up" }],
+  ownPrs: [
+    {
+      label: "acme/api#9",
+      target: { type: "pr", owner: "acme", repo: "api", number: 9 },
+    },
+  ],
+  reviewersFound: [
+    {
+      pr: "acme/api#9",
+      author: "octocat",
+      path: "src/q.ts",
+      line: 12,
+      comment: "This drops the last page",
+    },
+  ],
   commentsUnread: unread,
   accountsUnread: unread.length > 3 ? ["GitHub"] : [],
   suggestions: {
@@ -191,8 +206,8 @@ describe("ReflectPanel", () => {
     expect(host.textContent).toContain("Raised nothing: Performance.");
     expect(host.textContent).toContain("Didn't finish on some commit: Security.");
     const folds = [...host.querySelectorAll("details")];
-    expect(folds.map((d) => d.open)).toEqual([false, false]);
-    expect(folds[1]?.querySelector("summary")?.textContent).toBe("Reasons you wrote (1)");
+    expect(folds.map((d) => d.open)).toEqual([false, false, false]);
+    expect(folds[2]?.querySelector("summary")?.textContent).toBe("Reasons you wrote (1)");
     const heads = [...host.querySelectorAll("th")].map((th) => th.textContent);
     expect(heads).toEqual(["Check", "Real", "Rejected", "Ignored"]);
   });
@@ -236,11 +251,24 @@ describe("ReflectPanel", () => {
     expect(host.textContent).not.toContain("Couldn't read");
   });
 
+  it("folds what reviewers found on the user's own PRs, with who wrote it", async () => {
+    reports = [entry("new", "2026-03-09T13:00:00Z")];
+    const { host, shows } = await mountPage();
+    await shows("What reviewers found on your PRs where the report showed nothing (1)");
+    const fold = [...host.querySelectorAll("details")].find((d) =>
+      d.textContent?.includes("This drops the last page"),
+    );
+    expect(fold?.open).toBe(false);
+    expect(fold?.textContent).toContain("octocat on acme/api#9src/q.ts:12");
+    const link = [...(fold?.querySelectorAll("button") ?? [])].map((b) => b.textContent);
+    expect(link).toEqual(["acme/api#9"]);
+  });
+
   it("names the PRs whose comments it couldn't read, and reads them again", async () => {
     reports = [entry("new", "2026-03-09T13:00:00Z")];
     unread = ["acme/web#8"];
     const { host, button, shows } = await mountPage();
-    await shows("Couldn't read all your comments on acme/web#8.");
+    await shows("Couldn't read all the comments on acme/web#8.");
     expect(host.textContent).not.toContain("Couldn't sign in");
     button("Try again")?.click();
     await waitFor(() => !host.textContent?.includes("Couldn't read"), "the comments to be read");
@@ -250,7 +278,7 @@ describe("ReflectPanel", () => {
     reports = [entry("new", "2026-03-09T13:00:00Z")];
     unread = ["acme/web#1", "acme/web#2", "acme/web#3", "acme/web#4"];
     const { host, shows } = await mountPage();
-    await shows("Couldn't read all your comments on 4 PRs");
+    await shows("Couldn't read all the comments on 4 PRs");
     expect(host.textContent?.split("Couldn't sign in to GitHub.")).toHaveLength(2);
     const fold = [...host.querySelectorAll("details")].find((d) =>
       d.textContent?.includes("acme/web#4"),

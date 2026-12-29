@@ -110,6 +110,7 @@ private struct ReflectReportView: View {
     let report: VerificationReportDetail
     @State private var openCheck: String?
     @State private var missedOpen = false
+    @State private var reviewersOpen = false
     @State private var reasonsOpen = false
 
     var body: some View {
@@ -135,6 +136,7 @@ private struct ReflectReportView: View {
                 }
             }
             if !report.missed.isEmpty { missed }
+            if let found = report.reviewersFound, !found.isEmpty { reviewers(found) }
             if !report.commentsUnread.isEmpty { ReflectUnreadComments(model: model, report: report) }
             if !report.reasons.isEmpty { reasons }
             VStack(alignment: .leading, spacing: 8) {
@@ -145,9 +147,9 @@ private struct ReflectReportView: View {
         .frame(maxWidth: 820, alignment: .leading)
         // A PR is a link inside the text around it, so it wraps with it.
         .environment(\.openURL, OpenURLAction { url in
-            guard url.scheme == Self.prScheme, let index = Int(url.host() ?? ""), report.prs.indices.contains(index)
+            guard url.scheme == Self.prScheme, let index = Int(url.host() ?? ""), report.linkedPrs.indices.contains(index)
             else { return .discarded }
-            model.openPr(report.prs[index].target)
+            model.openPr(report.linkedPrs[index].target)
             return .handled
         })
     }
@@ -161,7 +163,7 @@ private struct ReflectReportView: View {
     /// A PR's label, opening it when the report says where it is.
     private func pr(_ label: String) -> AttributedString {
         var text = AttributedString(label)
-        if let index = report.prs.firstIndex(where: { $0.label == label }) {
+        if let index = report.linkedPrs.firstIndex(where: { $0.label == label }) {
             text.link = URL(string: "\(Self.prScheme)://\(index)")
         }
         return text
@@ -239,6 +241,23 @@ private struct ReflectReportView: View {
         }
     }
 
+    private func reviewers(_ found: [VerificationReportDetail.ReviewerFound]) -> some View {
+        DisclosureGroup(isExpanded: $reviewersOpen) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(found.enumerated()), id: \.offset) { _, f in
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: f.comment).lineLimit(2).help(f.comment)
+                        Text(muted("\(f.author) on ") + pr(f.pr) + place(f.path, f.line)).font(.caption)
+                    }
+                }
+            }
+            .padding(.top, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            ReviewSectionTitle("What reviewers found on your PRs where the report showed nothing (\(found.count))")
+        }
+    }
+
     private var reasons: some View {
         DisclosureGroup(isExpanded: $reasonsOpen) {
             VStack(alignment: .leading, spacing: 8) {
@@ -271,7 +290,7 @@ private struct ReflectUnreadComments: View {
 
     var body: some View {
         let prs = report.commentsUnread
-        let missing = "Couldn't read all your comments on"
+        let missing = "Couldn't read all the comments on"
         HStack(alignment: .top, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 if !report.accountsUnread.isEmpty {
@@ -315,7 +334,8 @@ private struct ReflectSuggestions: View {
         switch suggestions.state {
         case .running: ReviewWaiting("Looking for improvements…")
         case .tooFewAnswers:
-            Text("Not enough answers to suggest anything. It takes 10.").foregroundStyle(.secondary)
+            Text("Not enough to suggest anything. It takes 10 answers or comments from reviewers on your PRs.")
+                .foregroundStyle(.secondary)
         case .done where suggestions.items.isEmpty: Text("Nothing new to suggest.").foregroundStyle(.secondary)
         case .done: EmptyView()
         case .failed:

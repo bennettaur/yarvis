@@ -64,7 +64,7 @@ async fn make_route(State(state): State<AppState>) -> ApiResult<Json<Value>> {
     match made {
         Some(id) => Ok(Json(json!({ "id": id }))),
         None => Err(ApiError::conflict(
-            "You haven't decided a PR with a report from the checks in this period",
+            "You haven't decided a PR with a report from the checks in this period, and no comments from reviewers were found on yours",
         )),
     }
 }

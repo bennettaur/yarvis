@@ -1,7 +1,7 @@
 import SwiftUI
 import YarvisClient
 
-/// The repo's own yes/no checks, answered by the decision model. Below the
+/// The repo's yes/no checks, answered by the decision model. Below the
 /// report, because the answers are advice on trial: they never reach the
 /// report or its verdict. A repo with no checks shows nothing.
 struct ReviewDecisionChecks: View {
@@ -18,16 +18,22 @@ struct ReviewDecisionChecks: View {
     }
 
     private func card(_ state: DecisionChecksState) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        // Built once, since the links make these sets anew on every read.
+        let changed = links.changed
+        let anyFile = changed.union(links.tree)
+        return VStack(alignment: .leading, spacing: 8) {
             header(state)
-            Text("This repo's own yes/no checks, answered by the decision model from each file's diff. They don't change the report or its verdict."
+            Text("This repo's yes/no checks, answered by the decision model from each file's diff, or from the code cited for a claim. They don't change the report or its verdict."
                 + (state.resultModel.map { " Judged by \($0)." } ?? ""))
                 .font(.caption).foregroundStyle(.secondary)
             if !state.modelReady {
                 Text("No decision model is set up. Choose one in Settings → Tools & MCP to run these.")
                     .font(.caption).foregroundStyle(.orange)
             }
-            ForEach(state.checks, id: \.name) { row($0) }
+            ForEach(state.checks, id: \.name) { check in
+                // A claim can cite a file the PR doesn't change.
+                row(check, canOpen: check.asksAbout == "claims" ? anyFile : changed)
+            }
             if state.run?.status == "failed" {
                 ReviewErrorText("The last run failed: \(state.run?.error ?? "")")
             } else if state.run?.status == "cancelled" {
@@ -66,7 +72,7 @@ struct ReviewDecisionChecks: View {
         .controlSize(.small)
     }
 
-    private func row(_ check: DecisionChecksState.Check) -> some View {
+    private func row(_ check: DecisionChecksState.Check, canOpen: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(check.name).help(check.question)
@@ -77,20 +83,25 @@ struct ReviewDecisionChecks: View {
                 }
             }
             if let result = check.result {
-                let coverage = decisionCheckCoverage(result)
+                let coverage = decisionCheckCoverage(result, asksAbout: check.asksAbout)
                 if !coverage.isEmpty { Text(coverage).font(.caption).foregroundStyle(.secondary) }
-                ForEach(result.files, id: \.path) { file in
+                // By position, since two claims can cite one line.
+                ForEach(Array(result.files.enumerated()), id: \.offset) { _, file in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Chip(decisionCheckChip(file.status))
-                            // Always a changed file, unless the PR has moved on since.
-                            ReviewPathLink(path: file.path, canOpen: links.isChanged(file.path)) { links.open(file.path) }
+                            if !file.path.isEmpty {
+                                ReviewPathLink(path: file.path, line: file.line, canOpen: canOpen.contains(file.path)) {
+                                    links.open(file.path, line: file.line)
+                                }
+                            }
                             if let probability = file.probability {
                                 Text("\(Int((probability * 100).rounded()))%")
-                                    .help("How likely the model thinks this breaks the rule")
+                                    .help(decisionCheckProbabilityHelp(asksAbout: check.asksAbout))
                             }
                         }
                         // Model-written, so plain text.
+                        if let claim = file.claim { Text(verbatim: claim).textSelection(.enabled) }
                         if let note = file.note { Text(verbatim: note).foregroundStyle(.secondary).textSelection(.enabled) }
                     }
                     .font(.caption)

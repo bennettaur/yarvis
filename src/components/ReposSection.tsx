@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
+  type BuiltInDecisionCheck,
   type CreateRepoInput,
   checkEnvTemplate,
   createRepo,
+  type DecisionCheck,
   deleteRepo,
   type EnvTemplateWarning,
   type GithubIdentity,
+  listBuiltInDecisionChecks,
   listRepos,
   PLAYBOOK_FIELDS,
   PLAYBOOK_MAX_CHARS,
@@ -29,11 +32,9 @@ import {
   type BuilderIsolation,
 } from "../lib/settings";
 
-interface DecisionCheckDraft {
-  name: string;
-  question: string;
-  /** One glob per line. */
-  paths: string;
+interface DecisionCheckDraft extends DecisionCheck {
+  /** A built-in switched off in this form, kept so switching it back on loses nothing. */
+  off?: boolean;
 }
 
 interface Draft {
@@ -125,7 +126,7 @@ function draftFromRepo(r: Repo): Draft {
     jiraProjectKey: t?.provider === "jira" ? t.projectKey : "",
     playbooks: playbookDraft(r.playbooks),
     verificationChecks: r.verificationChecks,
-    decisionChecks: (r.decisionChecks ?? []).map((c) => ({ ...c, paths: c.paths.join("\n") })),
+    decisionChecks: r.decisionChecks ?? [],
     githubIdentity: r.githubIdentity ?? "user",
     minBuilderIsolation: r.minBuilderIsolation ?? "",
     containerBuilds: r.containerBuilds ?? false,
@@ -248,7 +249,7 @@ export default function ReposSection() {
         tracker: tracker.tracker,
         playbooks: draft.playbooks,
         verificationChecks: draft.verificationChecks,
-        decisionChecks: draft.decisionChecks.map((c) => ({ ...c, paths: c.paths.split("\n") })),
+        decisionChecks: draft.decisionChecks.filter((c) => !c.off).map(({ off: _, ...c }) => c),
         envTemplate: draft.envTemplate.trim() || null,
         envPath: draft.envPath.trim() || null,
         envTtlMinutes: envTtl ? Number(envTtl) : null,
@@ -803,7 +804,10 @@ function VerificationChecks({
   );
 }
 
-/** The repo's own yes/no checks, which the decision model answers from the Verification tab. */
+const CHECK_INPUT_CLASS =
+  "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
+
+/** The repo's yes/no checks, which the decision model answers from the Verification tab. */
 function DecisionChecksEditor({
   checks,
   onChange,
@@ -813,8 +817,6 @@ function DecisionChecksEditor({
 }) {
   const edit = (index: number, change: Partial<DecisionCheckDraft>) =>
     onChange(checks.map((c, i) => (i === index ? { ...c, ...change } : c)));
-  const inputClass =
-    "w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1.5 text-sm outline-none focus:border-zinc-500";
   return (
     <div className="mt-4">
       <div className="mb-1 text-xs font-medium uppercase tracking-wide text-zinc-500">
@@ -822,59 +824,199 @@ function DecisionChecksEditor({
       </div>
       <p className="mb-2 text-xs text-zinc-500">
         Yes/no questions the decision model answers about a PR, one changed file at a time, when you
-        run them from its Verification tab. "Yes" means the change breaks the rule. They don't
-        affect the verification report. A cloud decision model is sent the changed code.
+        run them from its Verification tab. Each is asked about every changed file, so say in the
+        question which files it is about. Images, fonts, media and lockfiles are skipped, except
+        that Malicious intent reads lockfiles. "Yes" means the change breaks the rule. They don't
+        affect the verification report. A cloud decision model is sent the changed code. Claims
+        match the code is asked one claim at a time instead, and also sends the claims, the claim
+        ledger's reasons, and the code and tests cited for them, which the PR may not have changed.
       </p>
+      <BuiltInChecks checks={checks} onChange={onChange} />
       <div className="space-y-3">
-        {checks.map((check, i) => (
-          <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: a check has no id, and its name changes as it is typed
-            key={i}
-            className="space-y-2 rounded-md border border-zinc-800 p-2"
-          >
-            <div className="flex gap-2">
-              <input
-                aria-label="Check name"
-                value={check.name}
-                placeholder="No tokens in logs"
-                onChange={(e) => edit(i, { name: e.target.value })}
-                className={inputClass}
+        {checks.map((check, i) =>
+          check.builtin ? null : (
+            <div
+              // biome-ignore lint/suspicious/noArrayIndexKey: a check has no id, and its name changes as it is typed
+              key={i}
+              className="space-y-2 rounded-md border border-zinc-800 p-2"
+            >
+              <div className="flex gap-2">
+                <input
+                  aria-label="Check name"
+                  value={check.name}
+                  placeholder="No tokens in logs"
+                  onChange={(e) => edit(i, { name: e.target.value })}
+                  className={CHECK_INPUT_CLASS}
+                />
+                <button
+                  type="button"
+                  onClick={() => onChange(checks.filter((_, other) => other !== i))}
+                  className="shrink-0 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800"
+                >
+                  Remove
+                </button>
+              </div>
+              <textarea
+                aria-label="Question"
+                value={check.question}
+                rows={2}
+                placeholder="Does this change write an access token or password to a log?"
+                onChange={(e) => edit(i, { question: e.target.value })}
+                className={CHECK_INPUT_CLASS}
               />
-              <button
-                type="button"
-                onClick={() => onChange(checks.filter((_, other) => other !== i))}
-                className="shrink-0 rounded-md border border-zinc-700 px-2 text-xs text-zinc-300 hover:bg-zinc-800"
-              >
-                Remove
-              </button>
             </div>
-            <textarea
-              aria-label="Question"
-              value={check.question}
-              rows={2}
-              placeholder="Does this change write an access token or password to a log?"
-              onChange={(e) => edit(i, { question: e.target.value })}
-              className={inputClass}
-            />
-            <textarea
-              aria-label="Paths"
-              value={check.paths}
-              rows={2}
-              placeholder={"One pattern per line, e.g. src/**/*.ts. Blank covers every file."}
-              onChange={(e) => edit(i, { paths: e.target.value })}
-              className={`${inputClass} font-mono`}
-            />
-          </div>
-        ))}
+          ),
+        )}
       </div>
       <button
         type="button"
-        onClick={() => onChange([...checks, { name: "", question: "", paths: "" }])}
+        onClick={() => onChange([...checks, { name: "", question: "" }])}
         className="mt-2 rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
       >
         Add check
       </button>
     </div>
+  );
+}
+
+/** The checks Yarvis ships, each with a switch, and with what can be changed once it is on. */
+function BuiltInChecks({
+  checks,
+  onChange,
+}: {
+  checks: DecisionCheckDraft[];
+  onChange: (checks: DecisionCheckDraft[]) => void;
+}) {
+  const [shipped, setShipped] = useState<BuiltInDecisionCheck[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let gone = false;
+    listBuiltInDecisionChecks()
+      .then((list) => !gone && setShipped(list))
+      .catch((e) => !gone && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      gone = true;
+    };
+  }, []);
+
+  const edit = (id: string, change: Partial<DecisionCheckDraft>) =>
+    onChange(checks.map((c) => (c.builtin === id ? { ...c, ...change } : c)));
+  const toggle = (id: string, name: string, draft: DecisionCheckDraft | undefined) =>
+    draft
+      ? edit(id, { off: !draft.off })
+      : onChange([...checks, { builtin: id, name, question: "" }]);
+  // Turned on by a newer Yarvis. A save has to keep it, so it is shown too.
+  const unknown = shipped
+    ? checks.filter((c) => c.builtin && !shipped.some((s) => s.id === c.builtin))
+    : [];
+
+  return (
+    <div className="mb-3 space-y-2">
+      {error && <p className="text-xs text-red-400">Couldn't load the built-in checks: {error}</p>}
+      {(shipped ?? []).map(({ id, name, description, definition }) => {
+        const draft = checks.find((c) => c.builtin === id);
+        const on = draft !== undefined && !draft.off;
+        const hasEdits = draft?.definition !== undefined;
+        return (
+          <div key={id} className="space-y-2 rounded-md border border-zinc-800 p-2">
+            <BuiltInSwitch
+              name={name}
+              description={description}
+              on={on}
+              onToggle={() => toggle(id, name, draft)}
+            />
+            {draft?.off && hasEdits && (
+              <OffNote>Saving with this off removes your edits to it.</OffNote>
+            )}
+            {on && definition !== null && (
+              <div>
+                <Labeled label={definition.label}>
+                  <textarea
+                    aria-label={`${name}: ${definition.label}`}
+                    value={draft.definition ?? definition.text}
+                    rows={6}
+                    placeholder="Blank uses Yarvis's definition."
+                    onChange={(e) => edit(id, { definition: e.target.value })}
+                    className={CHECK_INPUT_CLASS}
+                  />
+                </Labeled>
+                {draft.definition !== undefined && (
+                  <ResetButton
+                    label="Use Yarvis's definition"
+                    onClick={() => edit(id, { definition: undefined })}
+                  />
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
+      {unknown.map((check) => (
+        <div key={check.builtin} className="rounded-md border border-zinc-800 p-2">
+          <BuiltInSwitch
+            name={check.name}
+            description="Added by a newer version of Yarvis. This version uses the wording saved with it."
+            on={!check.off}
+            onToggle={() => edit(check.builtin!, { off: !check.off })}
+          />
+          {check.off && (
+            <OffNote>
+              Once you save with this off, this version of Yarvis can't turn it back on.
+            </OffNote>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BuiltInSwitch({
+  name,
+  description,
+  on,
+  onToggle,
+}: {
+  name: string;
+  description: string;
+  on: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <label className="flex items-start gap-2 text-sm text-zinc-300">
+      <input
+        type="checkbox"
+        role="switch"
+        aria-label={name}
+        aria-checked={on}
+        checked={on}
+        onChange={onToggle}
+        className="mt-0.5 h-4 w-4 rounded border-zinc-600 bg-zinc-800 accent-indigo-600"
+      />
+      <span>
+        {name}
+        <span className="mt-0.5 block text-xs text-zinc-500">{description}</span>
+      </span>
+    </label>
+  );
+}
+
+function OffNote({ children }: { children: React.ReactNode }) {
+  return (
+    <p role="status" className="mt-1 pl-6 text-xs text-amber-400">
+      {children}
+    </p>
+  );
+}
+
+function ResetButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="text-xs text-indigo-400 hover:text-indigo-300"
+    >
+      {label}
+    </button>
   );
 }
 

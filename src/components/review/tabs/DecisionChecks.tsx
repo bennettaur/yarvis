@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { cancelAgentRun } from "../../../lib/agentRuns";
+import type { DecisionCheckSubject } from "../../../lib/repos";
 import type { ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
 import {
   type DecisionCheckResult,
@@ -25,8 +26,8 @@ function StatusChip({ status }: { status: DecisionCheckStatus }) {
   return <span className={`shrink-0 rounded border px-1.5 text-[11px] ${className}`}>{label}</span>;
 }
 
-/** Which files the answer covers, for what the file list doesn't show. */
-function coverage(result: DecisionCheckResult): string {
+/** Which files or claims the answer covers, for what their list doesn't show. */
+function coverage(result: DecisionCheckResult, asksAbout: DecisionCheckSubject): string {
   const { files, passedFiles, skippedBinary, skippedLockfiles } = result;
   const parts = [];
   if (passedFiles > 0) parts.push(`${passedFiles} passed`);
@@ -34,26 +35,30 @@ function coverage(result: DecisionCheckResult): string {
   if (skippedLockfiles > 0) {
     parts.push(`${skippedLockfiles} ${skippedLockfiles === 1 ? "lockfile" : "lockfiles"} skipped`);
   }
+  if (asksAbout === "claims") return parts.length === 0 ? "" : `Claims: ${parts.join(", ")}.`;
   const nothingJudged = files.length + passedFiles === 0;
-  if (parts.length === 0) return nothingJudged ? "No changed file matches its paths." : "";
+  if (parts.length === 0) return nothingJudged ? "No changed file was judged." : "";
   return `Files: ${parts.join(", ")}${nothingJudged ? ", so nothing was judged" : ""}.`;
 }
 
 /**
- * The repo's own yes/no checks, answered by the decision model. Its own card
+ * The repo's yes/no checks, answered by the decision model. Its own card
  * below the report, because the answers are advice on trial: they never reach
  * the report or its verdict. A repo with no checks shows nothing.
  */
 export default function DecisionChecks({
   workspaceId,
   pr,
+  claimsResult,
   onOpen,
 }: {
   workspaceId: string;
   pr: ReviewWorkspacePr;
+  /** `claimsResultKey` of the PR's checklist. */
+  claimsResult: string;
   onOpen: OpenLocation;
 }) {
-  const { data, error, refresh } = useDecisionChecks(workspaceId, pr.id);
+  const { data, error, refresh } = useDecisionChecks(workspaceId, pr.id, claimsResult);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const run = data?.run ?? null;
@@ -144,8 +149,8 @@ export default function DecisionChecks({
         </span>
       </div>
       <p className="text-xs text-zinc-500">
-        This repo's own yes/no checks, answered by the decision model from each file's diff. They
-        don't change the report or its verdict.
+        This repo's yes/no checks, answered by the decision model from each file's diff, or from the
+        code cited for a claim. They don't change the report or its verdict.
         {data.resultModel && ` Judged by ${data.resultModel}.`}
       </p>
       {!data.modelReady && (
@@ -154,7 +159,7 @@ export default function DecisionChecks({
         </p>
       )}
       <ul className="divide-y divide-zinc-800/60">
-        {data.checks.map(({ name, question, result }) => (
+        {data.checks.map(({ name, question, asksAbout, result }) => (
           <li key={name} className="py-1.5">
             <div className="flex items-center gap-2">
               <span className="min-w-0 truncate text-zinc-200" title={question}>
@@ -168,20 +173,30 @@ export default function DecisionChecks({
             </div>
             {result && (
               <>
-                <p className="text-[11px] text-zinc-500">{coverage(result)}</p>
+                <p className="text-[11px] text-zinc-500">{coverage(result, asksAbout)}</p>
                 <ul className="ml-3 space-y-1">
                   {result.files.map((f) => (
-                    <li key={f.path} className="text-xs text-zinc-400">
+                    <li
+                      key={`${f.path}:${f.line}:${f.claim}:${f.note}`}
+                      className="text-xs text-zinc-400"
+                    >
                       <span className="flex flex-wrap items-center gap-1.5">
                         <StatusChip status={f.status} />
-                        <Location path={f.path} onOpen={onOpen} />
+                        <Location path={f.path} line={f.line} onOpen={onOpen} />
                         {f.probability !== null && (
-                          <span title="How likely the model thinks this breaks the rule">
+                          <span
+                            title={
+                              asksAbout === "claims"
+                                ? "How likely the model thinks the code doesn't support this claim"
+                                : "How likely the model thinks this breaks the rule"
+                            }
+                          >
                             {Math.round(f.probability * 100)}%
                           </span>
                         )}
                       </span>
                       {/* Model-written, so shown as plain text. */}
+                      {f.claim && <p className="text-zinc-300">{f.claim}</p>}
                       {f.note && <p>{f.note}</p>}
                     </li>
                   ))}

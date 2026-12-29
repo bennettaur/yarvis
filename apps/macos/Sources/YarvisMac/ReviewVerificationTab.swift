@@ -123,7 +123,6 @@ final class ReviewVerificationModel: ReviewTabModel {
         }
         loadFeedback()
         loadMutation()
-        loadDecisionChecks()
     }
 
     private func loadFeedback() {
@@ -527,6 +526,7 @@ struct ReviewVerificationTab: View {
         .onChange(of: "\(context.setupKey):\(pr.pr.status):\(pr.pr.worktreeStatus)") { model.claimTestsMayRunChanged() }
         .recordsViewed(context, runIds: shownVerificationRuns(checklist?.items ?? []))
         .onChange(of: draftsKey(headSha: pr.pr.headSha, checklist: pr.checklist.value), initial: true) { pr.loadDrafts() }
+        .onChange(of: claimsResultKey(pr.checklist.value), initial: true) { model.loadDecisionChecks() }
         .reviewPoll(context, while: anyRunning) { pr.loadChecklist(force: true) }
         .reviewPoll(context, while: mutationRunning) { model.loadMutation() }
         .reviewPoll(context, while: model.decisionChecks?.run?.status == "running") { model.loadDecisionChecks() }

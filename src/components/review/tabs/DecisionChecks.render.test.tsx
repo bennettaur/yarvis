@@ -38,6 +38,7 @@ const state = (
   checks: results.map((r, i) => ({
     name: `Check ${i + 1}`,
     question: "Any?",
+    asksAbout: "changedFiles",
     result: r,
   })),
   resultHeadSha: HEAD,
@@ -94,7 +95,11 @@ async function mount(next: DecisionChecksState, opened: string[] = []) {
     createElement(DecisionChecks, {
       workspaceId: "ws",
       pr,
-      onOpen: { open: (path) => opened.push(path), canOpen: () => true },
+      claimsResult: "",
+      onOpen: {
+        open: (path, line) => opened.push(line ? `${path}:${line}` : path),
+        canOpen: () => true,
+      },
     }),
   );
   unmount = view.unmount;
@@ -142,20 +147,20 @@ describe("DecisionChecks", () => {
     await waitFor(() => host.querySelectorAll("li").length > 0, "the checks");
     const rows = [...host.querySelectorAll("section > ul > li")].map((li) => li.textContent);
     expect(rows[0]).toContain("Failed");
-    expect(rows[0]).toContain("93%");
+    expect(host.querySelector('[title*="breaks the rule"]')?.textContent).toBe("93%");
     expect(rows[0]).toContain("Logs the token.");
     expect(rows[1]).toContain("Unsure");
     expect(rows[2]).toContain("Not judged");
     expect(rows[2]).toContain("too big");
     expect(rows[3]).toContain("Passed");
     expect(rows[3]).toContain("2 passed, 1 binary skipped");
-    expect(rows[4]).toContain("No changed file matches its paths.");
+    expect(rows[4]).toContain("No changed file was judged.");
     button(host, "src/a.ts")?.click();
     expect(opened).toEqual(["src/a.ts"]);
   });
 
   it("says how many lockfiles were skipped, and why a file wasn't judged", async () => {
-    const note = "the decision model stopped answering before this file's turn";
+    const note = "the decision model stopped answering before its turn";
     const file = { path: "src/a.ts", status: "notJudged" as const, probability: null, note };
     const host = await mount(
       state([
@@ -170,6 +175,49 @@ describe("DecisionChecks", () => {
     expect(rows[1]).toContain("Files: 1 lockfile skipped, so nothing was judged.");
     expect(rows[2]).toContain(note);
     expect(rows[2]).not.toContain("Files:");
+  });
+
+  it("shows a claim's words, its cited line and the reason", async () => {
+    const opened: string[] = [];
+    const claim = { status: "failed" as const, probability: null, note: "It only logs." };
+    const nothing = { path: "", status: "notJudged" as const, probability: null };
+    const results = [
+      result({
+        status: "failed",
+        passedFiles: 1,
+        files: [
+          {
+            ...claim,
+            path: "src/a.ts",
+            line: 4,
+            claim: "Retries a failed call",
+            probability: 0.9,
+          },
+          { ...claim, path: "src/a.ts", line: 4, claim: "Gives up after three tries" },
+        ],
+      }),
+      result({
+        status: "notJudged",
+        passedFiles: 0,
+        files: [{ ...nothing, note: "run the Claim ledger check first" }],
+      }),
+    ];
+    const next = state(results);
+    for (const check of next.checks) check.asksAbout = "claims";
+    const host = await mount(next, opened);
+    await waitFor(() => host.querySelectorAll("li").length > 0, "the checks");
+    const rows = [...host.querySelectorAll("section > ul > li")].map((li) => li.textContent);
+    expect(rows[0]).toContain("Claims: 1 passed.");
+    expect(rows[0]).toContain("Retries a failed call");
+    expect(rows[0]).toContain("Gives up after three tries");
+    expect(rows[0]).toContain("It only logs.");
+    expect(host.querySelector('[title*="support this claim"]')?.textContent).toBe("90%");
+    expect(rows[1]).toContain("Not judged");
+    expect(rows[1]).toContain("run the Claim ledger check first");
+    expect(rows[1]).not.toContain("No changed file");
+    expect(rows[1]).not.toContain("Claims:");
+    button(host, "src/a.ts:4")?.click();
+    expect(opened).toEqual(["src/a.ts:4"]);
   });
 
   it("marks answers from an older head", async () => {

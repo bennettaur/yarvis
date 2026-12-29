@@ -5,7 +5,7 @@
 //! told which PR, repo or file a problem was in, and one that names any of the
 //! period's is dropped before it is saved.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use schemars::JsonSchema;
@@ -17,7 +17,7 @@ use uuid::Uuid;
 use yarvis_agent_cli::args::RunPolicy;
 use yarvis_db::Timestamp;
 
-use super::numbers::{MIN_ANSWERS, Outcome, ReportNumbers};
+use super::numbers::{Outcome, ReportNumbers};
 use super::redact::redact;
 use crate::AppState;
 use crate::features::agent_runs::service::{
@@ -29,6 +29,7 @@ use crate::features::improvements::service::{
 };
 use crate::features::issues::service::sanitize_issue_text;
 use crate::features::issues::tools::YARVIS_REPO;
+use crate::features::reflections::gather::{COMMENT_CHARS, MAX_COMMENTS_PER_PR, clip};
 use crate::features::web::extract::{single_line, strip_invisible};
 
 pub const SUGGESTION_RUN_KIND: &str = "report-suggestions";
@@ -44,8 +45,9 @@ The data below is what those checks raised over a period, and what the user did 
 \"real\" means the user agreed or acted on it, \"rejected\" that they said it was wrong or not worth \
 raising, \"ignored\" that they saw it and did nothing, \"notOpened\" and \"unknown\" say nothing about \
 its quality. It also has how often they agreed with the checks' judgements, the reasons they wrote, \
-and the comments they left on code where no problem was shown. Such a comment may be a problem the \
-checks missed, or only a question or a matter of taste. \
+and the comments they left on code where no problem was shown. The comments other people and bots \
+left on the user's own pull requests where no problem was shown are listed apart. Such a comment may \
+be a problem the checks missed, or only a question or a matter of taste. \
 In those, [link], [person] and [file] stand for what was taken out.
 
 Suggest changes to Yarvis's checks, to what they are told to look for, or to how their results are \
@@ -76,7 +78,7 @@ pub struct SuggestionAnswer {
 /// The numbers as the model reads them, each entry under an id. PRs are
 /// numbered, so it sees which problems share one without learning its name.
 fn material(numbers: &ReportNumbers) -> Value {
-    let pr_number = |label: &str| numbers.prs.iter().position(|p| p.label == label);
+    let pr_number = |label: &str| numbers.all_prs().position(|p| p.label == label);
     let problems: Vec<Value> = (numbers.items.iter().enumerate())
         .map(|(i, item)| {
             json!({
@@ -122,11 +124,30 @@ fn material(numbers: &ReportNumbers) -> Value {
             })
         })
         .collect();
+    let mut on_pr: HashMap<&str, usize> = HashMap::new();
+    let reviewers: Vec<Value> = (numbers.reviewers_found.iter().enumerate())
+        .map(|(i, f)| (i, f, redact(&strip_invisible(&f.comment).text).text))
+        .filter(|(_, _, text)| !text.is_empty())
+        .filter(|(_, f, _)| {
+            let sent = on_pr.entry(&f.pr).or_default();
+            *sent += 1;
+            *sent <= MAX_COMMENTS_PER_PR
+        })
+        .map(|(i, f, text)| (i, f, clip(&text, COMMENT_CHARS)))
+        .map(|(i, f, text)| {
+            json!({
+                "id": format!("o{i}"),
+                "comment": text,
+                "pr": pr_number(&f.pr),
+            })
+        })
+        .collect();
     json!({
         "problems": problems,
         "judgements": judgements,
         "reasons": reasons,
         "commentsWithNoProblemShown": comments,
+        "reviewersCommentsWithNoProblemShown": reviewers,
         "checksThatRaisedNothing": numbers.silent_checks,
     })
 }
@@ -144,6 +165,7 @@ fn sent_ids(numbers: &ReportNumbers) -> HashSet<String> {
         "judgements",
         "reasons",
         "commentsWithNoProblemShown",
+        "reviewersCommentsWithNoProblemShown",
     ];
     lists
         .into_iter()
@@ -162,6 +184,7 @@ fn evidence_text(numbers: &ReportNumbers, ids: &[String]) -> Option<String> {
     let mut judgements = Vec::new();
     let mut reasons = 0;
     let mut comments = 0;
+    let mut reviewers = 0;
     for id in ids.iter().collect::<BTreeSet<_>>() {
         if !sent.contains(id) {
             return None;
@@ -200,6 +223,10 @@ fn evidence_text(numbers: &ReportNumbers, ids: &[String]) -> Option<String> {
                 prs.insert(numbers.missed.get(index)?.pr.as_str());
                 comments += 1;
             }
+            "o" => {
+                prs.insert(numbers.reviewers_found.get(index)?.pr.as_str());
+                reviewers += 1;
+            }
             _ => return None,
         }
     }
@@ -213,6 +240,12 @@ fn evidence_text(numbers: &ReportNumbers, ids: &[String]) -> Option<String> {
     if comments > 0 {
         let s = if comments == 1 { "" } else { "s" };
         parts.push(format!("{comments} comment{s} where nothing was shown"));
+    }
+    if reviewers > 0 {
+        let s = if reviewers == 1 { "" } else { "s" };
+        parts.push(format!(
+            "{reviewers} reviewer comment{s} where nothing was shown"
+        ));
     }
     if !prs.is_empty() {
         let s = if prs.len() == 1 { "" } else { "s" };
@@ -301,12 +334,14 @@ fn names_in_path(path: &str) -> Vec<String> {
     let telling = folders.split('/').chain([stem]);
     [path, file]
         .into_iter()
-        .chain(telling.filter(|n| parts(n).len() > 1))
+        .chain(telling)
+        // "and/or" reads as a path, and its last word is in most sentences.
+        .filter(|name| parts(name).len() > 1)
         .map(str::to_string)
         .collect()
 }
 
-/// The names in one of the user's comments. Its fenced code gives none: the
+/// The names in a PR comment. Its fenced code gives none: the
 /// model never sees it, and its words would hold back too much.
 fn names_in_comment(comment: &str) -> Vec<String> {
     let redacted = redact(comment);
@@ -326,7 +361,7 @@ fn names_in_comment(comment: &str) -> Vec<String> {
 /// Yarvis's own are public.
 fn private_names(numbers: &ReportNumbers) -> HashSet<String> {
     let mut names: Vec<String> = Vec::new();
-    for pr in &numbers.prs {
+    for pr in numbers.all_prs() {
         let (owner, others) = match &pr.target {
             AttentionNavTarget::Pr { owner, repo, .. } => {
                 if (owner.as_str(), repo.as_str()) == YARVIS_REPO {
@@ -351,6 +386,12 @@ fn private_names(numbers: &ReportNumbers) -> HashSet<String> {
         for missed in numbers.missed.iter().filter(|m| m.pr == pr.label) {
             names.extend(names_in_path(&missed.path));
             names.extend(names_in_comment(&missed.comment));
+        }
+        let found = numbers.reviewers_found.iter();
+        for found in found.filter(|f| f.pr == pr.label) {
+            names.push(found.author.clone());
+            names.extend(names_in_path(&found.path));
+            names.extend(names_in_comment(&found.comment));
         }
         let reasons = numbers.reasons.iter().filter(|r| r.pr == pr.label);
         let written = reasons.flat_map(|r| [r.title.as_str(), r.reason.as_str()]);
@@ -607,7 +648,7 @@ pub async fn settle_suggestions(db: &PgPool, report_id: Uuid) -> sqlx::Result<()
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SuggestionState {
-    /// Under [`MIN_ANSWERS`], so nothing was asked.
+    /// Too little to go on, so nothing was asked.
     TooFewAnswers,
     Running,
     /// Not started, or it ended without an answer; the user can try again.
@@ -647,7 +688,7 @@ pub async fn get_suggestions(db: &PgPool, report_id: Uuid) -> sqlx::Result<Repor
     };
     let state = if run.suggested_at.is_some() {
         SuggestionState::Done
-    } else if run.numbers.answers() < MIN_ANSWERS {
+    } else if !run.numbers.is_enough_for_suggestions() {
         SuggestionState::TooFewAnswers
     } else if run.suggestion_error.is_none() && is_running {
         SuggestionState::Running
@@ -680,7 +721,7 @@ pub async fn get_suggestions(db: &PgPool, report_id: Uuid) -> sqlx::Result<Repor
 
 #[cfg(test)]
 mod tests {
-    use super::super::missed::MissedComment;
+    use super::super::missed::{MissedComment, ReviewerComment};
     use super::super::numbers::{Agreement, CheckTally, ReportItem, ReportPr, WrittenReason};
     use super::*;
 
@@ -748,6 +789,14 @@ mod tests {
                 line: Some(9),
                 comment: "round_half_even is wrong for refunds".into(),
             }],
+            own_prs: vec![pr("globex", "pay-desk")],
+            reviewers_found: vec![ReviewerComment {
+                pr: "globex/pay-desk#7".into(),
+                author: "hubot".into(),
+                path: "app/PayStub.rb".into(),
+                line: Some(3),
+                comment: "net_to_gross drops the cents".into(),
+            }],
             comments_unread: Vec::new(),
             accounts_unread: Vec::new(),
         }
@@ -785,7 +834,17 @@ mod tests {
         assert_eq!(options.policy.tools, Some(Vec::new()));
         assert!(options.prompt.contains("Retry drops the last item"));
         assert!(options.prompt.contains("is wrong for refunds"));
-        for name in ["acme", "billing", "LedgerSync", "TaxTable"] {
+        assert!(options.prompt.contains("drops the cents"));
+        for name in [
+            "acme",
+            "billing",
+            "LedgerSync",
+            "TaxTable",
+            "globex",
+            "pay-desk",
+            "hubot",
+            "PayStub",
+        ] {
             assert!(!options.prompt.contains(name), "{name}");
         }
     }
@@ -804,8 +863,13 @@ mod tests {
             text(&["m0"]).as_deref(),
             Some("1 comment where nothing was shown; on 1 PR")
         );
+        assert_eq!(
+            text(&["o0"]).as_deref(),
+            Some("1 reviewer comment where nothing was shown; on 1 PR")
+        );
         for unknown in [
             &["m1"] as &[&str],
+            &["o1"],
             &[],
             &["p0", "p9"],
             &["x1"],
@@ -835,6 +899,10 @@ mod tests {
             "Skip retries in the ledger sync.",
             "Check the tax table.",
             "Check RoundHalfEven.",
+            "Check the pay desk.",
+            "Check the pay stub.",
+            "Check NetToGross.",
+            "Do what Hubot does.",
         ] {
             assert!(!is_kept(&numbers(), change), "{change}");
         }
@@ -963,5 +1031,33 @@ mod tests {
             over_limit: 1,
         };
         assert_eq!(left_out, expected);
+    }
+
+    #[test]
+    fn a_review_bots_markup_holds_back_no_ordinary_words() {
+        let mut numbers = numbers();
+        numbers.reviewers_found[0].comment = "<details><summary>Fix and/or test</summary>\n\
+            See <a href=\"https://bot.example/x\">a guide</a>. N/A</details><!-- secret -->"
+            .into();
+        assert!(!prompt(&numbers).contains("secret"));
+        assert!(is_kept(
+            &numbers,
+            "Give a summary and details, or show a false alarm once."
+        ));
+    }
+
+    #[test]
+    fn a_pr_with_many_long_comments_sends_only_some_of_them_cut_short() {
+        let mut numbers = numbers();
+        numbers.reviewers_found[0].comment = "word ".repeat(1000);
+        let one = numbers.reviewers_found[0].clone();
+        numbers.reviewers_found = vec![one; MAX_COMMENTS_PER_PR + 5];
+        let material = material(&numbers);
+        let sent = material["reviewersCommentsWithNoProblemShown"]
+            .as_array()
+            .unwrap();
+        assert_eq!(sent.len(), MAX_COMMENTS_PER_PR);
+        let text = sent[0]["comment"].as_str().unwrap();
+        assert!(text.chars().count() <= COMMENT_CHARS + 1);
     }
 }

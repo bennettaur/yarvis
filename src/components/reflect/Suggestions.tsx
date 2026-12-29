@@ -64,7 +64,10 @@ export default function Suggestions({
     <div className="space-y-2">
       {state === "running" && <LoadingIndicator label="Looking for improvements…" />}
       {state === "tooFewAnswers" && (
-        <p className="text-zinc-500">Not enough answers to suggest anything. It takes 10.</p>
+        <p className="text-zinc-500">
+          Not enough to suggest anything. It takes 10 answers or comments from reviewers on your
+          PRs.
+        </p>
       )}
       {state === "done" && items.length === 0 && (
         <p className="text-zinc-500">Nothing new to suggest.</p>

@@ -10,6 +10,13 @@ static LINK: LazyLock<Regex> =
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| pattern(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"));
 /// Azure writes a mention as `@<id>`.
 static MENTION: LazyLock<Regex> = LazyLock::new(|| pattern(r"@<[^>\n]+>|@\w[\w-]*(?:/[\w.-]+)*"));
+static HTML_COMMENT: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?s)<!--.*?(?:-->|\z)"));
+/// The tags review bots format with. Not any `<Word>`, which can be a type in code.
+static TAG: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(
+        r"(?i)</?(?:a|b|blockquote|br|code|del|details|div|em|h[1-6]|hr|i|img|ins|kbd|li|ol|p|picture|pre|source|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|ul)(?:\s[^<>]*)?/?>",
+    )
+});
 /// Anything with a slash in it, a name with an ending, or a dotfile.
 static FILE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(
@@ -31,9 +38,11 @@ pub struct Redacted {
 pub fn redact(comment: &str) -> Redacted {
     let mut places = Vec::new();
     let mut people = Vec::new();
-    let text = replace(&LINK, &without_code_blocks(comment), "[link]", &mut places);
+    let shown = HTML_COMMENT.replace_all(comment, "");
+    let text = replace(&LINK, &without_code_blocks(&shown), "[link]", &mut places);
     let text = replace(&EMAIL, &text, "[person]", &mut people);
     let text = replace(&MENTION, &text, "[person]", &mut people);
+    let text = TAG.replace_all(&text, "");
     let text = replace(&FILE, &text, "[file]", &mut places);
     for place in &mut places {
         if let Some((_, rest)) = place.split_once("://") {
@@ -97,6 +106,11 @@ mod tests {
                 "Like [file], [file] and [file]",
             ),
             ("Rounds down. Why?", "Rounds down. Why?"),
+            (
+                "<details><summary>Why</summary>It <a href=\"https://initech.example/a\">rounds</a><br/></details><!-- id: 4 -->",
+                "WhyIt rounds",
+            ),
+            ("Return Vec<LedgerSync>", "Return Vec<LedgerSync>"),
         ] {
             assert_eq!(redact(comment).text, text);
         }

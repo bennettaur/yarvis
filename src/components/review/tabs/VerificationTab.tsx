@@ -57,6 +57,7 @@ import {
   type ReportActions,
 } from "./ReportItemActions";
 import {
+  claimsResultKey,
   draftsKey,
   draftsPrefix,
   reportOf,
@@ -1077,7 +1078,12 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               claimProof={claimProof || undefined}
             />
           )}
-          <DecisionChecks workspaceId={workspaceId} pr={pr} onOpen={open} />
+          <DecisionChecks
+            workspaceId={workspaceId}
+            pr={pr}
+            claimsResult={claimsResultKey(checklist.data)}
+            onOpen={open}
+          />
         </div>
       </div>
       {/* Capped by the pane, not the window, so an open form never covers the whole report. */}

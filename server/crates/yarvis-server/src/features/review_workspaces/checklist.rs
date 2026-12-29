@@ -333,7 +333,7 @@ impl RunRow {
     }
 
     /// Whether its answer is about the PR as it is at `head`.
-    fn holds_at(&self, head: &str) -> bool {
+    pub(super) fn holds_at(&self, head: &str) -> bool {
         !self.story_outdated() && self.heads().iter().any(|h| h == head)
     }
 

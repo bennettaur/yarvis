@@ -128,13 +128,24 @@ export function useMutationTesting(
   );
 }
 
+/**
+ * The claim ledger's newest result, and whether it holds at the head. An answer
+ * about claims shows only while they are the newest, so this is part of the
+ * decision checks' key.
+ */
+export function claimsResultKey(checklist: VerificationChecklist | null): string {
+  const result = checklist?.items.find((i) => i.section === "claims")?.result;
+  return result ? `${result.id}${result.current ? "" : " old"}` : "";
+}
+
 /** The repo's decision checks and their newest answers on the PR. */
 export function useDecisionChecks(
   workspaceId: string,
   prId: string,
+  claimsResult: string,
 ): Resource<DecisionChecksState> {
   return useCachedResource(
-    `${reviewWorkspacePrefix(prId)}decision-checks`,
+    `${reviewWorkspacePrefix(prId)}decision-checks:${claimsResult}`,
     () => getDecisionChecks(workspaceId, prId),
     SIDECAR_FRESHNESS,
   );
