@@ -41,6 +41,8 @@ For the malicious-intent check it also writes `tripwires.md`, what
 `review_workspaces/tripwires.rs`'s fixed rules found in the diff, and adds that
 list to the check's answer itself, so the agent can't drop one.
 The rollout and external services checks start no agent when the change gives them nothing to look at (`review_workspaces/not_needed.rs`).
+They also start when Yarvis can't read part of the change, and external services
+always does for a PR from a fork.
 For the second opinion it writes the other checks' findings at the same head as
 `findings.md` and leaves out `pr.md`
 (`review_workspaces/verification/second_opinion.rs`). The agent answers by the

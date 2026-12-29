@@ -1944,6 +1944,31 @@ mod review_start_tools {
     }
 
     #[tokio::test]
+    async fn the_security_preset_runs_what_decides_whether_a_pr_is_safe_to_merge() {
+        let api = api_with(json!({})).await;
+        let starter = Arc::new(FakeStarter::default());
+        call(
+            start_deps(&api, starter.clone(), None),
+            "start_pr_verification_queue",
+            json!({ "pullRequests": [github_pr()], "preset": "security" }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            starter.started.lock().unwrap()[0].1,
+            [
+                ReportSection::Claims,
+                ReportSection::Risk,
+                ReportSection::Malice,
+                ReportSection::Security,
+                ReportSection::Rollout,
+                ReportSection::ExternalServices,
+                ReportSection::Tests
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn the_full_preset_leaves_out_the_second_opinion_which_cant_start_with_the_rest() {
         let api = api_with(json!({})).await;
         let starter = Arc::new(FakeStarter::default());
