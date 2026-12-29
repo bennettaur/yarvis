@@ -1,6 +1,11 @@
 package dev.yarvis.android.ui.terminal
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.ViewGroup
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +80,18 @@ fun TerminalScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val signedOut by rememberUpdatedState(onSignedOut)
     val isTeammate = PtyIds.isTeammate(sessionId)
+    val context = LocalContext.current
+    var page by remember { mutableStateOf<TerminalWebView?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    BackHandler(enabled = selecting) { page?.clearSelection() }
+    val paste = {
+        clipboardText(context)?.let { text ->
+            vm.onPaste()
+            page?.paste(text)
+        }
+        page?.clearSelection()
+        Unit
+    }
     LaunchedEffect(state.status) {
         if (state.status == TerminalStatus.SignedOut) signedOut()
     }
@@ -94,7 +112,17 @@ fun TerminalScreen(
             else -> Unit
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            TerminalPage(vm, state.fontSize, state.wordInput, serverSized = isTeammate)
+            TerminalPage(
+                vm,
+                state.fontSize,
+                state.wordInput,
+                serverSized = isTeammate,
+                onPage = {
+                    page = it
+                    selecting = false
+                },
+                onSelectingChange = { selecting = it },
+            )
         }
         when (val status = state.status) {
             is TerminalStatus.Exited -> Surface(tonalElevation = 4.dp, modifier = Modifier.fillMaxWidth()) {
@@ -113,7 +141,43 @@ fun TerminalScreen(
             is TerminalStatus.Failed -> Banner(status.message, error = true, action = "Retry" to vm::retry)
             else -> Unit
         }
-        ExtraKeys(state.ctrlArmed, state.wordInput, onKey = vm::press, onCtrl = vm::toggleCtrl, onWordInput = vm::toggleWordInput)
+        // In the same place and at the same height, since a resize would redraw what is being selected.
+        if (selecting) {
+            SelectionKeys(
+                onCopy = { page?.copySelection() },
+                onPaste = paste,
+                onSelectAll = { page?.selectAll() },
+                onCancel = { page?.clearSelection() },
+            )
+        } else {
+            ExtraKeys(
+                state.ctrlArmed,
+                state.wordInput,
+                onKey = vm::press,
+                onCtrl = vm::toggleCtrl,
+                onPaste = paste,
+                onWordInput = vm::toggleWordInput,
+            )
+        }
+    }
+}
+
+private fun clipboardText(context: Context): String? =
+    context.getSystemService(ClipboardManager::class.java)
+        ?.primaryClip
+        ?.takeIf { it.itemCount > 0 }
+        ?.getItemAt(0)
+        ?.coerceToText(context)
+        ?.toString()
+        ?.takeIf { it.isNotEmpty() }
+
+private fun copyToClipboard(context: Context, text: String) {
+    if (text.isEmpty()) return
+    try {
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Terminal", text))
+    } catch (_: RuntimeException) {
+        // Android refuses a clip over about 1 MB, which a long scrollback can pass.
+        Toast.makeText(context, "That's too much text to copy.", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -122,7 +186,14 @@ fun TerminalScreen(
  * new one is filled from the view model's replay buffer.
  */
 @Composable
-private fun TerminalPage(vm: TerminalViewModel, fontSize: Int, wordInput: Boolean, serverSized: Boolean) {
+private fun TerminalPage(
+    vm: TerminalViewModel,
+    fontSize: Int,
+    wordInput: Boolean,
+    serverSized: Boolean,
+    onPage: (TerminalWebView) -> Unit,
+    onSelectingChange: (Boolean) -> Unit,
+) {
     var generation by remember { mutableIntStateOf(0) }
     key(generation) {
         AndroidView(
@@ -138,6 +209,8 @@ private fun TerminalPage(vm: TerminalViewModel, fontSize: Int, wordInput: Boolea
                         vm.onTap()
                         view.showKeyboard()
                     }
+                    override fun onSelecting(selecting: Boolean) = onSelectingChange(selecting)
+                    override fun onCopy(text: String) = copyToClipboard(context, text)
                     override fun onCrashed() {
                         generation++
                     }
@@ -147,6 +220,7 @@ private fun TerminalPage(vm: TerminalViewModel, fontSize: Int, wordInput: Boolea
                 // with zero height, so xterm never fits and stays at 80x24.
                 view.layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 vm.attachSink(view)
+                onPage(view)
                 view
             },
             update = {
@@ -182,6 +256,7 @@ private fun ExtraKeys(
     wordInput: Boolean,
     onKey: (ExtraKey) -> Unit,
     onCtrl: () -> Unit,
+    onPaste: () -> Unit,
     onWordInput: () -> Unit,
 ) {
     val noFocus = Modifier.focusProperties { canFocus = false }
@@ -196,8 +271,26 @@ private fun ExtraKeys(
             } else {
                 KeyButton("Ctrl", noFocus, onCtrl)
             }
+            KeyButton("Paste", noFocus, onPaste)
             for (key in ExtraKey.entries.drop(3)) KeyButton(key.label, noFocus) { onKey(key) }
             KeyButton(if (wordInput) "Swipe: on" else "Swipe: off", noFocus, onWordInput)
+        }
+    }
+}
+
+/** Takes the place of [ExtraKeys] while text is selected. */
+@Composable
+private fun SelectionKeys(onCopy: () -> Unit, onPaste: () -> Unit, onSelectAll: () -> Unit, onCancel: () -> Unit) {
+    val noFocus = Modifier.focusProperties { canFocus = false }
+    Surface(tonalElevation = 2.dp, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            KeyButton("Copy", noFocus, onCopy)
+            KeyButton("Paste", noFocus, onPaste)
+            KeyButton("Select all", noFocus, onSelectAll)
+            KeyButton("Cancel", noFocus, onCancel)
         }
     }
 }

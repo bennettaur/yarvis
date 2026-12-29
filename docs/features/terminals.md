@@ -91,6 +91,16 @@ and desktop UI don't.
   The quoting is for bash, zsh and fish; a name with control characters needs
   bash or zsh.
 
+### On Android
+
+- **Select text:** press and hold a word. Keep holding and drag to select more,
+  or let go and drag either handle. Dragging past the top or bottom scrolls.
+- **Copy:** while text is selected, the row of keys below the terminal has
+  **Copy**, **Paste**, **Select all** and **Cancel**. Select all takes the whole
+  scrollback. Tapping the terminal, typing or going Back also ends the selection.
+- **Paste:** the same row always has **Paste**, which types the phone's clipboard
+  into the terminal.
+
 ## What persists
 
 - **Across tab switches:** everything. The shell keeps running in the Rust

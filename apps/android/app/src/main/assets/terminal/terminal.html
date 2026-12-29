@@ -9,7 +9,11 @@
   <link rel="stylesheet" href="xterm.css">
   <style>
     html, body { margin: 0; height: 100%; background: #1e1e1e; overflow: hidden; }
-    #terminal { position: absolute; inset: 0 2px; overflow: hidden; }
+    /* Isolated so xterm's z-indexes can't put its selection over the handles. */
+    #terminal { position: absolute; inset: 0 2px; overflow: hidden; isolation: isolate; }
+    .handle { position: fixed; width: 22px; height: 22px; background: #8ab4f8; pointer-events: none; }
+    .handle.start { border-radius: 50% 0 50% 50%; }
+    .handle.end { border-radius: 0 50% 50% 50%; }
   </style>
 </head>
 <body>

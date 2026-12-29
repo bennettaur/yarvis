@@ -9,6 +9,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputType
 import android.view.Choreographer
+import android.view.HapticFeedbackConstants
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -33,6 +34,8 @@ interface TerminalPageListener {
     fun onResize(cols: Int, rows: Int)
     fun onModes(appCursor: Boolean)
     fun onTap()
+    fun onSelecting(selecting: Boolean)
+    fun onCopy(text: String)
     fun onCrashed()
 }
 
@@ -122,6 +125,18 @@ class TerminalWebView(
     fun showKeyboard() {
         requestFocus()
         context.getSystemService(InputMethodManager::class.java)?.showSoftInput(this, 0)
+    }
+
+    /** The page answers with [TerminalPageListener.onCopy]. */
+    fun copySelection() = evaluateJavascript("yarvis.copySelection()", null)
+
+    fun selectAll() = evaluateJavascript("yarvis.selectAll()", null)
+
+    fun clearSelection() = evaluateJavascript("yarvis.clearSelection()", null)
+
+    /** Comes back through [TerminalPageListener.onData], bracketed if the program asked for that. */
+    fun paste(text: String) {
+        if (ready) evaluateJavascript("yarvis.paste('${Base64.getEncoder().encodeToString(text.toByteArray())}')", null)
     }
 
     override fun destroy() {
@@ -232,5 +247,14 @@ class TerminalWebView(
 
         @JavascriptInterface
         fun onTap() = post { listener.onTap() }
+
+        @JavascriptInterface
+        fun onSelecting(selecting: Boolean) = post {
+            if (selecting) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            listener.onSelecting(selecting)
+        }
+
+        @JavascriptInterface
+        fun onCopy(text: String) = post { listener.onCopy(text) }
     }
 }

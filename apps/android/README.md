@@ -228,7 +228,11 @@ devices list, so you can revoke it there.
   screen is xterm.js in a WebView (`ui/terminal/TerminalWebView.kt`) that
   loads only the bundled page in `assets/terminal/`, can't reach the network,
   and only ever sees terminal bytes: the socket and the token stay in Kotlin.
-  A row of extra keys gives Esc, Tab, Shift-Tab, Ctrl, the arrows and Ctrl-C.
+  A row of extra keys gives Esc, Tab, Shift-Tab, Ctrl, Paste, the arrows and Ctrl-C.
+  Pressing and holding text selects it, and the row then offers Copy, Paste and
+  Select all. The page draws the selection and its handles; Kotlin reads and
+  writes the clipboard. `e2e/android-terminal.e2e.ts` tests the page's gestures
+  in Chromium, as part of `bun run e2e`.
   Opening, tapping or typing in a terminal takes over the PTY's size, so the
   shell draws for the phone rather than for another client's window.
   A teammate's terminal (`ws-teammate:`) is the exception: tmux decides its size,
