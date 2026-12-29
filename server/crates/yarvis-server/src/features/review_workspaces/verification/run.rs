@@ -7,7 +7,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use async_trait::async_trait;
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use tokio::sync::OnceCell;
 use tokio::task::JoinHandle;
@@ -36,7 +36,7 @@ use crate::features::review_workspaces::agent_context::{
     VERIFICATION_CONTEXT_DIR_PREFIX, VERIFICATION_RUN_TIMEOUT,
 };
 use crate::features::review_workspaces::checklist::{
-    ReplayRuns, earlier_runs, first_pass_at_head, first_pass_in_replay,
+    DRAFT_KEY, ReplayRuns, earlier_runs, first_pass_at_head, first_pass_in_replay,
 };
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
@@ -203,7 +203,7 @@ pub struct FailedCheck {
     pub error: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct StartedVerification {
     /// One per section that started or joined a run, or whose last result still holds, in
     /// report order.
@@ -228,6 +228,11 @@ pub struct StartVerificationOptions {
     pub user_asked: bool,
     /// Run even where nothing the section read has changed since its last result.
     pub fresh: bool,
+    /// Fields added to each run's meta, for a caller that finds its runs by them.
+    pub meta: Map<String, Value>,
+    /// What the second opinion judges, for a caller whose runs aren't all under
+    /// the PR's key. Left out, the PR's own results at its head.
+    pub first_pass: Option<FirstPass>,
 }
 
 /// The PR's head, once its checkout is ready for agents to read.
@@ -379,6 +384,7 @@ async fn second_opinion_inputs(
     deps: &dyn VerificationDeps,
     settings: &VerificationRunConfig,
     (ref_key, head_sha): (&str, &str),
+    given: Option<FirstPass>,
     judged_running: bool,
 ) -> ReviewResult<SecondOpinionInputs> {
     if !settings.second_opinion.enabled {
@@ -391,13 +397,15 @@ async fn second_opinion_inputs(
             "the second opinion judges the other checks' findings; run it once they have finished",
         ));
     }
-    let first_pass = first_pass_at_head(db, ref_key, head_sha)
-        .await?
-        .ok_or_else(|| {
-            ReviewWorkspaceError::conflict(
-                "there is nothing for a second opinion to judge; run the other checks on this commit first",
-            )
-        })?;
+    let first_pass = match given {
+        Some(given) => Some(given),
+        None => first_pass_at_head(db, ref_key, head_sha).await?,
+    };
+    let first_pass = first_pass.ok_or_else(|| {
+        ReviewWorkspaceError::conflict(
+            "there is nothing for a second opinion to judge; run the other checks on this commit first",
+        )
+    })?;
     Ok(SecondOpinionInputs {
         harness: harness_run(deps, second_opinion::harness_id(settings)).await?,
         first_pass,
@@ -489,6 +497,8 @@ struct RunInputs<'a> {
     user_asked: bool,
     settings: VerificationRunConfig,
     repo: RepoVerificationSettings,
+    /// Fields added to each run's meta.
+    meta: Map<String, Value>,
     /// Set when this is a replay, which is stored apart from the PR's report.
     replay: Option<ReplayTag>,
     /// The PR's last results. `None` for a replay, whose results are never shown again.
@@ -528,15 +538,30 @@ pub async fn start_verification(
     // Read once for the lock key, which can't change; everything else comes
     // from the read inside.
     let first = get_review_pr(db, workspace_id, pr_id).await?;
-    let repo = deps.repo_settings(db, &first.pr_ref).await?;
-    let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
-    let with_checks = sections.iter().any(|s| second_opinion::is_judged(*s));
     let _guard = PR_LOCK.lock(&first.ref_key).await;
 
     // Before the row, so a checkout that starts right after it is read counts.
     let checkouts = &state.review_workspaces.checkouts;
     let checkouts = checkouts.count(&first.worktree_path);
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
+    start_checks(state, pr, checkouts, review_deps, deps, options).await
+}
+
+/// [`start_verification`] for a checkout the caller already has, a PR's row or
+/// a coding session's own commit. `checkouts` is how often its worktree had been
+/// checked out before `pr` was read. The caller keeps two calls for one ref apart.
+pub async fn start_checks(
+    state: &AppState,
+    pr: ReviewWorkspacePr,
+    checkouts: u64,
+    review_deps: &dyn ReviewDeps,
+    deps: &dyn VerificationDeps,
+    options: StartVerificationOptions,
+) -> ReviewResult<StartedVerification> {
+    let db = state.db.pool()?;
+    let repo = deps.repo_settings(db, &pr.pr_ref).await?;
+    let sections = normalize_sections(options.sections.as_deref(), &repo.default_sections);
+    let with_checks = sections.iter().any(|s| second_opinion::is_judged(*s));
     let head_sha = require_checkout(state.workspaces.root(), &pr)?;
     let running = running_sections(db, &pr.ref_key).await?;
     let mut runs: Vec<StartedCheck> = Vec::new();
@@ -585,9 +610,9 @@ pub async fn start_verification(
             .map(|(s, _)| s)
             .chain(&to_start)
             .any(|s| second_opinion::is_judged(*s));
-        match second_opinion_inputs(db, deps, settings, (&pr.ref_key, &head_sha), judged_running)
-            .await
-        {
+        let key = (pr.ref_key.as_str(), head_sha.as_str());
+        let given = options.first_pass.clone();
+        match second_opinion_inputs(db, deps, settings, key, given, judged_running).await {
             Ok(inputs) => second_opinion = Some(inputs),
             Err(e) => {
                 to_start.retain(|s| *s != ReportSection::SecondOpinion);
@@ -656,6 +681,7 @@ pub async fn start_verification(
             user_asked: options.user_asked,
             settings,
             repo,
+            meta: options.meta,
             replay: None,
             fresh: options.fresh,
         };
@@ -849,13 +875,17 @@ async fn last_answer(
 
 /// Records a check that has nothing to look at as a finished run, with the reason.
 async fn record_not_needed(
-    state: &AppState,
-    pr: &ReviewWorkspacePr,
-    head_sha: &str,
+    inputs: &RunInputs<'_>,
     section: ReportSection,
     reason: &str,
 ) -> ReviewResult<Uuid> {
-    let meta = json!({
+    let RunInputs {
+        state,
+        pr,
+        head_sha,
+        ..
+    } = inputs;
+    let mut meta = json!({
         "workspaceId": pr.workspace_id,
         "prId": pr.id,
         "refKey": pr.ref_key,
@@ -865,6 +895,9 @@ async fn record_not_needed(
         "notNeeded": section,
         "format": RUN_FORMAT,
     });
+    if let Value::Object(meta) = &mut meta {
+        meta.extend(inputs.meta.clone());
+    }
     let result = json!({
         section.as_str(): { "status": "pass", "findings": [], "notNeeded": reason },
     });
@@ -1008,7 +1041,7 @@ async fn start_section_run(
                 }
             }
             _ => {
-                let run_id = record_not_needed(state, pr, head_sha, section, reason).await?;
+                let run_id = record_not_needed(inputs, section, reason).await?;
                 return Ok(SectionStart::NotNeeded {
                     run_id,
                     reused: false,
@@ -1354,6 +1387,9 @@ async fn start_section_run(
         meta["instructionsCommit"] = instructions.get("commit").cloned().unwrap_or_default();
         meta["instructionsBranch"] = instructions.get("branch").cloned().unwrap_or_default();
     }
+    if let Value::Object(meta) = &mut meta {
+        meta.extend(inputs.meta.clone());
+    }
 
     let mut kind = VERIFICATION_RUN_KIND;
     if let (Some(replay), Some(meta)) = (&inputs.replay, meta.as_object_mut()) {
@@ -1455,7 +1491,9 @@ async fn start_section_run(
     let _ = run_id_cell.set(handle.id);
 
     let run_id = handle.id;
-    let prevention = inputs.replay.is_none().then(|| PreventionRun {
+    // A session fixes what it is told before there is a PR to suggest anything on.
+    let on_a_pr = inputs.replay.is_none() && !inputs.meta.contains_key(DRAFT_KEY);
+    let prevention = on_a_pr.then(|| PreventionRun {
         state: (*state).clone(),
         workspace_id: pr.workspace_id,
         pr_id: pr.id,
@@ -1549,6 +1587,7 @@ pub async fn run_replay_sections(
         user_asked: false,
         settings: input.settings,
         repo: input.repo,
+        meta: Map::new(),
         replay: Some(input.tag.clone()),
         earlier: None,
         fresh: true,

@@ -32,6 +32,12 @@ struct ReviewReportContext {
 
     var links: ReviewLinks { ReviewLinks(context: context) }
 
+    /// "head", or "description" when the check isn't current only because the PR's description changed.
+    func older(_ section: String?) -> String {
+        let result = items.first { $0.section == section }?.result
+        return "older \(result?.storyOutdated == true ? "description" : "head")"
+    }
+
     /// The report may name any file; only one the PR has becomes a link.
     func canOpen(_ path: String) -> Bool {
         known.contains(path)
@@ -188,7 +194,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
         let flagged = page.moreReads.filter { $0.entry.flags?.isEmpty == false }.count
         let isCurrent = page.currentSections.contains("summary")
         return VStack(alignment: .leading, spacing: 10) {
-            ReviewSectionTitle("Read these (\(page.reads.count))\(isCurrent ? "" : " · older head")")
+            ReviewSectionTitle("Read these (\(page.reads.count))\(isCurrent ? "" : " · \(ctx.older("summary"))")")
             ForEach(keyed(page.reads, by: readKey)) { ReviewMustRead(entry: $0.item, raisedAbove: false, isCurrent: isCurrent, ctx: ctx) }
             CountedFold(title: "More places to read", count: page.moreReads.count,
                         detail: flagged > 0 ? "\(page.moreReads.count), \(flagged) with something that looks off" : nil) {
@@ -543,6 +549,18 @@ private struct ReviewOpinionNote: View {
     }
 }
 
+/// Why the session that wrote the PR left a finding, under the finding itself.
+private struct ReviewSessionNote: View {
+    let answer: SessionAnswer
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Chip(text: SessionAnswer.disagreesLabel, color: .orange)
+            Text(verbatim: answer.reason).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        }
+    }
+}
+
 // MARK: One problem
 
 /// One problem: its title and place, what goes wrong and the fix, who found it, and its actions.
@@ -574,9 +592,11 @@ private struct ReviewProblem: View {
                 ForEach(Array(item.claims.enumerated()), id: \.offset) { _, c in
                     Text(verbatim: "Claim \((claimStatusLabels[c.status] ?? c.status).lowercased()): \(c.claim)")
                         .font(.caption).foregroundStyle(.orange).textSelection(.enabled)
+                    if let answer = c.sessionAnswer { ReviewSessionNote(answer: answer) }
                 }
                 notes
                 if showsReason, let opinion = item.opinion { ReviewOpinionNote(ctx: ctx, opinion: opinion) }
+                if let answer = item.sessionAnswer { ReviewSessionNote(answer: answer) }
                 more
                 if let suggestion = item.prevention { ReviewPrevention(suggestion: suggestion, ctx: ctx).id(suggestion.id) }
                 actions
@@ -595,7 +615,7 @@ private struct ReviewProblem: View {
                 Text("No line given").foregroundStyle(.orange)
                     .help("Yarvis couldn't find the code this quotes, so check it before acting on it.")
             }
-            if !item.current { Text("older head").foregroundStyle(.orange) }
+            if !item.current { Text(ctx.older(item.target?.section)).foregroundStyle(.orange) }
             if let tests = item.tests { Text(tests).help("From the risk check's score of this change.") }
             if let opinion = item.opinion, !showsReason {
                 Text(opinion.label).foregroundStyle(opinion.verdict == "disagree" ? Color.orange : .secondary)
@@ -688,6 +708,7 @@ private struct ReviewClaimRow: View {
             .font(.caption)
             .foregroundStyle(.secondary)
             if !claim.evidence.isEmpty { Text(verbatim: claim.evidence).font(.caption) }
+            if let answer = claim.sessionAnswer { ReviewSessionNote(answer: answer) }
             if let proof = claim.proof, proof.current { Text(verbatim: proof.reason).font(.caption) }
             ForEach(Array((claim.behaviours ?? []).enumerated()), id: \.offset) { _, b in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

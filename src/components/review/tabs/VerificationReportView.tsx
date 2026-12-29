@@ -52,8 +52,10 @@ import {
   REPORT_SECTIONS,
   type RepoCommand,
   type RepoInstructions,
+  SESSION_DISAGREES_LABEL,
   type SecondOpinionCheck,
   type SeenBehaviour,
+  type SessionAnswer,
   type Severity,
   sameModelWarning,
   secondOpinionSummary,
@@ -105,6 +107,19 @@ function OpinionNote({ opinion, onOpen }: { opinion?: FindingOpinion; onOpen: Op
       {opinion.sameModel && (
         <span className="text-[11px] text-zinc-500"> · same model as this check</span>
       )}
+    </p>
+  );
+}
+
+/** Why the session that wrote the PR left a finding, under the finding itself. */
+function SessionNote({ answer }: { answer?: SessionAnswer }) {
+  if (!answer) return null;
+  return (
+    <p className="text-xs text-zinc-400">
+      <span className="mr-1.5 rounded border border-amber-700 px-1 py-0.5 text-[10px] text-amber-300">
+        {SESSION_DISAGREES_LABEL}
+      </span>
+      {answer.reason}
     </p>
   );
 }
@@ -655,6 +670,7 @@ function ClaimItem({
         {covering && <span className="text-[11px] text-zinc-500">see {covering}</span>}
       </div>
       <p className="text-xs text-zinc-400">{c.evidence}</p>
+      <SessionNote answer={c.sessionAnswer} />
       {c.proof?.current && <p className="text-xs text-zinc-400">{c.proof.reason}</p>}
       {c.behaviours?.map((b) => (
         <p
@@ -1380,6 +1396,8 @@ function Prevention({
 }
 
 interface ItemContext {
+  /** True for a section that is out of date only because the PR's description changed. */
+  readOlderDescription: (section?: string) => boolean;
   report: VerificationReport | null;
   onOpen: OpenLocation;
   viewed: Viewed;
@@ -1415,9 +1433,12 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
         </p>
       ))}
       {item.claims.map((c) => (
-        <p key={`${c.source}:${c.claim}`} className="text-xs text-amber-200">
-          Claim {CLAIM_LABEL[c.status].toLowerCase()}: {c.claim}
-        </p>
+        <div key={`${c.source}:${c.claim}`}>
+          <p className="text-xs text-amber-200">
+            Claim {CLAIM_LABEL[c.status].toLowerCase()}: {c.claim}
+          </p>
+          <SessionNote answer={c.sessionAnswer} />
+        </div>
       ))}
       <div className="flex flex-wrap items-center gap-x-2 text-[11px] text-zinc-500">
         <span>{item.foundBy.join(", ")}</span>
@@ -1429,7 +1450,11 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
             No line given
           </span>
         )}
-        {!item.current && <span className="text-amber-300">older head</span>}
+        {!item.current && (
+          <span className="text-amber-300">
+            older {ctx.readOlderDescription(item.target?.section) ? "description" : "head"}
+          </span>
+        )}
         {item.tests && (
           <span title="From the risk check's score of this change.">{item.tests}</span>
         )}
@@ -1445,6 +1470,7 @@ function Problem({ item, ctx }: { item: PageItem; ctx: ItemContext }) {
         />
       </div>
       {showsReason(item) && <OpinionNote opinion={opinion} onOpen={onOpen} />}
+      <SessionNote answer={item.sessionAnswer} />
       <MoreDetail item={item} mitigations={mitigations} onOpen={onOpen} />
       {item.prevention && (
         <Prevention
@@ -1800,7 +1826,10 @@ export default function VerificationReportView({
     }
   };
   const proofInFold = !!claimProof?.ran && page.claims.length > 0;
+  const readOlderDescription = (section?: string) =>
+    [...page.storyOutdatedSections].some((s) => s === section);
   const ctx: ItemContext = {
+    readOlderDescription,
     report,
     onOpen,
     viewed,
@@ -1925,7 +1954,9 @@ export default function VerificationReportView({
       {page.reads.length + page.moreReads.length > 0 && (
         <section aria-label="Read these" className="space-y-2">
           <h3 className={`${HEADING} text-zinc-300`}>
-            Read these ({page.reads.length}){!summaryIsCurrent && " · older head"}
+            Read these ({page.reads.length})
+            {!summaryIsCurrent &&
+              ` · older ${readOlderDescription("summary") ? "description" : "head"}`}
           </h3>
           <ul className="space-y-2.5">{page.reads.map((entry) => read(entry))}</ul>
           <Fold

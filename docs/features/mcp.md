@@ -331,6 +331,7 @@ Memory tools:
 
 A session that Yarvis launched in a workspace gets more tools. See
 [Workspace review comments](#workspace-review-comments),
+[Reviewing changes before a pull request](#reviewing-changes-before-a-pull-request),
 [Adding a worktree](#adding-a-worktree),
 [Linking a pull request](#linking-a-pull-request) and
 [Factory steps](#factory-steps). Any session can
@@ -658,6 +659,52 @@ when the run was queued, it doesn't get `recall`, `list_memories`, `lookup_entit
 `list_tasks` either, since anyone can write the ticket it acts on. It gets them all back once the
 run ends.
 
+### Reviewing changes before a pull request
+
+A workspace session gets two tools for running the
+[verification report](review-workspaces.md) before it pushes. The session is
+told to use them before it pushes or opens a PR. Yarvis can't stop a push:
+what holds one is the session following the answer.
+
+| Tool | What it does |
+| --- | --- |
+| `review_changes` | Runs the repo's default checks, then the second opinion on what they found when it's on, on a worktree's last commit, with the title and description the PR will have. Returns the findings, the claims the code doesn't meet, the checks that didn't finish, and `holdsPush` with its reasons |
+| `answer_finding` | Records what the session did about a finding: `fixed`, or `disagree` with a `reason` |
+
+`review_changes` takes the `repo` (its folder or name, or the folder of a
+worktree the session added), the `title` and the `body`. `base` is the branch
+the PR will target. Left out, it is the linked PR's base, else the branch this
+one is stacked on, else the workspace's base branch. It must be on the remote.
+
+- Only commits are reviewed. Uncommitted changes to tracked files are refused,
+  and untracked files are ignored. The checks read a copy of the commit, so
+  the session can go on editing.
+- A review can take many minutes. The call waits for it, and calling again
+  with the same arguments joins or returns the same review. A new commit is
+  reviewed again. A new title or description runs again only the checks that
+  read it.
+- A check that failed or covered only part of the change isn't run again until
+  the session passes `retryFailed: true`.
+- High and medium findings, high risk concerns, unfinished work, claims the code
+  doesn't meet and unfinished checks hold the push. Other risk concerns,
+  improvements and low findings don't, nor does a claim another finding covers. A finding the second opinion
+  disproved isn't returned.
+- The repo's own checks (**Repo verification**) don't run here, since their
+  commands run only in a PR's checkout. If the repo has that check picked,
+  `notRunBeforePr` names it, and you can run it on the PR.
+- `disagree` lets a medium finding go, and holds for later commits on the
+  branch. A high one also needs your word: the session asks you with
+  `ask_user` and passes that question's id. Yarvis checks that the question
+  came from this workspace and that you answered it, not what you said.
+- A finding marked `fixed` is open again if the next review reports it.
+- A workspace whose code is in a container can't use it, and factory sessions
+  aren't offered it, since the factory has its own reviewer.
+
+It runs without asking you first, whatever the report's budget setting.
+
+When the session links the PR, the PR gets this report: see
+[Reports from a coding session](review-workspaces.md#reports-from-a-coding-session).
+
 ### Linking a pull request
 
 A workspace session also gets `link_pull_request`, for telling Yarvis about a
@@ -665,7 +712,9 @@ pull request it opened for a repo. Yarvis also finds PRs by searching the
 workspace's branches, but only on its next poll, and never on a branch with no
 worktree in the workspace. After the call, the workspace shows the PR's state
 and checks straight away. See
-[Workspaces](workspaces.md#linking-a-pull-request).
+[Workspaces](workspaces.md#linking-a-pull-request). The PR also gets the report
+`review_changes` made for its commit, or a new one if there is none: see
+[Reports from a coding session](review-workspaces.md#reports-from-a-coding-session).
 
 | Argument | What it is |
 | --- | --- |
@@ -775,8 +824,8 @@ pointing by hand.
 
 The command puts the token in your shell history, and Claude Code saves it in
 `~/.claude.json`. That exposure is limited: the token only grants the memory,
-task, review comment, question, `add_worktree`, `link_pull_request`,
-`get_failed_ci_log`, offload and factory step tools, and it changes every
+task, review comment, question, `review_changes`, `answer_finding`,
+`add_worktree`, `link_pull_request`, `get_failed_ci_log`, offload and factory step tools, and it changes every
 time the server restarts. Through an [offloaded task](#offloading-tasks) it
 can still read your workspaces, tickets and memories.
 
@@ -789,7 +838,7 @@ after a restart.
 - The endpoint is `POST http://127.0.0.1:<port>/mcp`, on the server's
   loopback listener for sessions, not its main port.
 - It uses a **scoped token** that grants the memory, task, review comment,
-  question, `add_worktree`, `link_pull_request`, `get_failed_ci_log`,
+  question, `review_changes`, `answer_finding`, `add_worktree`, `link_pull_request`, `get_failed_ci_log`,
   offload and factory step tools and nothing else. The rest of the server's
   API needs a device token.
 - The session and workspace headers are the caller's claim, the same trust

@@ -264,6 +264,24 @@ pub fn without_story(sections: &[ReportSection]) -> bool {
     )
 }
 
+/// Whether a section's answer depends on the PR's title and description, so a
+/// changed description puts it out of date on the same commit. The other
+/// sections are given the text too, but none is asked about it.
+pub fn reads_story(section: ReportSection) -> bool {
+    use ReportSection as S;
+    matches!(
+        section,
+        S::Summary
+            | S::ChangeMap
+            | S::Claims
+            | S::Risk
+            | S::Security
+            | S::Approach
+            | S::RepoVerify
+            | S::PlaybookVerify
+    )
+}
+
 /// The picked sections in report order, without repeats; `defaults` when none are given.
 pub fn normalize_sections(
     picked: Option<&[ReportSection]>,
@@ -889,6 +907,7 @@ mod tests {
                 enabled: false,
                 harness: None,
             },
+            start_on_link: true,
         }
     }
 

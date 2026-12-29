@@ -656,6 +656,28 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
         #expect(!shown.currentSections.contains("bugs"))
     }
 
+    @Test func saysAResultIsOutOfDateNotAtAnOlderCommitWhenOnlyTheDescriptionChanged() {
+        var story = run()
+        story.current = false
+        story.storyOutdated = true
+        let one = page(items: items(["claims": Runs(result: story)]))
+        #expect(!one.ranAt.contains("older commit"))
+        let gaps = one.notCovered.map(\.text)
+        #expect(gaps.contains("Read an older description of the PR: Claim ledger."))
+        #expect(!gaps.joined().contains("Checked at"))
+    }
+
+    @Test func keepsWhyTheCodingSessionDisagreedWithAFindingOrAClaim() {
+        let answer = SessionAnswer(answer: "disagree", reason: "Callers check it.")
+        var unmet = claim()
+        unmet.sessionAnswer = answer
+        let shown = page(report {
+            $0.bugs = check(finding("x") { $0.sessionAnswer = answer })
+            $0.claims = claims(unmet)
+        })
+        #expect(shown.needsAnswer.map(\.sessionAnswer) == [answer, answer])
+    }
+
     @Test func saysWhichCommitReusedResultsAreFrom() {
         func kept(_ from: String) -> Runs {
             var result = run()

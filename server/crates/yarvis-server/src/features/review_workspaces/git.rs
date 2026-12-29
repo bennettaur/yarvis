@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde::Serialize;
+use uuid::Uuid;
 use yarvis_git::exec::{self, CappedRunResult, ExecError, RunBytesResult, RunOptions};
 use yarvis_git::{
     GIT_BASE_ENV, GitError, GitFuture, GitRunOptions, GitRunResult, GitRunner, NETWORK_TIMEOUT,
@@ -503,7 +504,87 @@ pub async fn fetch_pr(
         HeadSource::Ref(_) => local_pr_ref(pr_number, "head"),
         HeadSource::MergeParent(_) => format!("{}^2", local_pr_ref(pr_number, "merge")),
     };
-    let head_sha = rev_parse(&*runners.local, clone_path, &head_rev).await?;
+    shas_of(runners, clone_path, &head_rev, base_branch).await
+}
+
+/// Where a coding session's commit is kept in the review clone while it is
+/// reviewed.
+fn draft_ref(id: Uuid) -> String {
+    format!("refs/yarvis-review/draft-{id}/head")
+}
+
+/// Brings a commit no remote has yet into the review clone, from the clone a
+/// coding session works in, with its base branch as the remote has it now.
+pub async fn fetch_draft(
+    runners: &ReviewGit,
+    clone_path: &Path,
+    source_clone: &Path,
+    id: Uuid,
+    head_sha: &str,
+    base_branch: &str,
+) -> Result<PrShas, ReviewGitError> {
+    let base = remote_ref(base_branch);
+    git(
+        &*runners.network,
+        &[
+            "fetch",
+            "--no-tags",
+            "origin",
+            &format!("+refs/heads/{base_branch}:{base}"),
+        ],
+        Some(clone_path),
+        Some(NETWORK_TIMEOUT),
+        None,
+    )
+    .await?;
+    if let Some(reason) = refusal(Some(source_clone.to_path_buf())).await? {
+        return Err(ReviewGitError::Other(reason));
+    }
+    let head_ref = draft_ref(id);
+    // The source sends deltas against blobs this blobless clone may lack, so
+    // git has to be able to fetch those from the remote.
+    git(
+        &*runners.network,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            "--",
+            &source_clone.to_string_lossy(),
+            &format!("+{head_sha}:{head_ref}"),
+        ],
+        Some(clone_path),
+        Some(NETWORK_TIMEOUT),
+        None,
+    )
+    .await?;
+    shas_of(runners, clone_path, &head_ref, base_branch).await
+}
+
+/// Lets git collect a reviewed draft's commit again.
+pub async fn drop_draft(runners: &ReviewGit, clone_path: &Path, id: Uuid) -> Result<(), GitError> {
+    git(
+        &*runners.local,
+        &["update-ref", "-d", &draft_ref(id)],
+        Some(clone_path),
+        None,
+        None,
+    )
+    .await
+    .map(|_| ())
+}
+
+/// The three commits a review of `head_rev` against `base_branch` reads.
+async fn shas_of(
+    runners: &ReviewGit,
+    clone_path: &Path,
+    head_rev: &str,
+    base_branch: &str,
+) -> Result<PrShas, ReviewGitError> {
+    let head_sha = rev_parse(&*runners.local, clone_path, head_rev).await?;
     let base_sha = rev_parse(&*runners.local, clone_path, &remote_ref(base_branch)).await?;
     let merge_base = runners
         .local

@@ -88,6 +88,16 @@ private func textWithFix(_ detail: String, fix: String?) -> String {
     return "\(detail)\nSuggested fix: \(fix)"
 }
 
+/// What the session that wrote the PR said to a finding before opening it. It
+/// only adds to the finding: the reviewer judges the reason.
+public struct SessionAnswer: Codable, Sendable, Equatable, Hashable {
+    public static let disagreesLabel = "Coding session disagrees"
+
+    /// "disagree".
+    public var answer: String
+    public var reason: String
+}
+
 public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var detail: String
@@ -99,6 +109,8 @@ public struct VerificationFinding: Codable, Sendable, Equatable, Hashable {
     public var alsoIn: [String]?
     /// Nil when no second opinion judged it.
     public var secondOpinion: FindingOpinion?
+    /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
+    public var sessionAnswer: SessionAnswer?
     /// What would put it right. Nil on older reports, which say it in `detail`.
     public var fix: String?
     /// The text of the line it cites, as the server found it there.
@@ -229,6 +241,8 @@ public struct VerificationConcern: Codable, Sendable, Equatable, Hashable {
     public var alsoIn: [String]?
     /// Nil when no second opinion judged it.
     public var secondOpinion: FindingOpinion?
+    /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
+    public var sessionAnswer: SessionAnswer?
     /// The change that would resolve or contain it; may be empty.
     public var fix: String?
     /// The text of the line it cites, as the server found it there.
@@ -474,6 +488,8 @@ public struct VerificationClaim: Codable, Sendable, Equatable, Hashable {
     /// For an unmet claim, the list holding a finding about the same problem
     /// (see `findingListLabel`). That finding is the one drafted as a comment.
     public var coveredBy: String?
+    /// Set when the coding session that wrote the PR disagreed with it before opening the PR.
+    public var sessionAnswer: SessionAnswer?
     /// How well the code backs it: "tested", "argued" or "unverified". Nil on a
     /// report from before the claim ledger.
     public var support: String?
@@ -606,8 +622,11 @@ public struct ChecklistRun: Codable, Sendable, Equatable {
     /// this server is running it, so its events can be followed.
     public var live: Bool
     public var headSha: String?
-    /// True when `headSha` is the PR's head now, or nothing it read has changed since.
+    /// True when `headSha` is the PR's head now, or nothing it read has changed since,
+    /// and the PR's text is what it read.
     public var current: Bool
+    /// True when it ran before the PR opened and read a description the PR didn't open with.
+    public var storyOutdated: Bool?
     public var error: String?
     public var costUsd: Double?
     public var startedAt: String
@@ -874,6 +893,8 @@ public struct VerificationRunConfig: Codable, Sendable, Equatable {
     public var secondOpinion: SecondOpinionConfig?
     /// The checks that, with these settings, run on the second opinion's model.
     public var secondOpinionSameModel: [String]?
+    /// Start a report for a PR a coding session links, when its commit has none.
+    public var startOnLink: Bool?
 }
 
 public struct SecondOpinionConfig: Codable, Sendable, Equatable {

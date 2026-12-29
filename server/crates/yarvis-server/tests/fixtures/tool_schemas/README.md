@@ -42,7 +42,8 @@ remote control off. The other files are:
 different definition in each place it differs.
 
 Changed in `mcpServer.json` since the snapshot, so it now records the server's own
-tools: `ask_user` takes `wait`, and `list_questions` was added.
+tools: `ask_user` takes `wait`, `list_questions`, `review_changes` and
+`answer_finding` were added, and `link_pull_request` says what happens to the report.
 
 ## Variants
 

@@ -203,6 +203,9 @@ enum FindingList {
     Concerns,
 }
 
+/// The risk concerns' name in `alsoIn` and `coveredBy`.
+pub const CONCERNS_KEY: &str = "concerns";
+
 impl FindingList {
     fn section(self) -> ReportSection {
         match self {
@@ -217,7 +220,7 @@ impl FindingList {
         match self {
             Self::Check(section) => section.as_str(),
             Self::Gaps => "gaps",
-            Self::Concerns => "concerns",
+            Self::Concerns => CONCERNS_KEY,
         }
     }
 
@@ -1539,8 +1542,12 @@ pub fn same_item(a: &Value, b: &Value) -> bool {
         (None, None) => str_field(a, "path") == str_field(b, "path"),
         _ => false,
     };
-    let title = |v| str_field(v, "title").unwrap_or_default().to_string();
-    near && similar_titles(&title(a), &title(b))
+    let (x, y) = (
+        str_field(a, "title").unwrap_or_default(),
+        str_field(b, "title").unwrap_or_default(),
+    );
+    // A title of a word or two is too short to be similar even to itself.
+    near && ((!x.is_empty() && x == y) || similar_titles(x, y))
 }
 
 /// Every answer's items under `key`, each problem once. A follow-up pass over

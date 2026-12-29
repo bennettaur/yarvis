@@ -830,6 +830,22 @@ describe("the list", () => {
       "Checks hold at abc1234, 3 reused from earlier commits",
     );
   });
+
+  it("says a result is out of date, not at an older commit, when only the description changed", () => {
+    const story = { result: run({ current: false, storyOutdated: true }) };
+    const one = page({}, { items: items({ claims: story }) });
+    expect(one.ranAt).not.toContain("older commit");
+    expect(one.storyOutdatedSections.has("claims")).toBe(true);
+    const gaps = one.notCovered.map((n) => n.text);
+    expect(gaps).toContain("Read an older description of the PR: Claim ledger.");
+    expect(gaps.join()).not.toContain("Checked at");
+  });
+
+  it("keeps why the coding session disagreed with a finding or a claim", () => {
+    const sessionAnswer = { answer: "disagree", reason: "Callers check it." } as const;
+    const shown = page({ bugs: check({ ...finding("x"), sessionAnswer }) });
+    expect(shown.needsAnswer[0]?.sessionAnswer).toEqual(sessionAnswer);
+  });
 });
 
 describe("what to read", () => {

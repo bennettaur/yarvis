@@ -35,6 +35,14 @@ pub enum PrRef {
 }
 
 impl PrRef {
+    /// The PR number, or 0 for a repo with no PR yet.
+    pub fn number(&self) -> i64 {
+        match self {
+            Self::Github { number, .. } => *number,
+            Self::Azure { pr_id, .. } => *pr_id,
+        }
+    }
+
     /// The string the frontend derives for the same pull request, which keys
     /// stored rows.
     pub fn key(&self) -> String {

@@ -369,8 +369,8 @@ the PR's current head. Those are the checks picked for the repo under
 **Settings → Repositories → Verification checks**, or, with none picked,
 every check but the flow diagram, the simpler-approach rating, the second opinion, which starts by itself
 after them, and the repo's own checks. Each row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
-what that result cost, whether that result is from an older head, and whether
-its last run failed or was cancelled. **Run picked** leaves out a check that
+what that result cost, whether that result is from an older head or an older
+description, and whether its last run failed or was cancelled. **Run picked** leaves out a check that
 [has nothing new to read](#kept-results). A failed or cancelled run leaves the
 check's last good result in place. While checks run, the tab checks on them
 every few seconds, and **Cancel** on a running check's row stops it. A check
@@ -600,6 +600,30 @@ reaches, goes into the review's summary instead.
 The assistant can start a report too, and creates the review workspace when
 there isn't one. See
 [Start a review or report from the assistant](pr-review.md#start-a-review-or-report-from-the-assistant).
+
+### Reports from a coding session
+
+A coding session in a workspace can run these checks on its commit before it
+opens the PR, with the
+[`review_changes` tool](mcp.md#reviewing-changes-before-a-pull-request). When it
+links the PR, the results for the PR's head move to the PR's report, so they
+don't run twice.
+
+- If the PR opened with another title or description than the session gave, the
+  checks that read it are marked "older description". Run them again to check
+  the PR's own text. The rest stay current.
+- A finding the session disagreed with is marked **Coding session disagrees**,
+  with its reason. The finding stays as it was, and still counts in the
+  suggested decision: whether the reason holds is yours to judge.
+
+A linked PR whose head has no report gets one started if the workspace has its
+branch checked out, one PR at a time and within the limit on PRs verified at
+once. One that needs your go-ahead, such as
+a report over the budget, rings the attention bell instead of starting. Turn
+this off with **Start a report when a coding session links a pull request that
+has none** under **Settings → PR review**.
+
+### Reading the report
 
 The report shows only the checks that have a result. When two sections found
 the same problem in results for the same head, it is shown once. Check

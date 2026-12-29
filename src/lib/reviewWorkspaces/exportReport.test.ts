@@ -215,7 +215,15 @@ describe("a problem several sections reported", () => {
       mustRead: [],
       bugs: {
         status: "issues",
-        findings: [{ ...at, title: "Null read", severity: "low", ...folding }],
+        findings: [
+          {
+            ...at,
+            title: "Null read",
+            severity: "low",
+            ...folding,
+            sessionAnswer: { answer: "disagree", reason: "Set at startup" },
+          },
+        ],
       },
       security: {
         status: "issues",
@@ -233,6 +241,7 @@ describe("a problem several sections reported", () => {
     expect(before).toMatch(/> You rejected one like this before$/m);
     expect(after).toContain("Null read");
     expect(after).toContain("  > Your reason: Never null");
+    expect(after).toContain("  > Coding session disagrees: Set at startup");
     expect(md).not.toContain("Disproved by the second opinion");
   });
 
@@ -253,6 +262,7 @@ describe("a problem several sections reported", () => {
               line: 9,
               quote: "if ok:",
             },
+            sessionAnswer: { answer: "disagree", reason: "Callers\ncheck it" },
           },
         ],
       },
@@ -267,6 +277,7 @@ describe("a problem several sections reported", () => {
     };
     const md = verificationReportMarkdown(input({ report }), "n");
     expect(md).toContain("  > Second opinion disagrees (`a.py:9`): Guarded\n  > above `if ok:`");
+    expect(md).toContain("  > Coding session disagrees: Callers\n  > check it");
     expect(md).toContain("## Second opinion\n\nNo findings.\n\nRan on sonnet");
     expect(md).toContain("Same model as Bugs, so it may share their blind spots.");
     // A disputed finding still counts, so the PR's own code can't talk one away.
@@ -391,6 +402,12 @@ describe("verificationReportMarkdown", () => {
     expect(md).toContain("| Summary | current head |");
     expect(md).toContain("| Test quality | older head 0123456 |");
     expect(md).toContain("| Risk | not run; last run failed: timed out |");
+  });
+
+  it("says a result read an older description when the commit is the same", () => {
+    const outdated = item("claims", "Claims", run({ current: false, storyOutdated: true }));
+    const md = verificationReportMarkdown(input({ items: [outdated] }));
+    expect(md).toContain("| Claims | older description |");
   });
 
   it("says which commit a reused result is from", () => {

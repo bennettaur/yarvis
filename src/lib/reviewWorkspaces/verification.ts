@@ -44,6 +44,17 @@ export const OPINION_LABEL: Record<FindingOpinion["verdict"], string> = {
   unsure: "Second opinion is unsure",
 };
 
+/**
+ * What the session that wrote the PR said to a finding before opening it. It
+ * only adds to the finding: the reviewer judges the reason.
+ */
+export interface SessionAnswer {
+  answer: "disagree";
+  reason: string;
+}
+
+export const SESSION_DISAGREES_LABEL = "Coding session disagrees";
+
 export interface VerificationFinding {
   title: string;
   detail: string;
@@ -60,6 +71,8 @@ export interface VerificationFinding {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set when the coding session that wrote the PR disagreed with it before opening the PR. */
+  sessionAnswer?: SessionAnswer;
   /** Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view. */
   folded?: true;
   /** Set by the server when the reviewer rejected it, or one like it. */
@@ -139,6 +152,8 @@ export interface VerificationConcern {
   alsoIn?: string[];
   /** Absent when no second opinion judged it. */
   secondOpinion?: FindingOpinion;
+  /** Set when the coding session that wrote the PR disagreed with it before opening the PR. */
+  sessionAnswer?: SessionAnswer;
   /** Set by the server when the second opinion's disproof or the reviewer's rejection takes it out of view. */
   folded?: true;
   /** Set by the server when the reviewer rejected it, or one like it. */
@@ -374,6 +389,8 @@ export interface VerificationClaim {
    * (see `findingListLabel`). That finding is the one drafted as a comment.
    */
   coveredBy?: string;
+  /** Set when the coding session that wrote the PR disagreed with it before opening the PR. */
+  sessionAnswer?: SessionAnswer;
 }
 
 /** Something the code does, from an agent that hasn't seen what the PR says. */
@@ -640,6 +657,8 @@ export interface ChecklistRun {
   current: boolean;
   /** The commit it ran against, when nothing it read has changed since. */
   reusedFrom?: string;
+  /** Set when it ran before the PR opened and read a description the PR didn't open with. */
+  storyOutdated?: true;
   error: string | null;
   costUsd: number | null;
   startedAt: string;

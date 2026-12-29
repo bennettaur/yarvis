@@ -152,6 +152,8 @@ struct SaveVerificationBody {
     harness_models: Patch<BTreeMap<String, Option<HarnessModelsBody>>>,
     #[serde(default)]
     second_opinion: Patch<SecondOpinionBody>,
+    #[serde(default)]
+    start_on_link: Patch<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -260,6 +262,7 @@ async fn patch_verification_route(
         )));
     }
     let harness = body.harness.into_option();
+    let start_on_link = body.start_on_link.non_null("startOnLink")?;
     let second_opinion = body
         .second_opinion
         .non_null("secondOpinion")?
@@ -323,6 +326,7 @@ async fn patch_verification_route(
             harness_models,
             second_opinion_enabled,
             second_opinion_harness,
+            start_on_link,
         },
     )
     .await?;

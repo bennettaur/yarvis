@@ -504,7 +504,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   up to `MAX_AGENT_LINKED_PRS` per repo. A linked PR shows in the workspace,
   holds its merges for heads-down feedback, is re-read on the user's provider
   rate limit, and can make the workspace the one **Start workspace** opens for
-  that PR when no workspace has it on its own branch. It can't remove a PR,
+  that PR when no workspace has it on its own branch. One whose branch the
+  workspace has checked out also gets a report started (`session_review/attach.rs`),
+  which runs none of the PR's code and stops for the user where a report the
+  assistant starts would. It can't remove a PR,
   bring back one the user unlinked (`relink` is the user route's alone), or
   make a PR count as on the workspace's branch, which archive's branch
   deletion and routing trust. `track_current_branch` can change that branch,
@@ -516,6 +519,13 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   agent it also takes only a branch stacked on the tracked one that no
   workspace row, archived or not, has named (`assert_agent_may_track`), since
   `add_worktree` never hands an agent an existing local branch.
+  `review_changes` and `answer_finding` ask for no token either. A review
+  spends the user's model budget on a commit already in one of that
+  workspace's worktrees, publishes nothing, and one runs per commit and
+  description. It fetches the commit from the session's clone into the review
+  clone after `refusal`, and its finding text goes back fenced. `holdsPush` is
+  advice the session follows, not a gate. For a high finding, Yarvis checks
+  only that the question named is the workspace's and answered.
   `get_failed_ci_log` asks for no token either:
   it only reads, and only the failing checks' logs of a PR in one of that
   workspace's own GitHub repos, redacted and fenced. Bodies

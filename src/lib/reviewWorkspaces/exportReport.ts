@@ -30,6 +30,8 @@ import {
   findingListLabel,
   OPINION_LABEL,
   PROOF_LABEL,
+  SESSION_DISAGREES_LABEL,
+  type SessionAnswer,
   secondOpinionSummary,
   THEME_RISK_LABEL,
   unclaimedLabel,
@@ -134,6 +136,9 @@ const opinionLine = (o: FindingOpinion | undefined) =>
     ? `${OPINION_LABEL[o.verdict]}${o.sameModel ? " (same model as this check)" : ""}${locationSuffix(o.path, o.line)}: ${o.reason}${o.quote ? ` ${code(o.quote)}` : ""}`
     : null;
 
+const sessionLine = (a: SessionAnswer | undefined) =>
+  a ? `${SESSION_DISAGREES_LABEL}: ${a.reason}` : null;
+
 const noLineSuffix = (noLine: true | undefined): string => (noLine ? " (No line given)" : "");
 
 const DISPROVED_HEADING = "Disproved by the second opinion";
@@ -166,6 +171,7 @@ function findingList(all: readonly VerificationFinding[]): string {
           f.detail,
           f.fix ? `Suggested fix: ${f.fix}` : null,
           opinionLine(f.secondOpinion),
+          sessionLine(f.sessionAnswer),
           rejectionLine(f),
         ],
       ),
@@ -182,7 +188,9 @@ function runState(item: ChecklistItem): string {
       ? "not run"
       : result.current
         ? `current head${result.reusedFrom ? `, reused from ${shortSha(result.reusedFrom)}` : ""}`
-        : `older head ${shortSha(result.headSha)}`,
+        : result.storyOutdated
+          ? "older description"
+          : `older head ${shortSha(result.headSha)}`,
   ];
   if (rerun?.status === "running") parts.push("re-running");
   if (rerun?.status === "failed") {
@@ -270,6 +278,7 @@ function claimsSection(claims: VerificationClaims | undefined): string | null {
       ` (from ${oneLine(c.source)})${locationSuffix(c.path, c.line)}${seeSuffix}`,
       [
         c.evidence,
+        sessionLine(c.sessionAnswer),
         c.test ? `Test:${locationSuffix(c.test.path, c.test.line)}` : null,
         c.proof?.current ? `${PROOF_LABEL[c.proof.outcome]}: ${oneLine(c.proof.reason)}` : null,
         ...(c.behaviours ?? []).map(
@@ -333,6 +342,7 @@ function riskSection(risk: VerificationReport["risk"]): string | null {
           c.detail,
           c.fix ? `Suggested fix: ${c.fix}` : null,
           opinionLine(c.secondOpinion),
+          sessionLine(c.sessionAnswer),
           rejectionLine(c),
         ],
       ),
@@ -433,7 +443,7 @@ function foldedSection(report: VerificationReport, heading: string): string | nu
         entry(
           `[${f.severity}] ${label}: ${f.title}`,
           `${locationSuffix(f.path, f.line)}${alsoInSuffix(f.alsoIn)}`,
-          [f.detail, opinionLine(f.secondOpinion), rejectionLine(f)],
+          [f.detail, opinionLine(f.secondOpinion), sessionLine(f.sessionAnswer), rejectionLine(f)],
         ),
       ),
   );

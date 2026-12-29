@@ -49,6 +49,7 @@ import {
   type ReportSection,
   SECTION_LABEL,
   type SeenBehaviour,
+  type SessionAnswer,
   type Severity,
   unclaimedLabel,
   VERIFICATION_CHECKS,
@@ -189,6 +190,8 @@ export interface PageItem {
   /** False when its check last answered at an older commit, whose lines may have moved. */
   current: boolean;
   opinion?: FindingOpinion;
+  /** Why the coding session that wrote the PR disagreed. */
+  sessionAnswer?: SessionAnswer;
   /** The second opinion's disproof or the reviewer's rejection took it out of view. */
   folded?: true;
   rejectedBefore?: RejectedBefore;
@@ -236,6 +239,8 @@ export interface ReviewPage {
   total: number;
   /** The checks whose answer is for the PR's head; only these can post or be asked about. */
   currentSections: ReadonlySet<ReportSection>;
+  /** The checks that are out of date only because the PR's description changed. */
+  storyOutdatedSections: ReadonlySet<ReportSection>;
   /** Problems to settle before approving, worst first. */
   needsAnswer: PageItem[];
   /** Those with something that looks off come first. */
@@ -523,6 +528,7 @@ function problem(
     foundBy: [foundBy, ...(f.alsoIn ?? []).map(findingListLabel).filter((l): l is string => !!l)],
     current,
     opinion: f.secondOpinion,
+    sessionAnswer: f.sessionAnswer,
     folded: f.folded,
     rejectedBefore: f.rejectedBefore,
     source,
@@ -675,7 +681,14 @@ function notCoveredBy(
   )) {
     add(`${why}: ${labels}.`);
   }
-  const older = items.filter((i) => i.result && !i.result.current);
+  const outdated = items.filter((i) => i.result && !i.result.current);
+  const readOlderDescription = outdated.filter((i) => i.result?.storyOutdated);
+  if (readOlderDescription.length > 0) {
+    add(
+      `Read an older description of the PR: ${readOlderDescription.map((i) => i.label).join(", ")}.`,
+    );
+  }
+  const older = outdated.filter((i) => !i.result?.storyOutdated);
   for (const { why, labels } of grouped(older, (i) => short(i.result?.headSha))) {
     add(`Checked at ${why}, but the PR is now at ${short(headSha)}: ${labels}.`);
   }
@@ -859,7 +872,12 @@ function ranAt(
   const saidAbove = reasons.some((r) => r.kind === "checks");
   if (saidAbove && current === 0) return "";
   if (results.length === 0) return "No check has run";
-  if (current === 0) return `Every check ran at an older commit than ${short(headSha)}`;
+  const readOlderDescription = results.some((i) => i.result?.storyOutdated);
+  if (current === 0) {
+    return readOlderDescription
+      ? "Every check is out of date"
+      : `Every check ran at an older commit than ${short(headSha)}`;
+  }
   const reusedFrom = results.flatMap((i) => i.result?.reusedFrom ?? []);
   const commits = [...new Set(reusedFrom)];
   const said =
@@ -867,7 +885,7 @@ function ranAt(
       ? `Checks hold at ${short(headSha)}, ${reusedFrom.length} reused from ${commits.length === 1 ? short(commits[0]) : "earlier commits"}`
       : `Checks ran at ${short(headSha)}`;
   if (saidAbove || current === results.length) return said;
-  return `${said}, ${plural(results.length - current, "check", "checks")} at an older commit`;
+  return `${said}, ${plural(results.length - current, "check", "checks")} ${readOlderDescription ? "out of date" : "at an older commit"}`;
 }
 
 export function reviewPage(input: ReviewPageInput): ReviewPage {
@@ -982,6 +1000,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
         line: claim.test?.line,
         foundBy: [`${claimsLabel(claim)}, from ${claim.source}`],
         current: isCurrent("claims"),
+        sessionAnswer: claim.sessionAnswer,
         source: { kind: "claim" },
         target: claimTarget(claim),
       });
@@ -1016,6 +1035,7 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
       line: claim.line,
       foundBy: [`${claimsLabel(claim)}, from ${claim.source}`],
       current: isCurrent("claims"),
+      sessionAnswer: claim.sessionAnswer,
       source: { kind: "claim" },
       target: claimTarget(claim),
     });
@@ -1154,6 +1174,9 @@ export function reviewPage(input: ReviewPageInput): ReviewPage {
     ran: currentSections.size,
     total: items.length,
     currentSections,
+    storyOutdatedSections: new Set(
+      items.filter((i) => i.result?.storyOutdated).map((i) => i.section),
+    ),
     needsAnswer: needs,
     reads: toRead.slice(0, MAX_READS).map((m) => m.entry),
     moreReads: [...toRead.slice(MAX_READS), ...mustRead.filter((m) => m.raisedAbove)],

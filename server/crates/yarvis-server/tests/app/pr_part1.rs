@@ -919,7 +919,7 @@ async fn verification_answers_the_defaults_before_anything_is_saved_with_each_se
     let (_, body) = api.get("/api/pr-models/verification").await;
     assert!(matches_object(
         &body,
-        &json!({ "maxBudgetUsd": 0, "sections": {} })
+        &json!({ "maxBudgetUsd": 0, "sections": {}, "startOnLink": true })
     ));
     assert!(
         body["sectionDefaults"]

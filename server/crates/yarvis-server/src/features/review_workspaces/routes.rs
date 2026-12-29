@@ -601,6 +601,7 @@ fn start_options(body: &Bytes) -> ApiResult<StartVerificationOptions> {
         choice: body.choice.unwrap_or_default(),
         harness: body.harness,
         user_asked: true,
+        ..StartVerificationOptions::default()
     })
 }
 

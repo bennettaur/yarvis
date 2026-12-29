@@ -157,6 +157,8 @@ public struct PageItem: Sendable, Equatable, Identifiable {
     /// False when its check last answered at an older commit, whose lines may have moved.
     public var current: Bool
     public var opinion: FindingOpinion?
+    /// Why the session that wrote the PR disagreed with it.
+    public var sessionAnswer: SessionAnswer?
     /// The second opinion's disproof or the reviewer's rejection took it out of view.
     public var folded = false
     public var rejectedBefore: RejectedBefore?
@@ -586,7 +588,12 @@ private func notCovered(_ input: ReviewPageInput, _ assessment: ReviewAssessment
     }) {
         add("\(group.why): \(group.labels).")
     }
-    let older = items.filter { $0.result.map { !$0.current } ?? false }
+    let outdated = items.filter { $0.result.map { !$0.current } ?? false }
+    let readOlderDescription = outdated.filter { $0.result?.storyOutdated == true }
+    if !readOlderDescription.isEmpty {
+        add("Read an older description of the PR: \(readOlderDescription.map(\.label).joined(separator: ", ")).")
+    }
+    let older = outdated.filter { $0.result?.storyOutdated != true }
     for group in grouped(older, { shortCommit($0.result?.headSha) }) {
         add("Checked at \(group.why), but the PR is now at \(shortCommit(input.headSha)): \(group.labels).")
     }
@@ -730,7 +737,11 @@ private func ranAt(_ items: [ChecklistItem], headSha: String?, reasons: [Verdict
     let saidAbove = reasons.contains { $0.kind == .checks }
     if saidAbove, current == 0 { return "" }
     if results.isEmpty { return "No check has run" }
-    if current == 0 { return "Every check ran at an older commit than \(shortCommit(headSha))" }
+    let readOlderDescription = results.contains { $0.storyOutdated == true }
+    if current == 0 {
+        return readOlderDescription ? "Every check is out of date"
+            : "Every check ran at an older commit than \(shortCommit(headSha))"
+    }
     // Nothing the check read has changed since the commit its result came from.
     let reused = results.compactMap { $0.current ? $0.reusedFrom : nil }
     let commits = Set(reused)
@@ -738,7 +749,7 @@ private func ranAt(_ items: [ChecklistItem], headSha: String?, reasons: [Verdict
     let said = reused.isEmpty ? "Checks ran at \(shortCommit(headSha))"
         : "Checks hold at \(shortCommit(headSha)), \(reused.count) reused from \(from)"
     if saidAbove || current == results.count { return said }
-    return "\(said), \(reportPlural(results.count - current, "check", "checks")) at an older commit"
+    return "\(said), \(reportPlural(results.count - current, "check", "checks")) \(readOlderDescription ? "out of date" : "at an older commit")"
 }
 
 /// Puts a suggestion on the item in `items` its finding is about, unless that
@@ -918,6 +929,7 @@ private func findingProblem(_ f: VerificationFinding, section: String, label: St
         severity: f.severity, badge: f.severity, title: f.title, details: problemDetails(f.detail, fix: f.fix),
         path: f.path, line: f.line, noLine: f.noLine == true,
         foundBy: [label] + (f.alsoIn ?? []).compactMap(findingListLabel), current: current, opinion: f.secondOpinion,
+        sessionAnswer: f.sessionAnswer,
         folded: f.folded == true, rejectedBefore: f.rejectedBefore, source: .finding, target: target)
 }
 
@@ -931,6 +943,7 @@ private func concernProblem(_ c: VerificationConcern, current: Bool) -> PageItem
         severity: c.severity ?? "medium", badge: c.severity ?? "unrated", title: c.title,
         details: problemDetails(c.detail, fix: c.fix), path: c.path, line: c.line, noLine: c.noLine == true,
         foundBy: ["Risk"] + (c.alsoIn ?? []).compactMap(findingListLabel), current: current, opinion: c.secondOpinion,
+        sessionAnswer: c.sessionAnswer,
         folded: c.folded == true, rejectedBefore: c.rejectedBefore, source: .concern(c), target: target)
 }
 
@@ -995,7 +1008,7 @@ public func reviewPage(_ input: ReviewPageInput) -> ReviewPage {
             lists.place(PageItem(
                 severity: "medium", badge: "claim \(wrong.label.lowercased())", title: claim.claim,
                 details: [PageItem.Detail(text: wrong.reason)], path: claim.test?.path, line: claim.test?.line,
-                foundBy: foundBy, current: claimsCurrent, source: .claim, target: claimTarget(claim)))
+                foundBy: foundBy, current: claimsCurrent, sessionAnswer: claim.sessionAnswer, source: .claim, target: claimTarget(claim)))
             continue
         }
         guard isUnmetClaim(claim.status) else {
@@ -1017,7 +1030,7 @@ public func reviewPage(_ input: ReviewPageInput) -> ReviewPage {
         lists.place(PageItem(
             severity: claim.status == "partial" ? "medium" : "high", badge: "claim \(claim.badge.lowercased())",
             title: claim.claim, details: details((nil, claim.evidence), ("Covers:", covers)),
-            path: claim.path, line: claim.line, foundBy: foundBy, current: claimsCurrent, source: .claim,
+            path: claim.path, line: claim.line, foundBy: foundBy, current: claimsCurrent, sessionAnswer: claim.sessionAnswer, source: .claim,
             target: claimTarget(claim)))
     }
 

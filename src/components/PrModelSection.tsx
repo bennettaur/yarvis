@@ -487,6 +487,7 @@ export default function PrModelSection() {
         prev && {
           ...prev,
           ...(patch.maxBudgetUsd !== undefined && { maxBudgetUsd: patch.maxBudgetUsd }),
+          ...(patch.startOnLink !== undefined && { startOnLink: patch.startOnLink }),
           sections: { ...prev.sections, ...patch.sections },
           secondOpinion: {
             ...prev.secondOpinion,
@@ -606,6 +607,14 @@ export default function PrModelSection() {
             onError={setError}
           >
             <div className="space-y-3">
+              <label className="flex items-center gap-2 text-xs text-zinc-400">
+                <input
+                  type="checkbox"
+                  checked={verification.startOnLink}
+                  onChange={(e) => void saveVerification({ startOnLink: e.target.checked })}
+                />
+                Start a report when a coding session links a pull request that has none
+              </label>
               <VerificationSectionRuns
                 value={verification}
                 onSave={(patch) => void saveVerification(patch)}

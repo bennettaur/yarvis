@@ -182,6 +182,10 @@ private func rejectionLine(_ r: RejectedBefore?) -> String? {
     return reason.map { "\(r.note): \($0)" } ?? r.note
 }
 
+private func sessionLine(_ a: SessionAnswer?) -> String? {
+    a.map { "\(SessionAnswer.disagreesLabel): \($0.reason)" }
+}
+
 /// The findings in view; a folded one is listed under its own heading.
 private func findingList(_ all: [VerificationFinding]) -> String {
     if all.isEmpty { return "No findings." }
@@ -193,7 +197,7 @@ private func findingList(_ all: [VerificationFinding]) -> String {
     }
     return findings.map {
         entry("[\($0.severity)] \($0.title)", locationSuffix($0.path, $0.line) + noLineSuffix($0.noLine) + alsoInSuffix($0.alsoIn),
-              [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), rejectionLine($0.rejectedBefore)])
+              [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
     }
     .joined(separator: "\n")
 }
@@ -203,7 +207,7 @@ private func runState(_ item: ChecklistItem) -> String {
     let rerun = item.latest.flatMap { $0.id != result?.id ? $0 : nil }
     if result == nil && rerun?.status == "running" { return "running" }
     var parts = [result.map { r in
-        guard r.current else { return "older head \(reportSha(r.headSha))" }
+        guard r.current else { return r.storyOutdated == true ? "older description" : "older head \(reportSha(r.headSha))" }
         return "current head" + (r.reusedFrom.map { ", reused from \(reportSha($0))" } ?? "")
     } ?? "not run"]
     switch rerun?.status {
@@ -276,7 +280,7 @@ private func claimsSection(_ claims: VerificationClaims?) -> String? {
         let status = c.support.flatMap { $0.isEmpty ? nil : "\(c.status), \($0)" } ?? c.status
         let proof = c.proof.flatMap { $0.current ? "\($0.label): \(line($0.reason))" : nil }
         return entry("[\(status)] \(c.claim)", " (from \(line(c.source)))\(locationSuffix(c.path, c.line))\(covered)",
-                     [c.evidence, c.test.map { "Test:\(locationSuffix($0.path, $0.line))" }, proof]
+                     [c.evidence, sessionLine(c.sessionAnswer), c.test.map { "Test:\(locationSuffix($0.path, $0.line))" }, proof]
                         + (c.behaviours ?? []).map { "Covers: \(line($0.behaviour))\(locationSuffix($0.path, $0.line))" })
     }
     var parts = ["## \(claims.label)", items.isEmpty ? "No claims." : items.joined(separator: "\n")]
@@ -319,7 +323,7 @@ private func riskSection(_ risk: VerificationRisk?) -> String? {
     if !concerns.isEmpty {
         parts.append("Concerns:\n\n" + concerns.map {
             entry(($0.severity.map { "[\($0)] " } ?? "") + $0.title, locationSuffix($0.path, $0.line) + noLineSuffix($0.noLine) + alsoInSuffix($0.alsoIn),
-                  [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), rejectionLine($0.rejectedBefore)])
+                  [$0.detail, fixLine($0.fix), opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
         }
             .joined(separator: "\n"))
     }
@@ -397,12 +401,12 @@ private func foldedSection(_ report: VerificationReport, _ heading: String) -> S
     func findings(_ label: String, _ list: [VerificationFinding]) -> [String] {
         list.filter { foldedUnder($0.folded, $0.rejectedBefore) == heading }.map {
             add(label, $0.title, $0.severity, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
-                [$0.detail, opinionLine($0.secondOpinion), rejectionLine($0.rejectedBefore)])
+                [$0.detail, opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
         }
     }
     let concerns = (report.risk?.concerns ?? []).filter { foldedUnder($0.folded, $0.rejectedBefore) == heading }.map {
         add("Risk", $0.title, $0.severity, locationSuffix($0.path, $0.line) + alsoInSuffix($0.alsoIn),
-            [$0.detail, opinionLine($0.secondOpinion), rejectionLine($0.rejectedBefore)])
+            [$0.detail, opinionLine($0.secondOpinion), sessionLine($0.sessionAnswer), rejectionLine($0.rejectedBefore)])
     }
     let entries = findings("Unfinished work", report.claims?.gaps ?? []) + concerns
         + VerificationSections.checks.flatMap { findings(verificationCheckLabels[$0] ?? $0, report.check($0)?.findings ?? []) }

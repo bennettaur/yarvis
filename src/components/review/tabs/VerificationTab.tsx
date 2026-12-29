@@ -323,7 +323,9 @@ function ChecklistRow({
         {notNeeded && <span className="text-[11px] text-zinc-500">{notNeeded}</span>}
         {result && !result.current && (
           <span className="text-[11px] text-amber-300">
-            older head ({shortSha(result.headSha)})
+            {result.storyOutdated
+              ? "older description"
+              : `older head (${shortSha(result.headSha)})`}
           </span>
         )}
         {result?.reusedFrom && (

@@ -598,3 +598,47 @@ async fn every_review_diff_is_hardened_and_ignores_submodules() {
         );
     }
 }
+
+#[tokio::test]
+async fn takes_a_draft_commit_whose_deltas_need_a_blob_the_clone_never_fetched() {
+    let remote = TestRemote::new();
+    let lines: Vec<String> = (0..4000)
+        .map(|n| format!("line {n} {}", n * 7919))
+        .collect();
+    std::fs::write(remote.work.join("long.txt"), lines.join("\n")).unwrap();
+    sh(&remote.work, &["add", "-A"]);
+    sh(&remote.work, &["commit", "-q", "-m", "a long file"]);
+    let bare = remote.bare.to_string_lossy().into_owned();
+    sh(&remote.work, &["push", "-q", &bare, "main"]);
+
+    let root = tempfile::tempdir().unwrap();
+    let clone_path = root.path().join("clone");
+    let runners = test_runners();
+    ensure_review_clone(&runners, &remote.url, &clone_path)
+        .await
+        .unwrap();
+    // The session's own clone, with a commit it hasn't pushed.
+    let session = root.path().join("session");
+    let session_s = session.to_string_lossy().into_owned();
+    sh(root.path(), &["clone", "-q", &remote.url, &session_s]);
+    let mut edited = lines;
+    edited[2000] = "changed".into();
+    std::fs::write(session.join("long.txt"), edited.join("\n")).unwrap();
+    sh(&session, &["commit", "-q", "-am", "draft"]);
+    let head = sh(&session, &["rev-parse", "HEAD"]).trim().to_string();
+
+    let id = Uuid::new_v4();
+    let shas = fetch_draft(&runners, &clone_path, &session, id, &head, "main")
+        .await
+        .unwrap();
+    assert_eq!(shas.head_sha, head);
+    assert_eq!(shas.merge_base_sha, shas.base_sha);
+    let read = sh(&clone_path, &["show", &format!("{head}:long.txt")]);
+    assert_eq!(read, edited.join("\n"));
+
+    drop_draft(&runners, &clone_path, id).await.unwrap();
+    assert_eq!(
+        sh(&clone_path, &["for-each-ref", "refs/yarvis-review/"]),
+        ""
+    );
+}

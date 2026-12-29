@@ -19,6 +19,7 @@ use super::service::{
     DiffFacts, PR_READY, ReviewDeps, ReviewResult, ReviewWorkspacePr, get_review_pr,
     review_diff_facts, safe_message,
 };
+use super::session_review::findings::mark_session_answers;
 use super::verification::answer::Severity;
 use super::verification::prevention::{
     PREVENTION_RUN_KIND, PreventionSuggestion, cost_at_heads, suggestions_at_heads,
@@ -189,8 +190,13 @@ pub struct ChecklistRun {
     pub live: bool,
     /// The commit it ran against.
     pub head_sha: Option<String>,
-    /// True when that is the PR's head now, or nothing it read has changed since.
+    /// True when that is the PR's head now, or nothing it read has changed since,
+    /// and the PR's text is what it read.
     pub current: bool,
+    /// Set on a review made before the PR opened, whose section reads the
+    /// description, when the PR's differs from the draft it read.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub story_outdated: bool,
     /// The commit it ran against, when the result is shown again for the PR's head now.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reused_from: Option<String>,
@@ -262,18 +268,23 @@ pub struct VerificationChecklist {
     pub claim_proof: Option<ClaimProofRun>,
 }
 
+/// Set on a run whose section read a draft description the PR didn't open with.
+pub(super) const STORY_OUTDATED_KEY: &str = "storyOutdated";
+/// Set on a run of a coding session's review, with the branch it reviewed.
+pub(super) const DRAFT_KEY: &str = "draftKey";
+
 /// More runs than any PR's checklist needs, so a PR re-run for months can't make the read unbounded.
 const MAX_RUNS_READ: i64 = 300;
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct RunRow {
-    id: Uuid,
-    status: String,
+pub(super) struct RunRow {
+    pub(super) id: Uuid,
+    pub(super) status: String,
     error: Option<String>,
     cost_usd: Option<f64>,
     started_at: Timestamp,
     finished_at: Option<Timestamp>,
-    meta: Value,
+    pub(super) meta: Value,
 }
 
 impl RunRow {
@@ -282,6 +293,14 @@ impl RunRow {
             .get("headSha")
             .and_then(Value::as_str)
             .map(str::to_string)
+    }
+
+    fn story_outdated(&self) -> bool {
+        self.meta.get(STORY_OUTDATED_KEY) == Some(&Value::Bool(true))
+    }
+
+    pub(super) fn writes(&self, section: ReportSection) -> bool {
+        run_sections(&self.meta).contains(&section)
     }
 
     fn had_finished_by(&self, at: Timestamp) -> bool {
@@ -308,8 +327,9 @@ impl RunRow {
         self.meta.get("notNeeded").is_some()
     }
 
+    /// Whether its answer is about the PR as it is at `head`.
     fn holds_at(&self, head: &str) -> bool {
-        self.heads().iter().any(|h| h == head)
+        !self.story_outdated() && self.heads().iter().any(|h| h == head)
     }
 
     fn latest_head(&self) -> Option<String> {
@@ -384,7 +404,7 @@ pub async fn earlier_runs(
 }
 
 /// The PR's verification runs, newest first. Without what each looked at, which can be long.
-async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
+pub(super) async fn verification_run_rows(db: &PgPool, ref_key: &str) -> sqlx::Result<Vec<RunRow>> {
     run_rows(db, VERIFICATION_RUN_KIND, ref_key).await
 }
 
@@ -422,6 +442,30 @@ async fn replay_run_rows(db: &PgPool, replay: &ReplayRuns<'_>) -> sqlx::Result<V
     .bind(replay.target_key)
     .bind(replay.label)
     .bind(replay.entry.to_string())
+    .fetch_all(db)
+    .await
+}
+
+/// The runs a coding session's reviews of one branch made at `head_sha`
+/// against `base_ref`, newest first.
+pub(super) async fn draft_run_rows(
+    db: &PgPool,
+    draft_key: &str,
+    head_sha: &str,
+    base_ref: &str,
+) -> sqlx::Result<Vec<RunRow>> {
+    sqlx::query_as(
+        "SELECT id, status, error, cost_usd, started_at, finished_at, meta - $6::text AS meta \
+         FROM agent_runs \
+         WHERE kind = $1 AND meta->>'draftKey' = $2 AND meta->>'headSha' = $3 \
+         AND meta->>'baseRef' = $4 ORDER BY started_at DESC LIMIT $5",
+    )
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(draft_key)
+    .bind(head_sha)
+    .bind(base_ref)
+    .bind(MAX_RUNS_READ)
+    .bind(LOOKED_AT_KEY)
     .fetch_all(db)
     .await
 }
@@ -633,7 +677,12 @@ fn mark_items(answers: &mut [SectionAnswer], said: &ItemAnswers) {
 
 impl SectionAnswer {
     /// Put under `head` when it holds there, else under the commit it ran against.
-    fn of(section: ReportSection, row: &RunRow, report: &Report, head: Option<&str>) -> Self {
+    pub(super) fn of(
+        section: ReportSection,
+        row: &RunRow,
+        report: &Report,
+        head: Option<&str>,
+    ) -> Self {
         let holds = head.filter(|head| row.holds_at(head));
         Self {
             section,
@@ -734,6 +783,9 @@ pub async fn verification_checklist(
     };
 
     let mut report = assemble_report(&answers, pr.head_sha.as_deref());
+    if let Some(report) = &mut report {
+        mark_session_answers(db, &pr.pr_ref, report).await?;
+    }
     let claim_proof = match answers.iter().find(|a| a.section == ReportSection::Claims) {
         Some(claims) => {
             let shown = report.as_mut().and_then(|report| report.get_mut("claims"));
@@ -799,6 +851,7 @@ async fn checklist_items(
             incomplete: None,
             judged: None,
             not_needed: row.is_not_needed(),
+            story_outdated: row.story_outdated(),
         }
     };
     let results = newest_answers(db, rows).await?;
@@ -1076,7 +1129,8 @@ pub async fn first_pass_in_replay(
     first_pass_from(db, &rows, replay.head_sha).await
 }
 
-async fn first_pass_from(
+/// [`first_pass_at_head`] among `rows`, newest first.
+pub(super) async fn first_pass_from(
     db: &PgPool,
     rows: &[RunRow],
     head_sha: &str,
@@ -1248,7 +1302,7 @@ fn has_answer(report: &Report, section: ReportSection) -> bool {
 /// Each section's newest succeeded run with an answer for it. Stored reports
 /// are big, so they are loaded a round at a time: each section's next
 /// candidate, newest first, until every section has an answer or runs out.
-async fn newest_answers<'a>(
+pub(super) async fn newest_answers<'a>(
     db: &PgPool,
     rows: &'a [RunRow],
 ) -> sqlx::Result<HashMap<ReportSection, (&'a RunRow, Report)>> {
@@ -1303,7 +1357,7 @@ async fn newest_answers<'a>(
 
 /// What a check's stored answer leaves out: files it was given and didn't
 /// read, or a reading group whose process failed.
-fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
+pub(super) fn incomplete(report: &Report, section: ReportSection) -> Option<String> {
     let list = |value: Option<&Value>| value.and_then(Value::as_array).cloned().unwrap_or_default();
     let unread = list(report.get(UNREAD_KEY)).len();
     let answer = report.get(section.as_str());

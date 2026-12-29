@@ -709,7 +709,8 @@ struct ReviewVerificationTab: View {
                         Text(verbatim: why).font(.caption).foregroundStyle(.secondary)
                     }
                     if let result = item.result, !result.current {
-                        Chip(text: "older head (\(reportSha(result.headSha)))", color: .orange)
+                        Chip(text: result.storyOutdated == true ? "older description" : "older head (\(reportSha(result.headSha)))",
+                             color: .orange)
                     }
                     if let commit = item.result?.reusedFrom {
                         Text("reused from \(reportSha(commit))").font(.caption).foregroundStyle(.secondary)

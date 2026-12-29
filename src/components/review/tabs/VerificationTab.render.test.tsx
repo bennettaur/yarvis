@@ -779,6 +779,19 @@ describe("VerificationTab", () => {
     expect(gaps).toContain("Checked at ggggggg, but the PR is now at hhhhhhh: Test quality.");
   });
 
+  it("says a result read an older description when the commit is the PR's own", async () => {
+    const host = await mount(
+      checklist({
+        items: { tests: { latest: run(), result: run({ current: false, storyOutdated: true }) } },
+        report: { mustRead: [], tests: check },
+      }),
+    );
+    expect(textOf(row(host, "Test quality").innerHTML)).toContain("older description");
+    const text = textOf(host.innerHTML);
+    expect(text).toContain("Read an older description of the PR: Test quality.");
+    expect(text).not.toContain("older head");
+  });
+
   // Its line numbers are for the head it read, which may be different code now.
   it("offers posting a finding only from a section whose result is on the current head", async () => {
     const report: VerificationReport = {

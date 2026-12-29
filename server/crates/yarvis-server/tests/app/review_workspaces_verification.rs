@@ -5,9 +5,12 @@
 //! open until the test writes `release` into its folder, reads src/a.ts's
 //! patch, then answers with its agent's part of [`report`].
 
+#[path = "review_workspaces_session.rs"]
+mod session;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use yarvis_forge::types::pr::AllPrFiles;
@@ -176,6 +179,7 @@ pub(crate) struct FakeVerification {
     pub(crate) detail: Mutex<PrDetail>,
     program: String,
     sandbox_exec: String,
+    details_read: AtomicUsize,
     budget: Mutex<f64>,
     /// What the PR's registered repo says about verifying it.
     pub(crate) repo: Mutex<RepoVerificationSettings>,
@@ -197,6 +201,7 @@ pub(crate) struct FakeVerification {
 #[async_trait]
 impl VerificationDeps for FakeVerification {
     async fn load_detail(&self, _pr_ref: &PrRef) -> Result<PrDetail, String> {
+        self.details_read.fetch_add(1, Ordering::SeqCst);
         let from_fork = self.from_fork.lock().unwrap().ok_or("GitHub is down")?;
         Ok(PrDetail {
             from_fork,
@@ -244,6 +249,7 @@ impl VerificationDeps for FakeVerification {
                 ("pim".to_string(), tier("anthropic/claude-haiku-5-5:low")),
             ]),
             second_opinion: self.second_opinion.lock().unwrap().clone(),
+            start_on_link: true,
         })
     }
 
@@ -423,6 +429,7 @@ fi
             detail: Mutex::new(detail()),
             program,
             sandbox_exec,
+            details_read: AtomicUsize::new(0),
             budget: Mutex::new(0.5),
             repo: Mutex::new(repo_verification_settings_of(None)),
             named_tickets: Mutex::default(),

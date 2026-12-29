@@ -38,6 +38,7 @@ pub mod review_marks;
 pub mod routes;
 mod routes_support;
 pub mod service;
+pub mod session_review;
 pub mod setup_guard;
 pub mod since_reads;
 pub mod since_review;

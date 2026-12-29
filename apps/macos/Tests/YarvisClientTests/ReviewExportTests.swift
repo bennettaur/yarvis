@@ -216,6 +216,19 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(md.contains("| Quality | not run |"))
     }
 
+    @Test func saysAResultReadAnOlderDescriptionAndWhatTheSessionDisagreedWith() throws {
+        let report = try JSONDecoder().decode(VerificationReport.self, from: Data(#"""
+        { "tests": { "status": "issues", "findings": [
+          { "title": "Untested", "detail": "d", "severity": "high",
+            "sessionAnswer": { "answer": "disagree", "reason": "b is generated" } } ] } }
+        """#.utf8))
+        let outdated = ChecklistRun(id: "a", status: "succeeded", live: false, headSha: "h", current: false,
+                                    storyOutdated: true, startedAt: "")
+        let md = verificationReportMarkdown(input(report: report, items: [item("Claims", result: outdated)]), nonce: "n")
+        #expect(md.contains("| Claims | older description |"))
+        #expect(md.contains("- **[high] Untested**\n  > d\n  > Coding session disagrees: b is generated"))
+    }
+
     @Test func saysWhichCommitAReusedResultIsFrom() {
         var kept = ChecklistRun(id: "a", status: "succeeded", live: false, headSha: "0123456789", current: true, startedAt: "")
         kept.reusedFrom = "0123456789"
