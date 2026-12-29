@@ -227,8 +227,9 @@
     return { start, end };
   };
 
-  // The edge being dragged, and how far the finger is from it. The edge is null after a long
-  // press, until the finger leaves the word it selected.
+  // The edge being dragged, and how far the finger is from it. After a long press the finger is
+  // on the text itself, so the letter under it counts, and the edge is null until it leaves the
+  // word that was selected.
   let drag = null;
   let finger = null;
   let edgeScroll = 0;
@@ -249,13 +250,13 @@
       term.rows - 1,
     );
     const line = (row + term.buffer.active.viewportY) * term.cols;
+    const cell = line + Math.min(Math.floor(x), term.cols - 1);
     if (!drag.edge) {
-      const cell = line + Math.min(Math.floor(x), term.cols - 1);
       if (cell >= range.start && cell < range.end) return;
       drag.edge = cell < range.start ? "start" : "end";
     }
     const fixed = drag.edge === "start" ? range.end : range.start;
-    const moving = line + Math.round(x);
+    const moving = drag.onText ? (cell < fixed ? cell : cell + 1) : line + Math.round(x);
     if (moving === fixed) return;
     drag.edge = moving < fixed ? "start" : "end";
     select(Math.min(moving, fixed), Math.max(moving, fixed));
@@ -276,7 +277,7 @@
   };
 
   const startDrag = (edge, dx, dy) => {
-    drag = { edge, dx, dy };
+    drag = { edge, dx, dy, onText: edge === null };
     edgeScroll = setInterval(scrollAtEdge, 50);
   };
 

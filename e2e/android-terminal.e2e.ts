@@ -133,9 +133,20 @@ test("a word that wraps onto the next line is copied whole", async () => {
 test("keeping the finger down after the long press extends the selection", async () => {
   await output("one two three\r\nfour five six\r\n");
   await hold(await cell(5, 0));
-  await move(await cell(8, 1));
+  // Just inside the left of the letter, which is still that letter.
+  const at = await cell(8, 1);
+  await move({ x: at.x - 3, y: at.y });
   await up();
   expect(await copied()).toBe("two three\nfour five");
+});
+
+test("dragging back from the word selects from the letter under the finger", async () => {
+  await output("one two three\r\n");
+  await hold(await cell(9, 0));
+  const at = await cell(4, 0);
+  await move({ x: at.x + 3, y: at.y });
+  await up();
+  expect(await copied()).toBe("two three");
 });
 
 test("each handle moves its own end, and they can cross", async () => {
