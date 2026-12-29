@@ -391,3 +391,72 @@ test("a paste can't break out of the brackets a program asked for", async () => 
   await page.evaluate((data) => window.yarvis.paste(data), b64);
   expect((await calls("onData")).pop()).toBe("\x1b[200~é one\rtwo[201~three\x1b[201~");
 });
+
+test("a drag in a full-screen program scrolls it a line for each line dragged", async () => {
+  // The alternate screen, with wheel reports in SGR form.
+  await output("\x1b[?1049h\x1b[?1000h\x1b[?1006h\r\nfull-screen");
+  await down(await cell(5, 25));
+  for (let row = 24; row >= 15; row--) await move(await cell(5, row));
+  await page.waitForTimeout(150); // Past the point where letting go would keep it scrolling.
+  await up();
+  const reports = (await calls("onData")).filter((data) => String(data).startsWith("\x1b[<65;"));
+  expect(reports).toHaveLength(10);
+});
+
+test("a drag in a full-screen program without a mouse sends an arrow for each line", async () => {
+  await output("\x1b[?1049h\r\nfull-screen");
+  await down(await cell(5, 15));
+  for (let row = 16; row <= 25; row++) await move(await cell(5, row));
+  await page.waitForTimeout(150);
+  await up();
+  expect(await calls("onData")).toEqual(Array(10).fill("\x1b[A"));
+});
+
+/** A quick swipe down the screen, covering about 12 lines. */
+async function swipe() {
+  const { y } = await cell(5, 5);
+  // The events carry their own times, so a slow runner can't make this a slow drag. The times
+  // are in the past, but after the page loaded, or Chromium replaces them.
+  await page.waitForFunction(() => performance.now() > 1000);
+  const start = Date.now() / 1000 - 0.5;
+  const send = (type: "touchStart" | "touchMove" | "touchEnd", frame: number, points: Point[]) =>
+    touch.send("Input.dispatchTouchEvent", {
+      type,
+      timestamp: start + frame * 0.016,
+      touchPoints: points,
+    });
+  // The last move is a short one, as a finger's often is while it lifts.
+  const moves = [40, 80, 120, 160, 164];
+  await send("touchStart", 0, [{ x: 200, y }]);
+  for (const [i, dy] of moves.entries()) await send("touchMove", i + 1, [{ x: 200, y: y + dy }]);
+  await send("touchEnd", moves.length + 1, []);
+}
+
+test("a quick swipe carries on well past where the finger left, then stops", async () => {
+  await output(`${Array.from({ length: 1000 }, (_, i) => `line ${i}`).join("\r\n")}\r\n`);
+  const top = async () =>
+    Number((await page.locator(".xterm-rows > div").first().innerText()).replace("line ", ""));
+  const before = await top();
+  await swipe();
+  await expect.poll(async () => before - (await top())).toBeGreaterThan(50);
+  await expect
+    .poll(async () => {
+      const at = await top();
+      await page.waitForTimeout(200);
+      return (await top()) === at;
+    })
+    .toBe(true);
+  expect(before - (await top())).toBeLessThan(150);
+});
+
+test("a quick swipe carries on in a full-screen program until a tap", async () => {
+  await output("\x1b[?1049h\r\nfull-screen");
+  await swipe();
+  await expect.poll(async () => (await calls("onData")).length).toBeGreaterThan(20);
+  await down({ x: 200, y: 300 });
+  await up();
+  const sent = await calls("onData");
+  await page.waitForTimeout(300);
+  expect(await calls("onData")).toEqual(sent);
+  expect(new Set(sent)).toEqual(new Set(["\x1b[A"]));
+});

@@ -93,8 +93,9 @@
       for (let i = 0; i < Math.abs(lines); i++) {
         target.dispatchEvent(
           new WheelEvent("wheel", {
-            deltaY: Math.sign(lines) * cellHeight(),
-            deltaMode: 0,
+            // In lines, because xterm slows a pixel distance this small to a third.
+            deltaY: Math.sign(lines),
+            deltaMode: WheelEvent.DOM_DELTA_LINE,
             bubbles: true,
             cancelable: true,
           }),
@@ -320,9 +321,20 @@
   let moved = false;
   let stoppedFling = false;
   let leftover = 0; // Pixels dragged that don't yet make a whole line.
-  let velocity = 0; // Pixels a millisecond, positive when dragging up.
+  let recentMoves = []; // How far each recent move went, and when it began.
   let lastMove = 0;
   let fling = 0;
+
+  const VELOCITY_WINDOW_MS = 80; // How far back a swipe's speed is averaged.
+  const FLING_SLOWDOWN = 0.998; // The share of its speed a fling keeps each millisecond.
+
+  // Pixels a millisecond, positive when dragging up. Averaged, because a finger often slows for
+  // the last move before it lifts.
+  const dragVelocity = () => {
+    const distance = recentMoves.reduce((sum, move) => sum + move.dy, 0);
+    const since = recentMoves[0]?.startedAt ?? lastMove;
+    return distance / Math.max(1, lastMove - since);
+  };
 
   const stopFling = () => {
     if (fling) cancelAnimationFrame(fling);
@@ -376,7 +388,7 @@
     touchY = e.touches[0].clientY;
     moved = false;
     leftover = 0;
-    velocity = 0;
+    recentMoves = [];
     lastMove = e.timeStamp;
   });
   listen("touchmove", (e) => {
@@ -395,8 +407,9 @@
     clearTimeout(longPress);
     touchX = e.touches[0].clientX;
     if (serverSized) container.scrollLeft += dx;
-    const dt = Math.max(1, e.timeStamp - lastMove);
-    velocity = 0.8 * (dy / dt) + 0.2 * velocity;
+    // The newest move always counts, even one that a busy page delivered late.
+    recentMoves = recentMoves.filter((move) => e.timeStamp - move.startedAt <= VELOCITY_WINDOW_MS);
+    recentMoves.push({ dy, startedAt: lastMove });
     lastMove = e.timeStamp;
     touchY = y;
     scrollPixels(dy);
@@ -413,14 +426,15 @@
     } else if (touchY !== null && !moved) {
       term.focus();
       bridge.onTap();
-    } else if (moved && e.timeStamp - lastMove < 100 && Math.abs(velocity) > 0.3) {
+    } else if (moved && e.timeStamp - lastMove < 100 && Math.abs(dragVelocity()) > 0.3) {
       // Keep going after a quick swipe, slowing to a stop.
+      let velocity = dragVelocity();
       let last = performance.now();
       const step = (now) => {
         const dt = now - last;
         last = now;
         scrollPixels(velocity * dt);
-        velocity *= 0.995 ** dt;
+        velocity *= FLING_SLOWDOWN ** dt;
         fling = Math.abs(velocity) > 0.05 ? requestAnimationFrame(step) : 0;
       };
       fling = requestAnimationFrame(step);
