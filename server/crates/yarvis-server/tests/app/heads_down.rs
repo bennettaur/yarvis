@@ -239,6 +239,21 @@ mod questions {
     }
 
     #[tokio::test]
+    async fn keeps_an_approval_of_one_call_out_of_decision_memory() {
+        let api = Api::new().await;
+        let db = api.db();
+        let args = json!({ "workspaceId": WORKSPACE_ID });
+        let question = ask_question(db, &approval("archive_workspace", args))
+            .await
+            .unwrap();
+        let answered = answer(db, question.id, choice("approve")).await.unwrap();
+        assert_eq!(answered.status, QuestionStatus::Answered);
+
+        save_due_decisions(&api.state).await;
+        assert!(decision_memories(db).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn doesnt_remember_an_answer_twice_when_a_save_died_before_recording_it() {
         let api = Api::new().await;
         let db = api.db();

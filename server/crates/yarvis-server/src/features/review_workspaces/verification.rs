@@ -463,8 +463,8 @@ const BYTES_PER_TOKEN: f64 = 3.5;
 fn model_id(model: VerificationModel) -> &'static str {
     match model {
         VerificationModel::Haiku => "claude-haiku-5-5",
-        VerificationModel::Sonnet => "claude-sonnet-5",
-        VerificationModel::Opus => "claude-opus-5-5",
+        VerificationModel::Sonnet => "claude-sonnet-5-6",
+        VerificationModel::Opus => "claude-opus-5-6",
     }
 }
 
@@ -1061,8 +1061,8 @@ mod tests {
 
     #[test]
     fn size_prices_tokens_read_as_one_cache_write_and_resend_cache_reads_at_the_models_rates() {
-        // Sonnet 5: $2/M input, $0.2/M cache read. 350 KB read is 100k tokens on top of the base.
-        let per_token = (1.25 * 2.0 + 15.0 * 0.2) / 1_000_000.0;
+        // Sonnet 5.6: $2/M input, $0.1/M cache read. 350 KB read is 100k tokens on top of the base.
+        let per_token = (1.25 * 2.0 + 15.0 * 0.1) / 1_000_000.0;
         assert!(close(
             estimate_run_cost_usd(VerificationModel::Sonnet, 350_000),
             (62_000.0 + 100_000.0) * per_token

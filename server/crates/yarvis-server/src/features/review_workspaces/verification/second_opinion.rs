@@ -468,7 +468,7 @@ mod tests {
             .as_object()
             .unwrap()
             .clone();
-        let on_opus = on("oc", "anthropic/claude-opus-5-5#high");
+        let on_opus = on("oc", "anthropic/claude-opus-5-6#high");
         // As if the line had moved down by one.
         first_pass().resolve(&mut check, &on_opus, |cited| {
             let line = cited["line"].as_u64()? + 1;
@@ -494,9 +494,9 @@ mod tests {
     fn the_same_model_is_recognised_across_harnesses_and_efforts() {
         let opus = on("claude", "opus");
         for same in [
-            on("oc", "anthropic/claude-opus-5-5#high"),
-            on("pi", "anthropic/claude-opus-5-5:high"),
-            on("oc", "openrouter/anthropic/claude-opus-5.5"),
+            on("oc", "anthropic/claude-opus-5-6#high"),
+            on("pi", "anthropic/claude-opus-5-6:high"),
+            on("oc", "openrouter/anthropic/claude-opus-5.6"),
         ] {
             assert!(opus.same_model(&same), "{same:?}");
         }

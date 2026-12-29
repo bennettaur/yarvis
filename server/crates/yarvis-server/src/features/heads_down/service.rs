@@ -840,7 +840,9 @@ pub enum AnswerError {
 /// Records the user's answer and marks it to be saved as a decision memory
 /// (see `decision_memory`), so the same question can be settled from it next
 /// time. Marked here rather than by the model because this is the one place
-/// that knows the answer is the user's own.
+/// that knows the answer is the user's own. An approval is about one call
+/// with one set of arguments, so it stays on its row, where auto-approve reads
+/// it.
 pub async fn answer_question(
     db: &PgPool,
     id: Uuid,
@@ -873,8 +875,8 @@ pub async fn answer_question(
         "UPDATE heads_down_questions
          SET status = 'answered', choice = $2, answer = $3, answered_by = 'user', answered_at = now(),
              args_hash = COALESCE($4, args_hash), tool_args = COALESCE($5, tool_args),
-             -- An answer about one message says nothing about the next one.
-             decision_due_at = CASE WHEN kind = 'question' AND tool_args IS NOT NULL
+             -- An answer about one call or message says nothing about the next one.
+             decision_due_at = CASE WHEN kind = 'approval' OR tool_args IS NOT NULL
                                     THEN NULL ELSE now() END
          WHERE id = $1 AND status = 'open' RETURNING *",
     )

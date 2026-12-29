@@ -46,7 +46,7 @@ pub fn approval_question(tool: &str) -> String {
     format!("Heads-down mode wants to run {tool}.")
 }
 
-/// At most this much of an approval's arguments goes into its question, and so into memory.
+/// At most this much of an approval's arguments goes into its question.
 const MAX_ARGS_IN_SITUATION: usize = 500;
 
 pub fn approval_situation(tool: &str, args: &Value) -> String {
