@@ -69,7 +69,7 @@ change doesn't open, widen or newly reach.
 - Severity: `high` when someone outside can do it, or it exposes credentials
   or personal data; `medium` when it needs access or a setting most don't have,
   or a second mistake; `low` for a weak spot nothing reaches yet.
-- At most 5 findings, most severe first.
+- At most 8 findings, most severe first.
 - Report a finding only when you can name the source, the path and the sink.
   If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time, and a missed one ships.

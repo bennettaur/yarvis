@@ -90,9 +90,35 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         #expect(a.suggestion == .reviewDeeper)
         #expect(a.concerns == [
             "Security bots commented: 1 comment", "1 claim only partly met", "1 medium finding",
-            "High risk: Logins break.", "1 change doesn't seem to belong to the PR's goal: Logo",
+            "1 change doesn't seem to belong to the PR's goal: Logo",
             "A much simpler way exists",
         ])
+    }
+
+    @Test func saysARiskyChangeWithNothingWrongHasNoIssues() {
+        var report = clean
+        report.risk = VerificationRisk(level: "high", clientImpact: "Logins break.", mitigations: [], concerns: [])
+        let a = assessReview(report: report, evidence: green, items: items())
+        #expect(a == ReviewAssessment(suggestion: .readFirst, blockers: [], concerns: [],
+                                      attention: ["High risk: Logins break."], notRun: []))
+    }
+
+    @Test func aHighRiskConcernNeedsACloserLookUnlessFolded() {
+        var report = clean
+        report.risk?.concerns = [
+            VerificationConcern(title: "Locks the table", detail: "d", severity: "high"),
+            VerificationConcern(title: "Disproved", detail: "d", severity: "high", folded: true),
+            VerificationConcern(title: "Slower", detail: "d", severity: "medium"),
+        ]
+        #expect(assessReview(report: report, evidence: green, items: items()).concerns == ["1 high risk concern"])
+        report.risk?.concerns.removeFirst()
+        #expect(assessReview(report: report, evidence: green, items: items()).suggestion == .approve)
+    }
+
+    @Test func holdsThePROnAHighRolloutFinding() {
+        var report = clean
+        report.rollout = VerificationCheck(status: "issues", findings: [finding("Old code reads it", "high")])
+        #expect(assessReview(report: report, evidence: green, items: items()).blockers == ["1 high finding"])
     }
 
     @Test func wontSuggestApprovingWhileChecksHaventRun() {

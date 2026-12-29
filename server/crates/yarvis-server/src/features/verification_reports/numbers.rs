@@ -241,7 +241,13 @@ pub async fn gather_numbers(
                 continue;
             };
             had_report = true;
-            numbers.ran.extend(found.answered_by.keys().copied());
+            // A check the rules answered for ran no agent, so it says nothing about the check.
+            let by_an_agent = |section: &&ReportSection| {
+                let answer = found.report.get(section.as_str());
+                answer.is_none_or(|a| a.get("notNeeded").is_none())
+            };
+            let ran = found.answered_by.keys().filter(by_an_agent);
+            numbers.ran.extend(ran.copied());
             let flags = flags_of(Some(&found.report));
             numbers.read_state(&found.report, &flags);
             let known = answers_known_at(db, ref_key, &runs, head, &found).await?;

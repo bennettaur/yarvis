@@ -147,8 +147,9 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
                 $0.claims = claims(claim(path: "a.ts", line: 11, coveredBy: "security"))
             }),
             ("a partial claim", report { $0.claims = claims(claim(status: "partial")) }),
-            ("a high risk", report { $0.risk = risk("high") }),
-            ("a high impact", report { $0.risk = risk(impact: impact(4)) }),
+            ("a high risk concern", report {
+                $0.risk = risk(concerns: [VerificationConcern(title: "r", detail: "d", severity: "high")])
+            }),
             ("an outlier with no question", report { $0.changeMap = outlier() }),
             ("a simpler approach", report {
                 $0.approach = VerificationApproach(rating: "simpler", reason: "r", alternative: "a")
@@ -175,6 +176,18 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
             #expect(shown.needsAnswer.count == 1)
             #expect(shown.reasons == [VerdictReason(kind: .ci, text: shown.ci.text, listedIn: .needsAnswer)])
         }
+    }
+
+    @Test func findsNoIssuesInAPRThatIsOnlyHighRiskAndPointsToWhatToRead() {
+        for r in [report { $0.risk = risk("high") }, report { $0.risk = risk(impact: impact(4)) }] {
+            let shown = page(r)
+            #expect(shown.verdict == .readFirst)
+            #expect(shown.needsAnswer.count == 1)
+            #expect(shown.reasons == [VerdictReason(kind: .found, text: "High risk or impact", listedIn: .needsAnswer)])
+        }
+        let alsoWrong = page(report { $0.risk = risk("high"); $0.quality = check(finding("x")) })
+        #expect(alsoWrong.verdict == .unknown)
+        #expect(alsoWrong.reasons.map(\.text) == ["1 finding to answer"])
     }
 
     @Test func saysWhatNoListItemCan() {
@@ -207,7 +220,7 @@ private let disagree = FindingOpinion(verdict: "disagree", reason: "no")
             "performance": Runs(latest: stale, result: stale),
             "comments": Runs(latest: run("failed"), result: nil),
             "claims": Runs(latest: nil, result: nil),
-            "approach": Runs(latest: run("cancelled"), result: nil),
+            "rollout": Runs(latest: run("cancelled"), result: nil),
             // A re-run doesn't undo the result it would replace.
             "complexity": Runs(latest: run("running")),
             "observability": Runs(latest: run("failed")),

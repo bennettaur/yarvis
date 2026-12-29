@@ -22,12 +22,14 @@ private let checkFailedTitle = "Check did not complete"
 public enum ReviewVerdict: String, Sendable, Equatable {
     case changesNeeded = "changes_needed"
     case ready
+    case readFirst = "read_first"
     case unknown
 
     public var label: String {
         switch self {
         case .changesNeeded: return "Changes needed"
         case .ready: return "Ready"
+        case .readFirst: return "No issues, worth a read"
         case .unknown: return "Can't tell yet"
         }
     }
@@ -36,6 +38,7 @@ public enum ReviewVerdict: String, Sendable, Equatable {
         switch suggestion {
         case .requestChanges: self = .changesNeeded
         case .approve: self = .ready
+        case .readFirst: self = .readFirst
         case .reviewDeeper, .runChecks: self = .unknown
         }
     }
@@ -643,10 +646,12 @@ private func holdsVerdict(_ item: PageItem) -> Bool {
     switch item.source {
     case .finding:
         return item.severity != "low" && item.target.map { !followUpChecks.contains($0.section) } ?? false
-    case .concern: return false
+    case .concern: return item.severity == "high"
+    // How risky a change is isn't a problem with it.
+    case .risk: return false
     case .evidence(let from, let entry):
         return from == "code-scanning" ? entry?.severity == "high" : from == "security-bots" && entry != nil
-    case .claim, .theme, .approach, .risk, .mutation: return true
+    case .claim, .theme, .approach, .mutation: return true
     }
 }
 
@@ -710,7 +715,12 @@ private func verdictReasons(_ input: ReviewPageInput, needs: [PageItem], ci: Rev
             listedIn: .notCovered))
     }
     let ciChecks = input.evidence?.first { $0.id == "ci-checks" }
-    return reasons + ciVerdictReasons(ciChecks, text: ci.text, evidenceNote: input.evidenceNote)
+    reasons += ciVerdictReasons(ciChecks, text: ci.text, evidenceNote: input.evidenceNote)
+    // Being risky isn't a problem to answer, so it is said only when nothing else is.
+    if reasons.isEmpty, needs.contains(where: { if case .risk = $0.source { true } else { false } }) {
+        reasons.append(VerdictReason(kind: .found, text: "High risk or impact", listedIn: .needsAnswer))
+    }
+    return reasons
 }
 
 /// Empty when no check ran at the head and the reasons already say why.

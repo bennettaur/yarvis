@@ -128,6 +128,7 @@ describe("the suggested decision", () => {
       suggestion: "approve",
       blockers: [],
       concerns: [],
+      attention: [],
       notRun: [],
     });
   });
@@ -184,6 +185,7 @@ describe("the suggested decision", () => {
       suggestion: "approve",
       blockers: [],
       concerns: [],
+      attention: [],
       notRun: [],
     });
     expect(assessReview(clean, green, items(["improvements"])).suggestion).toBe("approve");
@@ -220,6 +222,7 @@ describe("the suggested decision", () => {
       blockers: [],
       // Improvements are follow-ups, so a partial one isn't waited on.
       concerns: ["bugs is incomplete: 3 changed files not read"],
+      attention: [],
       notRun: [],
     });
     // An older commit's result is only listed as not run.
@@ -357,30 +360,35 @@ describe("the suggested decision", () => {
     ).toEqual(["1 high finding"]);
   });
 
+  it("says a risky change with nothing wrong has no issues, and which part to read", () => {
+    const risk = { level: "high", clientImpact: "Stale profiles.", mitigations: [], concerns: [] };
+    const wide = { ...risk, level: "low", clientImpact: "Wide.", impact: { band: 4 } };
+    for (const [shape, said] of [
+      [risk, "High risk: Stale profiles."],
+      [wide, "High risk: Wide."],
+    ] as const) {
+      const report = { ...clean, risk: shape as never };
+      expect(assessReview(report, green, items())).toEqual({
+        suggestion: "read_first",
+        blockers: [],
+        concerns: [],
+        attention: [said],
+        notRun: [],
+      });
+      // A real problem still decides.
+      expect(assessReview(report, [ci("bad", "1 failing")], items())).toMatchObject({
+        suggestion: "request_changes",
+        attention: [said],
+      });
+    }
+  });
+
   it("suggests a closer look for each thing that deserves one", () => {
     const concerned = (report: VerificationReport, evidence: EvidenceItem[] = green) => {
       const assessed = assessReview(report, evidence, items());
       expect(assessed.suggestion).toBe("review_deeper");
       return assessed.concerns;
     };
-    expect(
-      concerned({
-        ...clean,
-        risk: { level: "high", clientImpact: "Stale profiles.", mitigations: [], concerns: [] },
-      }),
-    ).toEqual(["High risk: Stale profiles."]);
-    expect(
-      concerned({
-        ...clean,
-        risk: {
-          level: "low",
-          clientImpact: "Wide.",
-          mitigations: [],
-          concerns: [],
-          impact: { band: 4 } as never,
-        },
-      }),
-    ).toEqual(["High risk: Wide."]);
     expect(
       concerned({
         ...clean,
@@ -411,6 +419,22 @@ describe("the suggested decision", () => {
         },
       }),
     ).toEqual(["1 claim only partly met"]);
+    const concern = { title: "Locks the table", detail: "d", severity: "high" as const };
+    expect(
+      concerned({
+        ...clean,
+        risk: {
+          level: "low",
+          clientImpact: "None.",
+          mitigations: [],
+          concerns: [
+            concern,
+            { ...concern, folded: true },
+            { ...concern, severity: "medium" as const },
+          ],
+        },
+      }),
+    ).toEqual(["1 high risk concern"]);
     expect(
       concerned({
         ...clean,

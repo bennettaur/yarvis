@@ -1147,6 +1147,7 @@ function EveryChange({
 const VERDICT_CLASS: Record<Verdict, string> = {
   changes_needed: "border-red-700 bg-red-950/40 text-red-300",
   ready: "border-emerald-800 bg-emerald-950/30 text-emerald-300",
+  read_first: "border-sky-800 bg-sky-950/40 text-sky-300",
   unknown: "border-amber-700 bg-amber-950/40 text-amber-300",
 };
 

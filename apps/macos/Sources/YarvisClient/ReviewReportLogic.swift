@@ -174,6 +174,7 @@ public func resultVerdict(section: String, report: VerificationReport) -> Report
         return ReportChip(parts.joined(separator: ", "), second.findings.contains { $0.severity == "high" } ? .bad : .warn)
     default:
         guard let check = report.check(section) else { return nil }
+        if check.notNeeded != nil { return ReportChip("Not needed", .muted) }
         if check.status == "incomplete" { return ReportChip("Incomplete", .warn) }
         let inView = check.findings.filter { $0.folded != true }
         if inView.isEmpty {

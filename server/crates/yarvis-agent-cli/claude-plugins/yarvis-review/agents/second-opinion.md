@@ -67,7 +67,7 @@ other words; that belongs in its verdict.
 - One entry in `verdicts` for every `id` in `findings.md`, copied exactly.
   With no findings to judge, `verdicts` is `[]`.
 - `reason` at most 40 words: the fact that settles it, not a restatement.
-- `findings` holds only what was missed, at most 5, most severe first.
+- `findings` holds only what was missed, at most 8, most severe first.
 - Severity: `high` when it happens on a normal path, loses or corrupts data,
   or opens a security hole; `medium` when it needs an unusual but reachable
   input or timing; `low` for a trap for a future change.

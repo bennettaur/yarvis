@@ -52,6 +52,7 @@ pub enum ReportSection {
     Risk,
     Malice,
     Security,
+    Rollout,
     Bugs,
     Tests,
     Performance,
@@ -68,9 +69,10 @@ pub enum ReportSection {
 }
 
 /// The checks, in the order the report runs them.
-pub const CHECK_SECTIONS: [ReportSection; 13] = [
+pub const CHECK_SECTIONS: [ReportSection; 14] = [
     ReportSection::Malice,
     ReportSection::Security,
+    ReportSection::Rollout,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -86,13 +88,14 @@ pub const CHECK_SECTIONS: [ReportSection; 13] = [
 
 /// The sections a reviewer can pick. `summary` writes the summary and the
 /// must-read files.
-pub const REPORT_SECTIONS: [ReportSection; 19] = [
+pub const REPORT_SECTIONS: [ReportSection; 20] = [
     ReportSection::Summary,
     ReportSection::ChangeMap,
     ReportSection::Claims,
     ReportSection::Risk,
     ReportSection::Malice,
     ReportSection::Security,
+    ReportSection::Rollout,
     ReportSection::Bugs,
     ReportSection::Tests,
     ReportSection::Performance,
@@ -117,6 +120,7 @@ impl ReportSection {
             Self::Risk => "risk",
             Self::Malice => "malice",
             Self::Security => "security",
+            Self::Rollout => "rollout",
             Self::Bugs => "bugs",
             Self::Tests => "tests",
             Self::Performance => "performance",
@@ -162,7 +166,7 @@ pub fn section_run_default(section: ReportSection) -> SectionRun {
         S::Risk | S::Malice | S::SecondOpinion => (Opus, High),
         S::Comments | S::Observability => (Haiku, Low),
         // Tracing values through callers takes more reasoning than the other checks' medium.
-        S::Security | S::Bugs => (Sonnet, High),
+        S::Security | S::Rollout | S::Bugs => (Sonnet, High),
         S::Summary
         | S::ChangeMap
         | S::Claims
@@ -181,13 +185,17 @@ pub fn section_run_default(section: ReportSection) -> SectionRun {
 
 /// A run that doesn't say, for a repo with no checks of its own picked: every
 /// section but the diagram, which costs more and isn't always wanted, the
+/// simpler-approach rating, whose question the complexity check also asks, the
 /// repo's own checks, which its settings turn on, and the second opinion,
 /// which can only start once the other checks have answered.
 pub fn default_sections() -> Vec<ReportSection> {
     REPORT_SECTIONS
         .into_iter()
         .filter(|s| {
-            !matches!(s, ReportSection::Flow | ReportSection::SecondOpinion) && !s.is_repo_section()
+            !matches!(
+                s,
+                ReportSection::Flow | ReportSection::Approach | ReportSection::SecondOpinion
+            ) && !s.is_repo_section()
         })
         .collect()
 }
@@ -202,6 +210,7 @@ impl ReportSection {
             Self::Risk => "yarvis-review:risk-reviewer",
             Self::Malice => "yarvis-review:intent-reviewer",
             Self::Security => "yarvis-review:security-reviewer",
+            Self::Rollout => "yarvis-review:rollout-reviewer",
             Self::Tests => "yarvis-review:test-reviewer",
             Self::Complexity => "yarvis-review:complexity-reviewer",
             Self::Performance => "yarvis-review:performance-reviewer",
@@ -1211,6 +1220,7 @@ mod tests {
         assert_eq!(normalize_sections(Some(&[]), &defaults), defaults);
         assert!(!normalize_sections(None, &defaults).contains(&S::Flow));
         assert!(!defaults.contains(&S::SecondOpinion));
+        assert!(!defaults.contains(&S::Approach));
     }
 
     #[test]

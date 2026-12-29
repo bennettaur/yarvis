@@ -27,11 +27,13 @@ import {
   wrongProof,
 } from "./verification";
 
-export type Suggestion = "approve" | "request_changes" | "review_deeper" | "run_checks";
+export type Suggestion =
+  "approve" | "read_first" | "request_changes" | "review_deeper" | "run_checks";
 
 /** What each suggestion says in an exported report. */
 export const SUGGESTION_LABEL: Record<Suggestion, string> = {
   approve: "Looks ready to approve",
+  read_first: "No issues, but read the risky parts yourself",
   request_changes: "Changes needed",
   review_deeper: "Review deeper first",
   run_checks: "Run the checks first",
@@ -43,6 +45,11 @@ export interface Assessment {
   blockers: string[];
   /** What deserves a closer look before approving. */
   concerns: string[];
+  /**
+   * What makes the change worth a person's reading though nothing is wrong
+   * with it. The author can't fix these, so they never read as problems.
+   */
+  attention: string[];
   /** Labels of the default checks with no result for the PR's head. */
   notRun: string[];
 }
@@ -88,10 +95,11 @@ function ciReasons(
  * The suggested decision. A reason added here is also counted by
  * `verdictReasons` in `reviewPage.ts`, so the page can say it. Changes are needed when CI fails, a scanner raised a
  * high alert, a claim isn't met, or a check found something high. A closer
- * look is due for a risky change, an outlier, a partial claim, a claim its test doesn't show, a medium
- * finding, a simpler approach, a security bot's comment, CI that hasn't
+ * look is due for an outlier, a partial claim, a claim its test doesn't show, a medium
+ * finding, a high risk concern, a simpler approach, a security bot's comment, CI that hasn't
  * passed, or a check not run on the PR's head or that covered only part of it. Approving is suggested only
- * when none of that is there.
+ * when none of that is there. A high-risk change with none of it has no issues,
+ * and is one to read before approving.
  *
  * `evidence` is null when there is none for the PR's head: not loaded yet, or
  * read at another commit.
@@ -105,6 +113,7 @@ export function assessReview(
 ): Assessment {
   const blockers: string[] = [];
   const concerns: string[] = [];
+  const attention: string[] = [];
   const judged = items.filter((i) => isRequiredCheck(i.section));
   const notRun = judged.filter((i) => !i.result?.current).map((i) => i.label);
 
@@ -163,6 +172,11 @@ export function assessReview(
     const medium = countFindings(report, "medium");
     if (medium > 0) concerns.push(plural(medium, "medium finding", "medium findings"));
 
+    const risky = (report.risk?.concerns ?? []).filter((c) => c.severity === "high" && !c.folded);
+    if (risky.length > 0) {
+      concerns.push(plural(risky.length, "high risk concern", "high risk concerns"));
+    }
+
     const unrun = commandsWithoutResult(report.repoVerify?.commands).length;
     if (unrun > 0) {
       concerns.push(
@@ -174,7 +188,7 @@ export function assessReview(
 
     const { risk } = report;
     if (risk && (risk.level === "high" || (risk.impact?.band ?? 0) >= HIGH_IMPACT_BAND)) {
-      concerns.push(`High risk: ${risk.clientImpact}`);
+      attention.push(`High risk: ${risk.clientImpact}`);
     }
     const outliers = report.changeMap?.themes.filter((t) => t.cohesion === "outlier") ?? [];
     if (outliers.length > 0) {
@@ -203,8 +217,8 @@ export function assessReview(
   if (blockers.length > 0) suggestion = "request_changes";
   else if (nothingRun) suggestion = "run_checks";
   else if (concerns.length > 0 || notRun.length > 0) suggestion = "review_deeper";
-  else suggestion = "approve";
-  return { suggestion, blockers, concerns, notRun };
+  else suggestion = attention.length > 0 ? "read_first" : "approve";
+  return { suggestion, blockers, concerns, attention, notRun };
 }
 
 /** A comment a "request changes" review can carry, drafted from the report. */

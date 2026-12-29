@@ -616,7 +616,10 @@ async fn start_report(
     let mut run_ids = running_ids;
     run_ids.extend(started.runs.iter().map(|r| r.run_id));
     dedupe(&mut run_ids);
-    let judged = started.runs.iter().filter(|r| is_judged(r.section));
+    let judged = started
+        .runs
+        .iter()
+        .filter(|r| is_judged(r.section) && !r.not_needed);
     judged_run_ids.extend(judged.map(|r| r.run_id));
     dedupe(&mut judged_run_ids);
     let ran = Ran {
@@ -654,7 +657,7 @@ fn is_current(item: &ChecklistItem, all: &[ChecklistItem]) -> bool {
         || run.judged.as_ref().is_some_and(|judged| {
             let shown = all.iter().filter(|other| is_judged(other.section));
             let shown = shown.filter_map(|other| other.result.as_ref());
-            let shown = shown.filter(|other| other.current);
+            let shown = shown.filter(|other| other.current && !other.not_needed);
             *judged == shown.map(|other| other.id.to_string()).collect()
         })
 }
@@ -768,10 +771,10 @@ pub async fn follow_to_end(state: &AppState, run_id: Uuid) {
     }
 }
 
-/// The runs this start began or reused whose findings the second opinion judges.
+/// The agent runs this start began or reused whose findings the second opinion judges.
 pub fn judged_runs(started: &StartedVerification) -> Vec<Uuid> {
     let ours = started.runs.iter().filter(|r| !r.existing || r.reused);
-    ours.filter(|r| is_judged(r.section))
+    ours.filter(|r| is_judged(r.section) && !r.not_needed)
         .map(|r| r.run_id)
         .collect()
 }
@@ -981,7 +984,10 @@ fn needs_second_opinion(items: &[ChecklistItem]) -> bool {
         .iter()
         .any(|i| i.section == ReportSection::SecondOpinion && !is_current(i, items))
         && !judged().any(is_running)
-        && judged().any(|i| i.result.as_ref().is_some_and(|run| run.current))
+        && judged().any(|i| {
+            let result = i.result.as_ref();
+            result.is_some_and(|run| run.current && !run.not_needed)
+        })
 }
 
 /// Picks up the second opinions this instance was waiting to start, or running, when it stopped.

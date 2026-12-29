@@ -582,7 +582,8 @@ private func sent(_ id: String, _ n: Int = 0) throws -> (method: String?, path: 
     @Test func togglingAVerificationCheckStartsFromTheDefaults() {
         #expect(!ReposRules.defaultSections.contains("flow") && !ReposRules.defaultSections.contains("repoVerify"))
         let picked = ReposRules.toggled(nil, "repoVerify")
-        #expect(picked == ReposRules.reportSections.map(\.key).filter { $0 != "flow" && $0 != "playbookVerify" })
+        let unpicked: Set<String> = ["flow", "approach", "playbookVerify"]
+        #expect(picked == ReposRules.reportSections.map(\.key).filter { !unpicked.contains($0) })
         #expect(!ReposRules.toggled(picked, "summary").contains("summary"))
     }
 

@@ -44,7 +44,7 @@ once at startup or over a handful of items, and code the PR didn't touch.
 - Severity: `high` will be slow or fall over at normal production sizes;
   `medium` will degrade as data grows; `low` a cheap win on a warm path. Drop
   anything smaller.
-- At most 5 findings, most severe first.
+- At most 8 findings, most severe first.
 - If nothing qualifies, return `{"status":"pass","findings":[]}`. An invented
   finding costs the reviewer time, and a missed one ships.
 

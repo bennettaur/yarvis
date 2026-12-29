@@ -176,7 +176,7 @@ list, not by repeating it:
   never list generic good practice.
 - `changes`: every change in your group. `title` at most 12 words, `check`
   and `fix` at most 40.
-- `concerns`: at most 5, most serious first, each a finding as described
+- `concerns`: at most 8, most serious first, each a finding as described
   above. `title` in plain words a reader new to the code follows ("Hiding the
   voice controls leaves the mic recording", not "Mode switch hides mic
   controls"). `detail` also says who sees it. `severity`, by what happens if

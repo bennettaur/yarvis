@@ -1012,6 +1012,7 @@ async fn finish_prep(
         .map(|i| SectionResult {
             section: i.section,
             current: i.result.as_ref().is_some_and(|r| r.current),
+            incomplete: i.result.as_ref().is_some_and(|r| r.incomplete.is_some()),
         })
         .collect();
     let summary = summarize_prep(

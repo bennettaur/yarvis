@@ -157,6 +157,7 @@ struct ReviewReportView<Tools: View, Checks: View>: View {
         switch page.verdict {
         case .changesNeeded: return .red
         case .ready: return .green
+        case .readFirst: return .blue
         case .unknown: return .orange
         }
     }

@@ -219,6 +219,7 @@ private func decisionSection(_ a: ReviewAssessment) -> String {
     var out = ["## Decision\n\nSuggested: **\(a.suggestion.label)**"]
     if !a.blockers.isEmpty { out.append("Changes needed because:\n\n\(bullets(a.blockers))") }
     if !a.concerns.isEmpty { out.append("Worth a closer look:\n\n\(bullets(a.concerns))") }
+    if !a.attention.isEmpty { out.append("Read these parts yourself:\n\n\(bullets(a.attention))") }
     if !a.notRun.isEmpty { out.append("Not run on this commit: \(a.notRun.map(line).joined(separator: ", "))") }
     return out.joined(separator: "\n\n")
 }
@@ -328,7 +329,7 @@ private func riskSection(_ risk: VerificationRisk?) -> String? {
 private func checkSections(_ report: VerificationReport) -> [String] {
     VerificationSections.checks.compactMap { key in
         guard let check = report.check(key) else { return nil }
-        var parts = ["## \(verificationCheckLabels[key] ?? key)", findingList(check.findings)]
+        var parts = ["## \(verificationCheckLabels[key] ?? key)", check.notNeeded.map(line) ?? findingList(check.findings)]
         let unrun = key == "repoVerify" ? (report.repoVerify?.commands ?? []).filter(\.hasNoResult) : []
         if !unrun.isEmpty {
             parts.append("Commands that didn't run:\n\n" + bullets(unrun.map { "\($0.argv.joined(separator: " ")): \($0.reason ?? "no reason given")" }))

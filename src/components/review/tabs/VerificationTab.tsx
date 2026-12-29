@@ -220,6 +220,7 @@ export function resultVerdict(
     default: {
       const check = report[section];
       if (!check) return null;
+      if (check.notNeeded) return { text: "Not needed", tone: "muted" };
       if (check.status === "incomplete") return { text: "Incomplete", tone: "warn" };
       const inView = check.findings.filter((f) => !f.folded);
       if (inView.length === 0) {
@@ -282,6 +283,9 @@ function ChecklistRow({
   const runningHere = running && latest.live;
   const [actionError, setActionError] = useState<string | null>(null);
   const verdict = report && result ? resultVerdict(item.section, report) : null;
+  const check = report && result ? report[item.section] : null;
+  const notNeeded =
+    check && typeof check === "object" && "notNeeded" in check ? check.notNeeded : undefined;
   const cost = result?.costUsd ?? latest?.costUsd ?? null;
 
   const cancel = async () => {
@@ -316,6 +320,7 @@ function ChecklistRow({
         )}
         {latest?.status === "cancelled" && <Chip text="Last run cancelled" tone="muted" />}
         {verdict && <Chip {...verdict} />}
+        {notNeeded && <span className="text-[11px] text-zinc-500">{notNeeded}</span>}
         {result && !result.current && (
           <span className="text-[11px] text-amber-300">
             older head ({shortSha(result.headSha)})

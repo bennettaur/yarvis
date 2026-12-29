@@ -20,7 +20,7 @@ use yarvis_agent_cli::plugins::PluginName;
 use crate::AppState;
 use crate::features::agent_runs::service::{
     AfterAnswer, FanOutBackend, FanOutRunOptions, FollowUp, LastPart, OutputSpec, PartOwn, Recheck,
-    RunActivity, RunDeps, RunPart, start_claude_fan_out_run,
+    RunActivity, RunDeps, RunPart, record_finished_run, start_claude_fan_out_run,
 };
 use crate::features::core::{Core, HarnessRunEnv};
 use crate::features::fencing::{keeping_nonces, nonces_made};
@@ -41,6 +41,7 @@ use crate::features::review_workspaces::checklist::{
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
+use crate::features::review_workspaces::not_needed::{RolloutSigns, rollout_not_needed};
 use crate::features::review_workspaces::patch_files::{
     GroupItem, PatchIndexEntry, PatchRead, PatchSource, PatchText, ReadingGroup, WriteOptions,
     group_file, write_patch_files,
@@ -191,6 +192,9 @@ pub struct StartedCheck {
     /// Its last result still holds, since nothing it read has changed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub reused: bool,
+    /// The rules answered, so there is nothing for a second opinion to judge.
+    #[serde(skip)]
+    pub not_needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -489,6 +493,8 @@ struct RunInputs<'a> {
     replay: Option<ReplayTag>,
     /// The PR's last results. `None` for a replay, whose results are never shown again.
     earlier: Option<Earlier>,
+    /// Whether to run checks again whose last result still holds.
+    fresh: bool,
 }
 
 /// What a replay's runs are found by, and what it ran with.
@@ -544,6 +550,7 @@ pub async fn start_verification(
                 run_id: *run_id,
                 existing: true,
                 reused: false,
+                not_needed: false,
             });
         } else if let Some(refusal) = repo_section_refusal(section, &repo) {
             first_error.get_or_insert_with(|| ReviewWorkspaceError::conflict(refusal));
@@ -650,6 +657,7 @@ pub async fn start_verification(
             settings,
             repo,
             replay: None,
+            fresh: options.fresh,
         };
         // The claim ledger first copies the whole checkout, which the others needn't wait for.
         let (ledger, others): (Vec<_>, Vec<_>) = to_start
@@ -658,15 +666,17 @@ pub async fn start_verification(
         for section in others.into_iter().chain(ledger) {
             match keeping_nonces(start_section_run(&inputs, section)).await {
                 Ok(start) => {
-                    let (run_id, reused) = match start {
-                        SectionStart::Started(run_id, _) => (run_id, false),
-                        SectionStart::Reused(run_id) => (run_id, true),
+                    let (run_id, reused, not_needed) = match start {
+                        SectionStart::Started(run_id, _) => (run_id, false, false),
+                        SectionStart::Reused(run_id) => (run_id, true, false),
+                        SectionStart::NotNeeded { run_id, reused } => (run_id, reused, true),
                     };
                     runs.push(StartedCheck {
                         section,
                         run_id,
                         existing: reused,
                         reused,
+                        not_needed,
                     });
                 }
                 Err(e) => {
@@ -809,11 +819,73 @@ struct RunRecord {
     looked_at: Option<LookedAt>,
 }
 
+/// The run that last answered for a check.
+#[derive(sqlx::FromRow)]
+struct LastAnswer {
+    id: Uuid,
+    head_sha: Option<String>,
+    /// Whether the rules answered, not the agent.
+    not_needed: bool,
+}
+
+async fn last_answer(
+    db: &PgPool,
+    ref_key: &str,
+    section: ReportSection,
+) -> sqlx::Result<Option<LastAnswer>> {
+    sqlx::query_as(
+        "SELECT id, meta->>'headSha' AS head_sha, meta->>'notNeeded' IS NOT NULL AS not_needed
+         FROM agent_runs
+         WHERE kind = $1 AND meta->>'refKey' = $2 AND status = 'succeeded'
+           AND meta->'sections' @> to_jsonb($3::text)
+         ORDER BY started_at DESC LIMIT 1",
+    )
+    .bind(VERIFICATION_RUN_KIND)
+    .bind(ref_key)
+    .bind(section.as_str())
+    .fetch_optional(db)
+    .await
+}
+
+/// Records a check that has nothing to look at as a finished run, with the reason.
+async fn record_not_needed(
+    state: &AppState,
+    pr: &ReviewWorkspacePr,
+    head_sha: &str,
+    section: ReportSection,
+    reason: &str,
+) -> ReviewResult<Uuid> {
+    let meta = json!({
+        "workspaceId": pr.workspace_id,
+        "prId": pr.id,
+        "refKey": pr.ref_key,
+        "headSha": head_sha,
+        "mergeBaseSha": pr.merge_base_sha,
+        "sections": [section],
+        "notNeeded": section,
+        "format": RUN_FORMAT,
+    });
+    let result = json!({
+        section.as_str(): { "status": "pass", "findings": [], "notNeeded": reason },
+    });
+    record_finished_run(
+        state,
+        VERIFICATION_RUN_KIND,
+        &target_key_for(&pr.ref_key, head_sha),
+        &meta,
+        &result,
+    )
+    .await
+    .map_err(ReviewWorkspaceError::internal)
+}
+
 enum SectionStart {
     /// The task ends once the run's row is complete.
     Started(Uuid, JoinHandle<()>),
     /// Nothing the section read has changed since this run.
     Reused(Uuid),
+    /// The rules answered, so no agent runs.
+    NotNeeded { run_id: Uuid, reused: bool },
 }
 
 /// Starts one section's run, with a context folder of its own that goes when
@@ -851,6 +923,16 @@ async fn start_section_run(
             inputs.sources.iter().map(changed_file),
         )))
     });
+    let rollout = (section == ReportSection::Rollout).then(|| {
+        Arc::new(Mutex::new(RolloutSigns::new(
+            // A migration moved away stops running, and only its old path says so.
+            inputs
+                .sources
+                .iter()
+                .flat_map(|s| [Some(s.path.as_str()), s.old_path.as_deref()])
+                .flatten(),
+        )))
+    });
     // The patch hook must be 'static, so it keeps its own copy of what the rules read.
     let mut note_tripwires = collector.clone().map(|collector| {
         let files: HashMap<String, (String, bool)> = inputs
@@ -874,6 +956,9 @@ async fn start_section_run(
             }
         }
     });
+    let mut note_rollout = rollout.clone().map(|signs| {
+        move |_: &str, patch: &str| signs.lock().expect("rollout lock").on_patch(patch)
+    });
     // The flow diagram's changed steps are checked against the lines the diff changes.
     let changed_lines = (section == ReportSection::Flow)
         .then(Arc::<Mutex<HashMap<String, Vec<LineRange>>>>::default);
@@ -890,6 +975,9 @@ async fn start_section_run(
     if let Some(note_tripwires) = note_tripwires.as_mut() {
         write.on_patch = Some(note_tripwires);
     }
+    if let Some(note_rollout) = note_rollout.as_mut() {
+        write.on_patch = Some(note_rollout);
+    }
     if let Some(note_lines) = note_lines.as_mut() {
         write.on_patch = Some(note_lines);
     }
@@ -898,6 +986,36 @@ async fn start_section_run(
             .await
             .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
     let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
+    // The rules saw only part of a cut-off patch, so they can't rule anything
+    // out. A replay compares the agents, so it always starts one.
+    let not_needed = if inputs.replay.is_some() || index.iter().any(|e| e.truncated) {
+        None
+    } else {
+        (rollout.as_ref()).and_then(|r| rollout_not_needed(&r.lock().expect("rollout lock")))
+    };
+    if let Some(reason) = not_needed {
+        let last = last_answer(state.db.pool()?, &pr.ref_key, section).await?;
+        match last {
+            // A pass from the rules would hide what the agent found.
+            Some(last) if !last.not_needed => {}
+            Some(last) if last.head_sha.as_ref() == Some(head_sha) => {
+                // Asked for again at the same commit, so the reviewer wants the agent.
+                if !inputs.fresh {
+                    return Ok(SectionStart::NotNeeded {
+                        run_id: last.id,
+                        reused: true,
+                    });
+                }
+            }
+            _ => {
+                let run_id = record_not_needed(state, pr, head_sha, section, reason).await?;
+                return Ok(SectionStart::NotNeeded {
+                    run_id,
+                    reused: false,
+                });
+            }
+        }
+    }
     let partial_diffs: HashSet<String> = index
         .iter()
         .filter(|file| file.hides_changes())
@@ -1433,6 +1551,7 @@ pub async fn run_replay_sections(
         repo: input.repo,
         replay: Some(input.tag.clone()),
         earlier: None,
+        fresh: true,
     };
     let (last, first): (Vec<ReportSection>, Vec<ReportSection>) = sections
         .iter()
@@ -1486,7 +1605,7 @@ async fn run_to_the_end(
     for section in sections {
         match start_section_run(inputs, *section).await {
             Ok(SectionStart::Started(_, recorded)) => running.push(recorded),
-            Ok(SectionStart::Reused(_)) => {}
+            Ok(SectionStart::Reused(_) | SectionStart::NotNeeded { .. }) => {}
             Err(e) => failed.push(FailedCheck {
                 section: *section,
                 error: safe_message(&e),

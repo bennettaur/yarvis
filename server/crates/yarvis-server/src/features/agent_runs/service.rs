@@ -471,6 +471,31 @@ async fn register_run(
     Ok((id, copies))
 }
 
+/// Records a run that answered without starting a process, as a finished one.
+pub async fn record_finished_run(
+    state: &AppState,
+    kind: &str,
+    target_key: &str,
+    meta: &Value,
+    result: &Value,
+) -> Result<Uuid, String> {
+    let pool = state.db.pool().map_err(|e| e.to_string())?;
+    sqlx::query_scalar(
+        "INSERT INTO agent_runs
+             (kind, target_key, status, instance, meta, result, cost_usd, events, started_at, finished_at)
+         VALUES ($1, $2, 'succeeded', $3, $4, $5, 0, '[]', $6, $6) RETURNING id",
+    )
+    .bind(kind)
+    .bind(target_key)
+    .bind(&state.instance.name)
+    .bind(meta)
+    .bind(result)
+    .bind(Utc::now())
+    .fetch_one(pool)
+    .await
+    .map_err(|e| format!("could not record the agent run: {e}"))
+}
+
 /// How a run's process ended, or that it never started.
 enum RunEnding {
     NotStarted(String),

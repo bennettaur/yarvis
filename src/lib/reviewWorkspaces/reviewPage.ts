@@ -76,17 +76,19 @@ const NO_SCANNING_NOTE = "This provider has no code scanning alerts.";
 /** The title the server gives a check whose agent never answered (`CHECK_FAILED_TITLE`). */
 const CHECK_FAILED_TITLE = "Check did not complete";
 
-export type Verdict = "changes_needed" | "ready" | "unknown";
+export type Verdict = "changes_needed" | "ready" | "read_first" | "unknown";
 
 export const VERDICT_LABEL: Record<Verdict, string> = {
   changes_needed: "Changes needed",
   ready: "Ready",
+  read_first: "No issues, worth a read",
   unknown: "Can't tell yet",
 };
 
 const VERDICT_FOR: Record<Suggestion, Verdict> = {
   request_changes: "changes_needed",
   approve: "ready",
+  read_first: "read_first",
   review_deeper: "unknown",
   run_checks: "unknown",
 };
@@ -750,6 +752,9 @@ function holdsVerdict({ source, severity, target, claims }: PageItem): boolean {
     case "finding":
       return severity !== "low" && !!target && !FOLLOW_UP_CHECKS.has(target.section);
     case "concern":
+      return severity === "high";
+    // How risky a change is isn't a problem with it.
+    case "risk":
       return false;
     case "evidence":
       return source.from === "code-scanning"
@@ -835,7 +840,12 @@ function verdictReasons(
   }
 
   const ciChecks = evidence?.find((e) => e.id === "ci-checks");
-  return [...reasons, ...ciVerdictReasons(ciChecks, ci.text, evidenceNote)];
+  reasons.push(...ciVerdictReasons(ciChecks, ci.text, evidenceNote));
+  // Being risky isn't a problem to answer, so it is said only when nothing else is.
+  if (reasons.length === 0 && needs.some((i) => i.source.kind === "risk")) {
+    reasons.push({ kind: "found", text: "High risk or impact", listedIn: "needsAnswer" });
+  }
+  return reasons;
 }
 
 /** Empty when no check ran at the head and the reasons already say why. */

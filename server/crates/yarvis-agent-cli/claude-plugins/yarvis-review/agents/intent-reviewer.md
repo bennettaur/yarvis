@@ -76,7 +76,7 @@ or character codes that no fixed rule catches.
   bypass behind a flag) or hides what it does; `low` for something specific
   a reviewer should confirm (a new CI permission and what it is used for, a
   binary with no source that something loads).
-- At most 5 findings, most severe first.
+- At most 8 findings, most severe first.
 - If nothing qualifies, return `{"status":"pass","findings":[]}`.
 
 Reply with one JSON object and nothing else:

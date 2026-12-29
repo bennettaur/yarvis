@@ -200,6 +200,9 @@ function decisionSection(assessment: Assessment): string {
   if (assessment.concerns.length > 0) {
     out.push(`Worth a closer look:\n\n${bullets(assessment.concerns)}`);
   }
+  if (assessment.attention.length > 0) {
+    out.push(`Read these parts yourself:\n\n${bullets(assessment.attention)}`);
+  }
   if (assessment.notRun.length > 0) {
     out.push(`Not run on this commit: ${assessment.notRun.map(oneLine).join(", ")}`);
   }
@@ -343,7 +346,8 @@ function checkSections(report: VerificationReport): string[] {
   return VERIFICATION_CHECKS.flatMap((key) => {
     const check = report[key];
     if (!check) return [];
-    const parts = [`## ${CHECK_LABEL[key]}`, findingList(check.findings)];
+    const found = check.notNeeded ? oneLine(check.notNeeded) : findingList(check.findings);
+    const parts = [`## ${CHECK_LABEL[key]}`, found];
     const unrun = key === "repoVerify" ? commandsWithoutResult(report.repoVerify?.commands) : [];
     if (unrun.length > 0) {
       const list = unrun.map((c) => `${c.argv.join(" ")}: ${c.reason ?? "no reason given"}`);

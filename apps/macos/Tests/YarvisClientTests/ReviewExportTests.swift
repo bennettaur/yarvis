@@ -387,6 +387,17 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
         #expect(!verificationReportMarkdown(withRun, nonce: "n").contains("## Mutation testing"))
     }
 
+    @Test func saysWhyACheckWasntNeededInsteadOfThatItPassed() throws {
+        let report = try JSONDecoder().decode(VerificationReport.self, from: Data(#"""
+        {
+          "rollout": { "status": "pass", "findings": [], "notNeeded": "Not needed: no migration." }
+        }
+        """#.utf8))
+        #expect(resultVerdict(section: "rollout", report: report) == ReportChip("Not needed", .muted))
+        let md = verificationReportMarkdown(input(report: report), nonce: "n")
+        #expect(md.contains("## Rollout\n\nNot needed: no migration."))
+    }
+
     @Test func includesRiskTripwiresAndTheApproach() {
         var report = VerificationReport()
         report.risk = VerificationRisk(level: "high", clientImpact: "Logins break.", mitigations: ["Flag"], concerns: [

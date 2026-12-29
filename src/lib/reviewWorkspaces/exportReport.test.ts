@@ -771,6 +771,19 @@ describe("verificationReportMarkdown", () => {
     );
   });
 
+  it("lists what to read yourself, and says why a check wasn't needed", () => {
+    const risky: VerificationReport = {
+      ...report,
+      risk: { level: "high", clientImpact: "Uploads could hang.", mitigations: [], concerns: [] },
+      rollout: { status: "pass", findings: [], notNeeded: "Not needed: no migration." },
+    };
+    const md = verificationReportMarkdown(
+      input({ report: risky, assessment: assessReview(risky, null, []) }),
+    );
+    expect(md).toContain("Read these parts yourself:\n\n- High risk: Uploads could hang.");
+    expect(md).toContain("Not needed: no migration.");
+  });
+
   it("gives a finding's fix and says when it cites no line", () => {
     const md = verificationReportMarkdown(
       input({

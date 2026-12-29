@@ -168,6 +168,20 @@ describe("the verdict", () => {
     expect(ready.notCovered).toEqual([]);
   });
 
+  it("finds no issues in a PR that is only high risk, and points to what to read", () => {
+    for (const over of [{ level: "high" }, { impact: impact(4, []) }] as const) {
+      const risky = page({ risk: risk(over) }, { verdictOn: () => "rejected" });
+      expect(risky.verdict).toBe("read_first");
+      expect(risky.needsAnswer).toHaveLength(1);
+      expect(risky.reasons).toEqual([
+        { kind: "found", text: "High risk or impact", listedIn: "needsAnswer" },
+      ]);
+    }
+    const alsoWrong = page({ risk: risk({ level: "high" }), quality: check(finding("x")) });
+    expect(alsoWrong.verdict).toBe("unknown");
+    expect(alsoWrong.reasons.map((r) => r.text)).toEqual(["1 finding to answer"]);
+  });
+
   const mutation = {
     status: "succeeded",
     isCurrentHead: true,
@@ -178,6 +192,7 @@ describe("the verdict", () => {
   const causes: [string, Partial<VerificationReport>, Partial<ReviewPageInput>][] = [
     ["a high finding", { bugs: check(finding("x", { severity: "high" })) }, {}],
     ["a medium finding", { quality: check(finding("x")) }, {}],
+    ["a high risk concern", { risk: risk({ concerns: [finding("x", { severity: "high" })] }) }, {}],
     ["unfinished work", { claims: { items: [], gaps: [finding("x")] } }, {}],
     ["a missing claim", { claims: { items: [claim()], gaps: [] } }, {}],
     [
@@ -189,8 +204,6 @@ describe("the verdict", () => {
       {},
     ],
     ["a partial claim", { claims: { items: [claim({ status: "partial" })], gaps: [] } }, {}],
-    ["a high risk", { risk: risk({ level: "high" }) }, {}],
-    ["a high impact", { risk: risk({ impact: impact(4, []) }) }, {}],
     [
       "an outlier with no question",
       { changeMap: { intent: "", unmapped: [], themes: [outlier] } },
@@ -273,7 +286,7 @@ describe("the verdict", () => {
           performance: { latest: stale, result: stale },
           comments: { latest: run({ status: "failed" }), result: null },
           claims: { latest: null, result: null },
-          approach: { latest: run({ status: "cancelled" }), result: null },
+          rollout: { latest: run({ status: "cancelled" }), result: null },
           // A re-run doesn't undo the result it would replace.
           complexity: { latest: run({ status: "running" }) },
           observability: { latest: run({ status: "failed" }) },

@@ -1,6 +1,6 @@
 //! Which checks review prep runs, from the PR's size. A small PR is quicker to
 //! read than to wait for a dozen checks on, so it gets only the summary, risk,
-//! malicious-intent and security checks, plus the repo's own. A big one also
+//! malicious-intent, security and rollout checks, plus the repo's own. A big one also
 //! gets the flow diagram. Everything else runs the repo's default checks.
 
 use std::collections::HashMap;
@@ -47,13 +47,14 @@ pub const DEFAULT_SIZE_TIERS: SizeTierThresholds = SizeTierThresholds {
 };
 
 /// What a small PR runs: what it does, how risky it is, and the
-/// malicious-intent and security checks, since a backdoor, a CI change or a
-/// dropped access check fits in a few lines.
-pub const SMALL_SECTIONS: [ReportSection; 4] = [
+/// malicious-intent, security and rollout checks, since a backdoor, a dropped
+/// access check or a dropped column fits in a few lines.
+pub const SMALL_SECTIONS: [ReportSection; 5] = [
     ReportSection::Summary,
     ReportSection::Risk,
     ReportSection::Malice,
     ReportSection::Security,
+    ReportSection::Rollout,
 ];
 
 /// A count a hand-edited setting may hold; anything else falls back to the default.
@@ -284,7 +285,7 @@ pub fn tier_line(choice: &TierChoice) -> String {
     };
     match choice.tier {
         PrepTier::Small => format!(
-            "Small PR ({size}): only the summary, risk, malicious-intent, security and the repo's own checks ran, since reading it is quicker."
+            "Small PR ({size}): only the summary, risk, malicious-intent, security, rollout and the repo's own checks ran, since reading it is quicker."
         ),
         PrepTier::Big => format!("Big PR ({size}): the flow diagram ran too."),
         PrepTier::Normal => format!("Normal PR ({size}): the repo's default checks ran."),
@@ -387,13 +388,13 @@ mod tests {
     }
 
     #[test]
-    fn runs_summary_risk_malice_security_and_the_repos_own_checks_when_small_the_repos_set_when_normal_and_adds_the_diagram_when_big()
+    fn runs_summary_risk_malice_security_rollout_and_the_repos_own_checks_when_small_the_repos_set_when_normal_and_adds_the_diagram_when_big()
      {
         use ReportSection::*;
         let repo = [Summary, Tests, RepoVerify];
         assert_eq!(
             tier_sections(PrepTier::Small, &repo),
-            [Summary, Risk, Malice, Security, RepoVerify]
+            [Summary, Risk, Malice, Security, Rollout, RepoVerify]
         );
         assert_eq!(tier_sections(PrepTier::Normal, &repo), repo);
         assert_eq!(
@@ -418,7 +419,7 @@ mod tests {
         };
         assert_eq!(
             tier_line(&sized(PrepTier::Small)),
-            "Small PR (1 changed line in 1 file, generated files left out): only the summary, risk, malicious-intent, security and the repo's own checks ran, since reading it is quicker."
+            "Small PR (1 changed line in 1 file, generated files left out): only the summary, risk, malicious-intent, security, rollout and the repo's own checks ran, since reading it is quicker."
         );
         let no_size = TierChoice {
             tier: PrepTier::Normal,

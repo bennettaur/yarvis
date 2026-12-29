@@ -607,6 +607,7 @@ public enum ReposRules {
         ("risk", "Risk"),
         ("malice", "Malicious intent"),
         ("security", "Security"),
+        ("rollout", "Rollout"),
         ("bugs", "Bugs"),
         ("tests", "Test quality"),
         ("complexity", "Complexity"),
@@ -624,8 +625,10 @@ public enum ReposRules {
     /// The checks that follow instructions written for the repo, which run only once ticked.
     public static let repoSections = ["repoVerify", "playbookVerify"]
 
-    /// What runs when nothing is picked: everything but the diagram and the repo's own checks.
-    public static let defaultSections = reportSections.map(\.key).filter { $0 != "flow" && !repoSections.contains($0) }
+    /// What runs when nothing is picked: everything but the diagram, the simpler-approach rating and the repo's own checks.
+    public static let defaultSections = reportSections.map(\.key).filter {
+        $0 != "flow" && $0 != "approach" && !repoSections.contains($0)
+    }
 
     /// `picked` with `section` flipped, in report order. Toggling from the
     /// defaults starts from them, so the first tick doesn't drop the rest.

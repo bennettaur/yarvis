@@ -141,6 +141,8 @@ public struct VerificationCheck: Codable, Sendable, Equatable {
     /// it asked for didn't run.
     public var status: String
     public var findings: [VerificationFinding]
+    /// Why no agent ran, when the change gave the check nothing to look at.
+    public var notNeeded: String?
 }
 
 /// A command the repo's instructions asked for, run by the server. `status` is
@@ -550,6 +552,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
     public var risk: VerificationRisk?
     public var malice: MaliceCheck?
     public var security: VerificationCheck?
+    public var rollout: VerificationCheck?
     public var tests: VerificationCheck?
     public var complexity: VerificationCheck?
     public var performance: VerificationCheck?
@@ -571,6 +574,7 @@ public struct VerificationReport: Codable, Sendable, Equatable {
         switch key {
         case "malice": return malice.map { VerificationCheck(status: $0.status, findings: $0.findings) }
         case "security": return security
+        case "rollout": return rollout
         case "tests": return tests
         case "complexity": return complexity
         case "performance": return performance
@@ -795,14 +799,14 @@ public struct ClaimTests: Sendable, Equatable {
 
 /// The report's sections, in report order, as the server lists them.
 public enum VerificationSections {
-    public static let checks = ["malice", "security", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "playbookVerify", "improvements", "secondOpinion"]
+    public static let checks = ["malice", "security", "rollout", "bugs", "tests", "complexity", "performance", "comments", "observability", "quality", "repoVerify", "playbookVerify", "improvements", "secondOpinion"]
     public static let all = ["summary", "changeMap", "claims", "risk"] + checks + ["approach", "flow"]
     /// The checks that follow instructions written for the repo.
     public static let repoSections = ["repoVerify", "playbookVerify"]
     /// What runs when none are picked, for a repo with no checks of its own
-    /// picked: everything but the diagram, the second opinion, which judges the
-    /// others once they have finished, and the repo's own checks.
-    public static let defaults = all.filter { !(["flow", "secondOpinion"] + repoSections).contains($0) }
+    /// picked: everything but the diagram, the simpler-approach rating, the
+    /// second opinion, which judges the others once they have finished, and the repo's own checks.
+    public static let defaults = all.filter { !(["flow", "approach", "secondOpinion"] + repoSections).contains($0) }
     /// Mirrors the server's `MAX_NAMED_TICKETS`.
     public static let maxNamedTickets = 5
 }
@@ -1087,6 +1091,7 @@ public enum MutationProgressEvent: Sendable, Equatable {
 public let verificationCheckLabels: [String: String] = [
     "malice": "Malicious intent",
     "security": "Security",
+    "rollout": "Rollout",
     "tests": "Test quality",
     "complexity": "Complexity",
     "performance": "Performance",

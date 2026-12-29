@@ -7,6 +7,7 @@ import Foundation
 
 public enum ReviewSuggestion: String, Sendable, Equatable {
     case approve
+    case readFirst = "read_first"
     case requestChanges = "request_changes"
     case reviewDeeper = "review_deeper"
     case runChecks = "run_checks"
@@ -15,6 +16,7 @@ public enum ReviewSuggestion: String, Sendable, Equatable {
     public var label: String {
         switch self {
         case .approve: return "Looks ready to approve"
+        case .readFirst: return "No issues, but read the risky parts yourself"
         case .requestChanges: return "Changes needed"
         case .reviewDeeper: return "Review deeper first"
         case .runChecks: return "Run the checks first"
@@ -28,6 +30,9 @@ public struct ReviewAssessment: Sendable, Equatable {
     public var blockers: [String]
     /// What deserves a closer look before approving.
     public var concerns: [String]
+    /// What makes the change worth a person's reading though nothing is wrong
+    /// with it. The author can't fix these, so they never read as problems.
+    public var attention: [String] = []
     /// Labels of the default checks with no result for the PR's head.
     public var notRun: [String]
 }
@@ -53,9 +58,11 @@ private func countFindings(_ report: VerificationReport, severity: String) -> In
 
 /// The suggested decision. Changes are needed when CI fails, a scanner raised
 /// a high alert, a claim isn't met, or a check found something high. A closer
-/// look is due for a risky change, an outlier, a partial claim, a claim its
-/// test doesn't show, a medium finding, a simpler approach, a security bot's comment, CI that hasn't
-/// passed, or a check not run on the PR's head or that covered only part of it.
+/// look is due for an outlier, a partial claim, a claim its test doesn't show,
+/// a medium finding, a high risk concern, a simpler approach, a security bot's
+/// comment, CI that hasn't passed, or a check not run on the PR's head or that
+/// covered only part of it. A high-risk change with none of that has no issues,
+/// and is one to read before approving.
 ///
 /// `evidence` is nil when there is none for the PR's head: not loaded yet, or
 /// read at another commit.
@@ -63,6 +70,7 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
                          mutation: MutationRun? = nil, upstack: VerificationUpstack? = nil) -> ReviewAssessment {
     var blockers: [String] = []
     var concerns: [String] = []
+    var attention: [String] = []
     let judged = items.filter { isRequiredCheck($0.section) }
     let notRun = judged.filter { $0.result?.current != true }.map(\.label)
 
@@ -114,6 +122,9 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
         let medium = countFindings(report, severity: "medium")
         if medium > 0 { concerns.append(reportPlural(medium, "medium finding", "medium findings")) }
 
+        let risky = report.risk?.concerns.filter { $0.severity == "high" && $0.folded != true }.count ?? 0
+        if risky > 0 { concerns.append(reportPlural(risky, "high risk concern", "high risk concerns")) }
+
         let unrun = report.repoVerify?.commands?.filter(\.hasNoResult).count ?? 0
         if unrun > 0 {
             concerns.append("Repo verification: \(reportPlural(unrun, "command", "commands")) didn't run, so nothing is known from \(unrun == 1 ? "it" : "them")")
@@ -122,7 +133,7 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
         }
 
         if let risk = report.risk, risk.level == "high" || (risk.impact?.band ?? 0) >= highImpactBand {
-            concerns.append("High risk: \(risk.clientImpact)")
+            attention.append("High risk: \(risk.clientImpact)")
         }
         let outliers = report.changeMap?.themes.filter { $0.cohesion == "outlier" } ?? []
         if !outliers.isEmpty {
@@ -147,9 +158,10 @@ public func assessReview(report: VerificationReport?, evidence: [EvidenceItem]?,
     } else if !concerns.isEmpty || !notRun.isEmpty {
         suggestion = .reviewDeeper
     } else {
-        suggestion = .approve
+        suggestion = attention.isEmpty ? .approve : .readFirst
     }
-    return ReviewAssessment(suggestion: suggestion, blockers: blockers, concerns: concerns, notRun: notRun)
+    return ReviewAssessment(suggestion: suggestion, blockers: blockers, concerns: concerns, attention: attention,
+                            notRun: notRun)
 }
 
 /// A comment a "request changes" review can carry, drafted from the report.

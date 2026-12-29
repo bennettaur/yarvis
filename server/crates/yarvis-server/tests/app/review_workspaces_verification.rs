@@ -124,6 +124,7 @@ fn report() -> Value {
         "risk": { "level": "low", "clientImpact": "None: internal only.", "mitigations": [], "concerns": [] },
         "malice": pass(),
         "security": pass(),
+        "rollout": pass(),
         // The same problem from two checks: the server keeps the first section's (tests).
         "tests": { "status": "issues", "findings": [at("b is never read, and untested", 2)] },
         "complexity": pass(),
@@ -181,6 +182,8 @@ pub(crate) struct FakeVerification {
     /// The tickets each run that read them was given by name.
     named_tickets: Mutex<Vec<Vec<String>>>,
     tickets_fail: AtomicBool,
+    /// Whether the PR comes from a fork; `None` fails the read that says so.
+    from_fork: Mutex<Option<bool>>,
     /// The harness Settings names, and every harness the core was asked for.
     saved_harness: Mutex<Option<String>>,
     harnesses_asked: Mutex<Vec<String>>,
@@ -194,7 +197,11 @@ pub(crate) struct FakeVerification {
 #[async_trait]
 impl VerificationDeps for FakeVerification {
     async fn load_detail(&self, _pr_ref: &PrRef) -> Result<PrDetail, String> {
-        Ok(self.detail.lock().unwrap().clone())
+        let from_fork = self.from_fork.lock().unwrap().ok_or("GitHub is down")?;
+        Ok(PrDetail {
+            from_fork,
+            ..self.detail.lock().unwrap().clone()
+        })
     }
 
     async fn load_tickets(
@@ -420,6 +427,7 @@ fi
             repo: Mutex::new(repo_verification_settings_of(None)),
             named_tickets: Mutex::default(),
             tickets_fail: AtomicBool::new(false),
+            from_fork: Mutex::new(Some(false)),
             saved_harness: Mutex::default(),
             harnesses_asked: Mutex::default(),
             harness_key: Mutex::new("sk-test".into()),
@@ -475,6 +483,20 @@ fi
             .as_array()
             .cloned()
             .unwrap_or_default()
+    }
+
+    async fn refresh(&self, ws: &str, pr: &str) {
+        self.env
+            .call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+            .await;
+        self.env.progress(ws, pr).await;
+    }
+
+    /// Why the newest result says its check wasn't needed.
+    async fn not_needed(&self, ws: &str, pr: &str, section: &str) -> Option<String> {
+        self.checklist(ws, pr).await["report"][section]["notNeeded"]
+            .as_str()
+            .map(str::to_string)
     }
 
     pub(crate) fn release(&self) {
@@ -2682,15 +2704,18 @@ async fn a_check_runs_again_when_what_it_is_given_changes_or_its_last_run_failed
 async fn the_second_opinion_on_kept_results_is_kept_with_them() {
     let v = Verify::with_second_opinion(None).await;
     let (ws, pr, _) = v.ready_to_keep().await;
-    v.run_to_end(&ws, &pr, &["tests", "quality"]).await;
+    // The rollout check isn't needed here, so the second opinion never judges it.
+    v.run_to_end(&ws, &pr, &["tests", "quality", "rollout"])
+        .await;
     v.settled().await;
     let second = v.second_opinions().await;
     assert_eq!(second.len(), 1);
     let first = v.checklist(&ws, &pr).await;
 
     v.merge_main(&ws, &pr, "guide.md", "# Guide\n").await;
-    let both = json!({ "sections": ["tests", "quality"] });
-    assert_eq!(v.reused(&ws, &pr, both).await, ["tests", "quality"]);
+    let again = json!({ "sections": ["tests", "quality", "rollout"] });
+    assert_eq!(v.reused(&ws, &pr, again).await, ["tests", "quality"]);
+    assert!(v.not_needed(&ws, &pr, "rollout").await.is_some());
     v.settled().await;
     assert_eq!(v.second_opinions().await, second);
     let kept = v.checklist(&ws, &pr).await;
@@ -4418,6 +4443,153 @@ async fn gives_the_malicious_intent_check_the_diffs_tripwires_and_keeps_them_on_
 }
 
 #[tokio::test]
+async fn skips_a_rollout_check_with_nothing_to_judge_until_it_is_run_again() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    let (status, _) = v.verify_sections(&ws, &pr, &["rollout"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    // The fake agent is never released, so this result can only come from the rules.
+    v.wait_for_result(&ws, &pr, "rollout").await;
+    let rollout = v.checklist(&ws, &pr).await["report"]["rollout"].clone();
+    assert_eq!(rollout["status"], "pass");
+    let reason = rollout["notNeeded"].as_str().unwrap();
+    assert!(reason.starts_with("Not needed:"), "{reason}");
+
+    let (status, _) = v.verify_sections(&ws, &pr, &["rollout"]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    v.args().await;
+    v.release();
+    v.env
+        .until("the agent's own answer", || async {
+            v.checklist(&ws, &pr).await["report"]["rollout"] == pass()
+        })
+        .await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn running_the_picked_checks_shows_a_skipped_result_again() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.wait_for_result(&ws, &pr, "rollout").await;
+    let kept = v.reused(&ws, &pr, unless_kept(&["rollout"])).await;
+    assert_eq!(kept, ["rollout"]);
+    assert_eq!(v.runs().await.len(), 1);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn the_rules_never_replace_an_answer_the_agent_gave() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.release();
+    v.push(&ws, &pr, "src/a.ts", "RefundJob.perform_later(id)\n")
+        .await;
+    v.run_to_end(&ws, &pr, &["rollout"]).await;
+
+    v.push(&ws, &pr, "src/a.ts", "export const a = 9;\n").await;
+    v.run_to_end(&ws, &pr, &["rollout"]).await;
+    let list = v.checklist(&ws, &pr).await;
+    assert_eq!(item(&list, "rollout")["result"]["current"], true);
+    assert_eq!(v.not_needed(&ws, &pr, "rollout").await, None);
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn applies_the_rollout_rules_again_on_a_new_commit() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.wait_for_result(&ws, &pr, "rollout").await;
+    assert!(v.not_needed(&ws, &pr, "rollout").await.is_some());
+
+    v.push(&ws, &pr, "src/a.ts", "export const a = 9;\n").await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.env
+        .until("a skipped result for the new commit", || async {
+            item(&v.checklist(&ws, &pr).await, "rollout")["result"]["current"] == true
+        })
+        .await;
+    assert!(v.not_needed(&ws, &pr, "rollout").await.is_some());
+
+    v.push(&ws, &pr, "db/migrate/1_drop.sql", "select 1;\n")
+        .await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn starts_the_rollout_agent_for_a_sign_only_the_changed_lines_show() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.push(&ws, &pr, "src/a.ts", "RefundJob.perform_later(id)\n")
+        .await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn starts_the_rollout_agent_when_a_migration_is_moved_away() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.merge_main(&ws, &pr, "db/migrate/1_x.sql", "select 1;\n")
+        .await;
+    let work = &v.env.remote.work;
+    sh(work, &["checkout", "-q", "feature"]);
+    std::fs::create_dir_all(work.join("notes")).unwrap();
+    sh(work, &["mv", "db/migrate/1_x.sql", "notes/1_x.txt"]);
+    sh(work, &["commit", "-q", "-m", "move the migration"]);
+    let head = v.env.remote.publish_pr();
+    v.move_to(&ws, &pr, head).await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn never_skips_a_check_whose_rules_saw_only_part_of_a_patch() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    let over_the_cap = format!("{}\n", "z".repeat(99)).repeat(30_000);
+    v.push(&ws, &pr, "notes.txt", &over_the_cap).await;
+    v.verify_sections(&ws, &pr, &["rollout"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn starts_the_malicious_intent_agent_for_a_change_that_sets_off_no_rule() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    // The test PR's binary file is a tripwire, so the PR drops it.
+    let work = &v.env.remote.work;
+    let bare = v.env.remote.bare.to_string_lossy().into_owned();
+    sh(work, &["checkout", "-q", "feature"]);
+    sh(work, &["rm", "-q", "image.bin"]);
+    sh(work, &["commit", "-q", "-m", "no binary"]);
+    sh(
+        work,
+        &["push", "-q", &bare, "feature:refs/pull/1/head", "--force"],
+    );
+    sh(work, &["checkout", "-q", "main"]);
+    v.refresh(&ws, &pr).await;
+
+    v.verify_sections(&ws, &pr, &["malice"]).await;
+    v.args().await;
+    v.release();
+    v.wait_for_result(&ws, &pr, "malice").await;
+    assert_eq!(v.not_needed(&ws, &pr, "malice").await, None);
+    v.finish().await;
+}
+
+#[tokio::test]
 async fn highlights_the_flow_diagrams_steps_on_lines_the_pr_changes() {
     let v = Verify::new().await;
     let (ws, pr, _) = v.ready().await;
@@ -4626,7 +4798,7 @@ async fn removes_the_context_folder_and_records_nothing_when_the_run_cant_start(
     let (ws, pr, worktree) = v.ready().await;
     std::fs::remove_dir_all(&worktree).unwrap();
     let before = context_dirs(&v);
-    let (status, res) = v.verify(&ws, &pr, None).await;
+    let (status, res) = v.verify_sections(&ws, &pr, &["summary", "tests"]).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{res}");
     assert_eq!(context_dirs(&v), before);
     assert!(v.runs().await.is_empty());

@@ -8,7 +8,7 @@ This folder is the source. yarvis-server embeds every file listed in
 private temp directory for each run, removed when the run ends.
 
 The verification report has one run per section (summary, change map,
-claims, risk, malicious intent, security, bugs, tests, complexity, performance,
+claims, risk, malicious intent, security, rollout, bugs, tests, complexity, performance,
 comments, observability, quality, improvements, the second opinion,
 approach, the flow diagram, and the repo's own and the user's playbook verification), so each can be
 re-run on its own, and `server/crates/yarvis-server/src/features/review_workspaces/checklist.rs` puts the report
@@ -40,6 +40,7 @@ playbook check, the user's `verify` playbook as `playbook.md`.
 For the malicious-intent check it also writes `tripwires.md`, what
 `review_workspaces/tripwires.rs`'s fixed rules found in the diff, and adds that
 list to the check's answer itself, so the agent can't drop one.
+The rollout check starts no agent when the change gives it nothing to look at (`review_workspaces/not_needed.rs`).
 For the second opinion it writes the other checks' findings at the same head as
 `findings.md` and leaves out `pr.md`
 (`review_workspaces/verification/second_opinion.rs`). The agent answers by the

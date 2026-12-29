@@ -264,6 +264,24 @@ async fn a_replay_reads_the_recorded_commit_without_anything_later_and_shows_now
 }
 
 #[tokio::test]
+async fn a_replay_starts_the_agent_of_a_check_the_rules_had_skipped() {
+    let v = Verify::with_second_opinion(None).await;
+    *v.deps.repo.lock().unwrap() = runs_only(&[ReportSection::Rollout]);
+    v.reads_everything();
+    let (_, _, head) = v.verified_then_pushed(&["rollout"]).await;
+    v.add(&head).await.unwrap();
+    v.replay_to_end("before").await;
+    let skipped: Vec<bool> = v
+        .runs()
+        .await
+        .iter()
+        .filter(|(_, _, _, meta)| meta["sections"] == json!(["rollout"]))
+        .map(|(_, _, _, meta)| meta.get("notNeeded").is_some())
+        .collect();
+    assert_eq!(skipped, [true, false]);
+}
+
+#[tokio::test]
 async fn a_stopped_replay_cancels_its_checks_and_carries_on_later() {
     let v = Verify::with_second_opinion(None).await;
     *v.deps.repo.lock().unwrap() = runs_only(&[ReportSection::Tests]);

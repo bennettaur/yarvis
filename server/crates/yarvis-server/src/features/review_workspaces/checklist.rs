@@ -126,10 +126,15 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             "Security",
             "Holes the change opens without meaning to: missing access checks, injection, untrusted text reaching a model, and sensitive data in logs or traces.",
         ),
+        S::Rollout => (
+            T::Risk,
+            "Rollout",
+            "What breaks while it is deployed, rolled back or switched on: migrations, work already queued, callers on the old version, flags and settings.",
+        ),
         S::Complexity => (
             T::Maintainability,
             "Complexity",
-            "Code more complex than the problem needs.",
+            "Code more complex than the problem needs, logic that already exists elsewhere, and a simpler way to the same goal.",
         ),
         S::Quality => (
             T::Maintainability,
@@ -154,7 +159,7 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
         S::Approach => (
             T::Maintainability,
             "Simpler approach",
-            "Whether there is a simpler way to do what the PR does.",
+            "Rates whether there is a simpler way to do what the PR does. Off by default, since the complexity check looks for one too.",
         ),
         S::RepoVerify => (
             T::Repo,
@@ -202,6 +207,9 @@ pub struct ChecklistRun {
     /// it kept them.
     #[serde(skip)]
     pub judged: Option<BTreeSet<String>>,
+    /// The rules answered, not an agent, so a second opinion leaves it out.
+    #[serde(skip)]
+    pub not_needed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -293,6 +301,11 @@ impl RunRow {
     fn heads(&self) -> Vec<String> {
         let reused = self.reused_at().map(|(head, _)| head.to_string());
         self.head_sha().into_iter().chain(reused).collect()
+    }
+
+    /// Whether the rules answered instead of an agent.
+    fn is_not_needed(&self) -> bool {
+        self.meta.get("notNeeded").is_some()
     }
 
     fn holds_at(&self, head: &str) -> bool {
@@ -785,6 +798,7 @@ async fn checklist_items(
             finished_at: row.finished_at,
             incomplete: None,
             judged: None,
+            not_needed: row.is_not_needed(),
         }
     };
     let results = newest_answers(db, rows).await?;
@@ -1074,7 +1088,7 @@ async fn first_pass_from(
         let Some((row, report)) = results.get(&section) else {
             continue;
         };
-        if !row.holds_at(head_sha) {
+        if !row.holds_at(head_sha) || row.is_not_needed() {
             continue;
         }
         answers.push(SectionAnswer::of(section, row, report, Some(head_sha)));

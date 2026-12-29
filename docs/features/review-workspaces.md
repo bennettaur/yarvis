@@ -269,10 +269,11 @@ theme:
   tests, so it starts from its own tab, where you agree to that: its row shows
   the latest pass's verdict and **Open** takes you there. The
   [second opinion](#second-opinion) is here too unless you turn it off.
-- **Risk and impact**: the risk score, the malicious-intent check and the
-  security check.
-- **Maintainability**: complexity, code quality, comment quality,
-  improvements, and whether there is a simpler way to do what the PR does.
+- **Risk and impact**: the risk score, the malicious-intent check, the
+  security check and the rollout check.
+- **Maintainability**: complexity (which also covers duplication and simpler
+  designs), code quality, comment quality and improvements. A separate
+  **simpler approach** rating is there too, but isn't ticked by default.
 - **This repo's own checks**: repo verification and playbook verification
   (see [Repo and playbook verification](#repo-and-playbook-verification)).
 
@@ -286,10 +287,12 @@ one place. From the top:
    - **Ready** when CI passed, the default checks have run on this commit, and
      nothing blocks the PR or needs a closer look. A low security finding or
      scanner alert can still be listed.
-   - **Can't tell yet** for anything else: a medium finding, an outlier, a
-     high-risk change, a claim only partly met or that its test doesn't show, a
-     simpler approach, a security
-     bot's comment, weak or mixed mutation testing on this commit, CI that
+   - **No issues, worth a read** when it would be ready, but the change is high
+     risk or has a high impact. Nothing needs fixing. Read the risky parts
+     yourself before you approve.
+   - **Can't tell yet** for anything else: a medium finding, a high risk concern, an outlier, a
+     claim only partly met or that its test doesn't show, a simpler approach, a
+     security bot's comment, weak or mixed mutation testing on this commit, CI that
      hasn't passed, a check that hasn't run on this commit or covered only
      part of the change, or a repo verification command that didn't run or
      couldn't.
@@ -299,8 +302,8 @@ one place. From the top:
    failed or left warnings, opens **Needs an answer**; what hasn't finished, failed to run or is
    out of date opens **Not covered**. A reason with nothing more to show isn't
    a link. It counts only what holds the verdict, so
-   **Needs an answer** can list more, such as a low security finding or a risk
-   concern.
+   **Needs an answer** can list more, such as a low security finding or a medium
+   risk concern.
 2. **Needs an answer**: one numbered list of the problems to answer, worst
    first. Each says what is wrong, where, the
    suggested fix, and which checks found it. When the risk check scored a
@@ -364,7 +367,7 @@ row runs that one; tick several and press **Run picked** to start them
 together. The boxes start ticked on the repo's default checks that have no result for
 the PR's current head. Those are the checks picked for the repo under
 **Settings → Repositories → Verification checks**, or, with none picked,
-every check but the flow diagram, the second opinion, which starts by itself
+every check but the flow diagram, the simpler-approach rating, the second opinion, which starts by itself
 after them, and the repo's own checks. Each row says what its newest result found ("Pass", "2 findings", "Impact 3/5"),
 what that result cost, whether that result is from an older head, and whether
 its last run failed or was cancelled. **Run picked** leaves out a check that
@@ -519,20 +522,32 @@ diff there. What some of the checks say:
   removed, snapshots changed and test files deleted or moved away. The agent
   judges each one, and the report lists them under the check whatever it
   decided, so you can confirm them yourself. It lists the 40 most telling and
-  counts the rest. Most tripwires are harmless.
+  counts the rest. Most tripwires are harmless, and the agent looks even when
+  nothing trips, since a backdoor in plain code sets none off.
 - **Security** looks for holes the change opens without meaning to. It follows
   untrusted input and sensitive data through the code to where they end up: a
   missing access check, injection, an email or web page reaching a model's
   prompt unmarked, a guard that lets things through, or personal data in logs,
-  traces or files. Each finding names who can do what. Unlike a risk concern,
-  a high one means changes are needed and a medium one holds the approval.
+  traces or files. Each finding names who can do what. A high one means changes
+  are needed and a medium one holds the approval, where only a high risk concern
+  does.
+- **Rollout** looks for what breaks while the change is being deployed, turned
+  on or rolled back: old and new code running side by side, a migration that
+  locks a table or drops something still in use, stored data or queued jobs in
+  the old shape, a workflow already in flight, and a flag or setting that
+  isn't there yet. Fixed rules look for signs of these in the diff first. When
+  there are none, no agent runs and the check shows **not needed**. **Run
+  again** starts the agent anyway, and from then on the agent answers for that
+  PR. It also runs when part of the diff was too big to scan.
 - **Observability** looks for errors that are swallowed, logging at the wrong
   level (errors for failures someone must look at, warnings for things that
   matter when they pile up), logging that is too noisy or missing where a
   failure would go unseen, sensitive data in logs, and a metric only where a
   new process clearly needs one.
-- **Code quality** looks for code that goes against the language's or the
-  codebase's own practice, weak error handling, and names that mislead.
+- **Code quality** looks for code that goes against the repo's written rules,
+  such as its `CLAUDE.md`, then the code around it, then the language's own
+  practice. A written rule wins when nearby code breaks it. It also covers weak
+  error handling and names that mislead.
   Complexity, comments and logging are left to their own checks.
 - **Bugs** hunts for the input, state or timing that makes the changed code
   do the wrong thing. It traces values through the code that calls the
@@ -543,7 +558,7 @@ diff there. What some of the checks say:
   it and the fix.
 - **Improvements** suggests refactors and design changes the PR points to:
   a root cause it works around (such as passing a whole screen as context
-  where the selection would do), logic it copies a third time, or a missing
+  where the selection would do), or a missing
   seam that would make the next change small. A finding can name code
   outside the diff when the root cause is there. These are follow-ups, not
   reasons to hold the PR: they never block or change the verdict,
@@ -572,8 +587,9 @@ reaches, goes into the review's summary instead.
   sends. A mitigation, such as a feature flag, shows under the concern or
   change it limits. The scores and **Every scored change**, grouped by the
   change map's themes when there is one, are under **Checks and scores**.
-- **Simpler approach** rates the PR as a whole, where the complexity check
-  looks at its code line by line. One agent reads the description and the
+- **Simpler approach** rates the PR as a whole. The complexity check already
+  reports a simpler design or a copy of existing code as findings, so this one
+  runs only when you tick it. One agent reads the description and the
   code, then searches the checkout for something the PR could have reused or
   a smaller change with the same effect. It rates the PR "No simpler way
   found", "A simpler way exists" or "A much simpler way exists", says why, and
@@ -588,10 +604,10 @@ there isn't one. See
 The report shows only the checks that have a result. When two sections found
 the same problem in results for the same head, it is shown once. Check
 findings, unfinished work and risk concerns are all compared. The problem
-stays under the first of: malicious intent, security, bugs, unfinished work, the
+stays under the first of: malicious intent, security, rollout, bugs, unfinished work, the
 other checks in report order, then risk. Risk comes last because the suggested
-decision counts findings by severity but not risk concerns, so folding a
-finding into a concern would stop it holding the PR. It names every section
+decision counts only high risk concerns, so folding a medium finding into a
+concern would stop it holding the PR. It names every section
 that found it, and keeps the highest severity any of them gave it. A claim the
 code doesn't fully meet is a problem of its own.
 When a finding in the same file says the same thing and is at least as
@@ -725,10 +741,10 @@ On a big PR, one agent can't hold every diff at once, and what it read early
 would drop out of its context. So the diffs are split into reading groups of
 about 512 KB (one huge diff is split by lines), and the risk check and each
 finding check run as one agent process per group. Yarvis merges their
-answers itself: a check keeps its five most severe findings across groups,
+answers itself: a check keeps its eight most severe findings across groups,
 counting those with no line last, and risk takes the highest level any group
 gave. High findings, and any from the malicious intent and security checks,
-are kept past the five. An agent whose answer
+are kept past the eight. An agent whose answer
 doesn't fit the report's shape, or whose process fails, is asked once more.
 If it fails again while other groups answered, the check says that group
 didn't complete, so you know to review that area by hand. Otherwise, as for
@@ -980,7 +996,7 @@ doesn't judge the claim ledger, so an unmet claim always stays too; one that was
 shown only on a finding that got folded is listed by itself again. A finding several checks
 reported folds only when it judged all of those reports. When a check runs again, the
 verdicts on its old findings are dropped, the report says how many, and the
-second opinion runs again on the new ones. It judges at most 80 findings.
+second opinion runs again on the new ones. It judges at most 128 findings.
 
 It runs read-only like the other checks. The findings it is given are fenced as
 data, and it doesn't see the PR's title or description, so it judges the code
@@ -1686,8 +1702,8 @@ PR, it:
    `maxConcurrentVerifications` in the `reviewPrep` section of
    `~/.yarvis/settings.json` (see [Configuration](../configuration.md)).
    - A **small** PR (20 changed lines or fewer in at most 2 files, and no
-     binary files) gets only the summary, risk, malicious-intent and
-     security checks,
+     binary files) gets only the summary, risk, malicious-intent, security
+     and rollout checks,
      plus the repo's own checks if you turned them on for it, since reading it
      is quicker than waiting for more. The bug-hunting and improvement checks
      are left out of a small PR; normal and big PRs get them with the repo's
