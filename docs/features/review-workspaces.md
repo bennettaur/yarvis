@@ -1287,7 +1287,7 @@ are off until you switch them on for a repo.
   **Not judged**, so a PR with a big one won't pass this check. Neither will a PR
   that changes an archive. A custom provider that isn't a System One one gets
   small requests, and this check's instructions take up over half of each. That
-  leaves about 3.4 KB for one stretch of changes. A longer one, such as a new
+  leaves about 3.2 KB for one stretch of changes. A longer one, such as a new
   file over that size, is **Not judged**.
   This is separate from the report's own **Malicious intent** check: here the
   decision model reads one file at a time, and its answer never reaches the
