@@ -11,8 +11,9 @@ use serde_json::Value;
 use sqlx::PgPool;
 
 use super::agent_context::{HUNK_HEADER, numbered_line};
-use super::checklist::newest_claims;
+use super::checklist::{newest_answers, verification_run_rows};
 use super::patch_files::PatchSource;
+use super::verification::ReportSection;
 use super::verification::answer::{Claim, ClaimStatus, Place};
 use super::verification::second_opinion::cited_file;
 use crate::features::fencing::fence;
@@ -21,8 +22,7 @@ use crate::features::fencing::fence;
 /// for most functions; the model is told that it sees an excerpt.
 const LINES_AROUND: usize = 40;
 
-const NO_LEDGER: &str =
-    "this PR has no claim ledger for its current commit: run the report's Claim ledger check first";
+const NO_LEDGER: &str = "this PR has no claim ledger for its current commit and description: run the report's Claim ledger check first";
 const UNREADABLE_LEDGER: &str =
     "the claim ledger couldn't be read: run the report's Claim ledger check again first";
 const NO_SUPPORTED_CLAIM: &str =
@@ -32,7 +32,7 @@ const TOO_BIG: &str = "the claim and its code are too big for the decision model
 /// A PR's newest claim ledger.
 pub struct Ledger {
     pub run_id: String,
-    /// Whether it holds at the PR's head.
+    /// Whether it holds at the PR's head and read the PR's current description.
     pub current: bool,
     claims: Value,
 }
@@ -42,16 +42,18 @@ pub async fn newest_ledger(
     ref_key: &str,
     head_sha: &str,
 ) -> sqlx::Result<Option<Ledger>> {
-    let newest = newest_claims(db, ref_key, head_sha).await?;
-    Ok(newest.map(|mut newest| Ledger {
-        current: newest.head_sha.as_deref() == Some(head_sha),
-        claims: newest
-            .report
-            .get_mut("claims")
-            .map(Value::take)
-            .unwrap_or_default(),
-        run_id: newest.run_id,
-    }))
+    let rows = verification_run_rows(db, ref_key).await?;
+    let mut newest = newest_answers(db, &rows).await?;
+    Ok(newest
+        .remove(&ReportSection::Claims)
+        .map(|(row, mut report)| Ledger {
+            current: row.holds_at(head_sha),
+            claims: report
+                .get_mut("claims")
+                .map(Value::take)
+                .unwrap_or_default(),
+            run_id: row.id.to_string(),
+        }))
 }
 
 /// What there is to ask about.

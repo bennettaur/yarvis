@@ -877,8 +877,19 @@ async fn a_check_with_no_claims_for_this_commit_never_passes() {
     let note = checks.nothing_asked().await;
     assert!(note.contains("Claim ledger check first"), "{note}");
 
+    let head = checks.head().await;
+    checks.ledger(&head, supported.clone()).await;
+    sqlx::query("UPDATE agent_runs SET meta = meta || '{\"storyOutdated\": true}' WHERE meta->>'headSha' = $1")
+        .bind(&head)
+        .execute(checks.env.api.db())
+        .await
+        .unwrap();
+    let note = checks.nothing_asked().await;
+    assert!(note.contains("Claim ledger check first"), "{note}");
+    assert!(checks.read().await["checks"][0]["result"].is_object());
+
     // It asks for a report, so it goes once there is one.
-    checks.ledger(&checks.head().await, supported).await;
+    checks.ledger(&head, supported).await;
     assert_eq!(checks.read().await["checks"][0]["result"], Value::Null);
 }
 
