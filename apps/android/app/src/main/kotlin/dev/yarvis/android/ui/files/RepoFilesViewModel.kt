@@ -1,6 +1,5 @@
 package dev.yarvis.android.ui.files
 
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.yarvis.android.api.WorkspacesApi
@@ -23,6 +22,9 @@ data class RepoFilesState(
 ) {
     val searching: Boolean = query.isNotBlank()
 
+    /** Names the list on screen: one folder's, or one search's results. */
+    val listKey: String = if (searching) "search:$query" else "folder:$folder"
+
     /** What's in the open folder. */
     val contents: FolderContents by lazy { folderContents(files, folder) }
 
@@ -32,6 +34,9 @@ data class RepoFilesState(
     /** What the user typed, when it could be a file the list leaves out, such as one in an ignored folder. */
     val typedPath: String? = query.trim().takeIf { it.isNotEmpty() && it !in files }
 }
+
+/** A list's first visible item, and how many pixels of it are scrolled off. */
+data class ScrollPosition(val index: Int = 0, val offset: Int = 0)
 
 /** One folder's own folders and files, as paths from the repo's root. */
 data class FolderContents(val folders: List<String>, val files: List<String>)
@@ -45,11 +50,7 @@ class RepoFilesViewModel(
     private val _state = MutableStateFlow(RepoFilesState())
     val state: StateFlow<RepoFilesState> = _state.asStateFlow()
 
-    private val folderScrolls = mutableMapOf<String, LazyListState>()
-
-    /** Where the search results are scrolled to. A new search starts at the top. */
-    var searchScroll = LazyListState()
-        private set
+    private val scrolls = mutableMapOf<String, ScrollPosition>()
 
     private var load: Job? = null
 
@@ -72,13 +73,14 @@ class RepoFilesViewModel(
         }
     }
 
-    fun search(query: String) {
-        searchScroll = LazyListState()
-        _state.update { it.copy(query = query) }
-    }
+    fun search(query: String) = _state.update { it.copy(query = query) }
 
-    /** Where [folder] is scrolled to. Kept here because opening a file drops the screen's own state. */
-    fun folderScroll(folder: String): LazyListState = folderScrolls.getOrPut(folder) { LazyListState() }
+    /** Where the list [listKey] names was left. Kept here because opening a file drops the screen's own state. */
+    fun scrollPosition(listKey: String): ScrollPosition = scrolls[listKey] ?: ScrollPosition()
+
+    fun keepScrollPosition(listKey: String, position: ScrollPosition) {
+        scrolls[listKey] = position
+    }
 
     fun openFolder(path: String) = _state.update { it.copy(folder = path) }
 

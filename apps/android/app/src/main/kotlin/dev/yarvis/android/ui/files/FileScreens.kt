@@ -37,11 +37,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -83,15 +84,31 @@ fun RepoFilesScreen(viewModel: RepoFilesViewModel, repoName: String, onOpenFile:
         if (!state.searching) Breadcrumbs(repoName, state.folder, onOpenFolder = viewModel::openFolder)
         state.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp)) }
         PullToRefreshBox(isRefreshing = state.loading, onRefresh = viewModel::refresh, modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (state.searching) {
-                SearchResults(state, viewModel.searchScroll, onOpenFile)
-            } else {
-                key(state.folder) {
-                    FolderList(state.contents, viewModel.folderScroll(state.folder), onOpenFolder = viewModel::openFolder, onOpenFile = onOpenFile)
+            key(state.listKey) {
+                val scroll = rememberKeptScroll(viewModel, state.listKey)
+                if (state.searching) {
+                    SearchResults(state, scroll, onOpenFile)
+                } else {
+                    FolderList(state.contents, scroll, onOpenFolder = viewModel::openFolder, onOpenFile = onOpenFile)
                 }
             }
         }
     }
+}
+
+/**
+ * A list's scroll state, starting where the view model says it was left. The view model keeps
+ * only the position, since a [LazyListState] holds on to the activity it was shown in.
+ */
+@Composable
+private fun rememberKeptScroll(viewModel: RepoFilesViewModel, listKey: String): LazyListState {
+    val scroll = remember(listKey) { viewModel.scrollPosition(listKey).let { LazyListState(it.index, it.offset) } }
+    DisposableEffect(listKey) {
+        onDispose {
+            viewModel.keepScrollPosition(listKey, ScrollPosition(scroll.firstVisibleItemIndex, scroll.firstVisibleItemScrollOffset))
+        }
+    }
+    return scroll
 }
 
 /** The way from the repo's root to [folder]. Tapping a name goes there. */

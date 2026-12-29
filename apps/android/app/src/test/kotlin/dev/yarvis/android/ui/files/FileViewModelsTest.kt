@@ -11,9 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -242,13 +240,21 @@ class FileViewModelsTest {
     @Test
     fun `each folder keeps its own scroll position, and a new search starts at the top`() = runTest {
         val vm = RepoFilesViewModel(api, "w1", "wr1")
-        val root = vm.folderScroll("")
-        assertNotSame(root, vm.folderScroll("app"))
-        assertSame(root, vm.folderScroll(""))
+        fun position() = vm.scrollPosition(vm.state.value.listKey)
+        val root = ScrollPosition(index = 12, offset = 30)
+        vm.keepScrollPosition(vm.state.value.listKey, root)
 
-        val first = vm.searchScroll
+        vm.openFolder("app")
+        assertEquals(ScrollPosition(), position())
         vm.search("env")
-        assertNotSame(first, vm.searchScroll)
+        assertEquals(ScrollPosition(), position())
+        vm.keepScrollPosition(vm.state.value.listKey, ScrollPosition(index = 3))
+        vm.search("envi")
+        assertEquals(ScrollPosition(), position())
+
+        vm.back()
+        vm.back()
+        assertEquals(root, position())
     }
 
     @Test
