@@ -128,7 +128,11 @@ A test is low value if any of these is true:
 - It checks only that something was called or didn't throw, when there is a result it could check.
 - Its name claims a case its body doesn't test.";
 
+// A version without this check asks it about each changed file, and tells the
+// model to answer no when a question doesn't apply. That would look like a pass.
 const CLAIMS_MATCH_CODE: &str = "\
+If you are shown a change to a file and not a claim, always answer unsure, even where you are told to answer no.
+
 Does the code cited for this claim fail to support it? How much it has to support depends on how the claim is marked:
 - Verified: answer yes when the code shown contradicts the claim, does something else or leaves part of it undone. Answer no when it does all of it.
 - Partial: answer no when the code shown does any part of the claim. Answer yes only when it does none of it, since what is missing is already recorded.

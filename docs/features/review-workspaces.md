@@ -1324,6 +1324,11 @@ something else, its built-ins become ordinary checks of your own: they keep that
 wording and stop following the app. To undo that, remove them and switch the
 built-ins on again.
 
+A version without **Claims match the code** asks its question about every changed
+file, which checks no claim and only costs model calls. The model is told to
+answer unsure there, so the check shouldn't pass. A version that has the check
+ignores those answers.
+
 #### Claims match the code
 
 This check is asked about claims, not files. Run the report's **Claim ledger**
