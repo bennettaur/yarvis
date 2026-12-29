@@ -1258,3 +1258,32 @@ pub async fn list_files(
         .map(String::from)
         .collect())
 }
+
+/// Files in the worktree git doesn't track, ignored ones such as `.env`
+/// included. A folder ignored as a whole (`node_modules`) is left out, since
+/// listing one could take tens of thousands of entries.
+pub async fn list_untracked_files(
+    runner: &dyn GitRunner,
+    worktree_path: &Path,
+) -> Result<Vec<String>, GitError> {
+    const UNTRACKED: &[&str] = &["ls-files", "-z", "--others", "--exclude-standard"];
+    // `--directory` names a wholly ignored folder instead of walking it.
+    const IGNORED: &[&str] = &[
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--directory",
+    ];
+    let mut files = Vec::new();
+    for args in [UNTRACKED, IGNORED] {
+        let out = git(runner, args, Some(worktree_path), None, None).await?;
+        files.extend(
+            out.split('\0')
+                .filter(|path| !path.is_empty() && !path.ends_with('/'))
+                .map(String::from),
+        );
+    }
+    Ok(files)
+}

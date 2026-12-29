@@ -268,6 +268,28 @@ class YarvisClient(
     override suspend fun teammates(workspaceId: String): Teammates =
         rest.get("$SIDECAR/workspaces/${encode(workspaceId)}/teammates", Teammates.serializer())
 
+    override suspend fun repoFiles(workspaceId: String, workspaceRepoId: String): List<String> =
+        rest.get("${workspaceRepoPath(workspaceId, workspaceRepoId)}/files?untracked=1", ListSerializer(String.serializer()))
+
+    override suspend fun repoFile(workspaceId: String, workspaceRepoId: String, path: String): WorktreeFile =
+        rest.get("${workspaceRepoPath(workspaceId, workspaceRepoId)}/file?path=${encode(path)}", WorktreeFile.serializer())
+
+    override suspend fun saveRepoFile(
+        workspaceId: String,
+        workspaceRepoId: String,
+        path: String,
+        content: String,
+        expectedHash: String,
+    ): SavedFile = rest.put(
+        "${workspaceRepoPath(workspaceId, workspaceRepoId)}/file",
+        FileSave(path, content, expectedHash),
+        FileSave.serializer(),
+        SavedFile.serializer(),
+    )
+
+    private fun workspaceRepoPath(workspaceId: String, workspaceRepoId: String) =
+        "$SIDECAR/workspaces/${encode(workspaceId)}/repos/${encode(workspaceRepoId)}"
+
     override suspend fun createWorkspace(new: NewWorkspace): WorkspaceSummary {
         // The server wants a task id to be a uuid, so a blank one is a 400.
         val body = new.copy(

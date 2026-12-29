@@ -1170,6 +1170,30 @@ async fn splits_tracked_files_into_a_list() {
     );
 }
 
+#[tokio::test]
+async fn lists_untracked_and_ignored_files_but_not_a_wholly_ignored_folder() {
+    let t = clone_with_origin();
+    let write = |path: &str, text: &str| {
+        let path = t.clone.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write(".gitignore", ".env\nnode_modules/\n");
+    write(".env", "A=1\n");
+    write("app/.env", "B=1\n");
+    write("node_modules/pkg/index.js", "");
+    write("notes/ünï.md", "");
+
+    let mut files = list_untracked_files(default_git_runner(), &t.clone)
+        .await
+        .unwrap();
+    files.sort();
+    assert_eq!(
+        files,
+        strings(&[".env", ".gitignore", "app/.env", "notes/ünï.md"])
+    );
+}
+
 // listChangedFiles
 
 fn changed(path: &str, status: &str, additions: u64, deletions: u64) -> ChangedFile {

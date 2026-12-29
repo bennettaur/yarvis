@@ -97,6 +97,11 @@ import dev.yarvis.android.ui.factory.PlanReviewScreen
 import dev.yarvis.android.ui.factory.PlanReviewViewModel
 import dev.yarvis.android.ui.factory.ShapingRunScreen
 import dev.yarvis.android.ui.factory.ShapingRunViewModel
+import dev.yarvis.android.ui.files.FileEditorScreen
+import dev.yarvis.android.ui.files.FileEditorViewModel
+import dev.yarvis.android.ui.files.RepoFilesScreen
+import dev.yarvis.android.ui.files.RepoFilesViewModel
+import dev.yarvis.android.ui.files.fileName
 import dev.yarvis.android.ui.headsdown.HeadsDownScreen
 import dev.yarvis.android.ui.headsdown.HeadsDownSettingsViewModel
 import dev.yarvis.android.ui.headsdown.HeadsDownViewModel
@@ -223,6 +228,14 @@ internal sealed interface Route {
     /** One teammate's terminal. [id] is its session id. */
     @Serializable
     data class Teammate(val workspaceId: String, val id: String, val name: String) : Route
+
+    /** The files of one of a workspace's repos. [repoId] is the workspace repo's id. */
+    @Serializable
+    data class RepoFiles(val workspaceId: String, val repoId: String, val repoName: String) : Route
+
+    /** One of those files, open for editing. */
+    @Serializable
+    data class FileEditor(val workspaceId: String, val repoId: String, val path: String) : Route
 
     /** The New workspace form, filled in when it opens from a task. [formId] tells apart two
      * forms for the same task, so the second doesn't open with the first one's edits. */
@@ -471,8 +484,8 @@ private fun SignedInScreens(
             )
         },
         bottomBar = {
-            // A terminal gets the whole height; Back leaves it.
-            if (top !is Route.Terminal && top !is Route.Teammate) {
+            // A terminal and the file editor get the whole height; Back leaves them.
+            if (top !is Route.Terminal && top !is Route.Teammate && top !is Route.FileEditor) {
                 NavigationBar {
                     for (tab in Tab.entries) {
                         NavigationBarItem(
@@ -569,7 +582,18 @@ private fun RouteContent(
                 vm,
                 onOpenTerminal = openTerminal,
                 onOpenTeammates = { navigate { it.push(Route.Teammates(top.id)) } },
+                onOpenFiles = { repo -> navigate { it.push(Route.RepoFiles(top.id, repo.id, repo.repo.name)) } },
             )
+        }
+        is Route.RepoFiles -> {
+            val vm = viewModel(key = "files:${session.id}:${top.repoId}") { RepoFilesViewModel(session.client, top.workspaceId, top.repoId) }
+            RepoFilesScreen(vm, onOpen = { path -> navigate { it.push(Route.FileEditor(top.workspaceId, top.repoId, path)) } })
+        }
+        is Route.FileEditor -> {
+            val vm = viewModel(key = "file:${session.id}:${top.repoId}:${top.path}") {
+                FileEditorViewModel(session.client, top.workspaceId, top.repoId, top.path, session.writes)
+            }
+            FileEditorScreen(vm, top.path, onClose = { navigate { if (it.top == top) it.pop() else it } })
         }
         is Route.Teammates -> {
             val vm = viewModel(key = "teammates:${session.id}:${top.workspaceId}") { TeammatesViewModel(session.client, top.workspaceId) }
@@ -719,6 +743,8 @@ internal fun title(route: Route): String = when (route) {
     is Route.Workspace -> route.name
     is Route.Teammates -> "Teammates"
     is Route.Teammate -> route.name
+    is Route.RepoFiles -> "${route.repoName} files"
+    is Route.FileEditor -> fileName(route.path)
     is Route.NewWorkspace -> "New workspace"
     Route.More -> "More"
     Route.Tasks -> "Tasks"

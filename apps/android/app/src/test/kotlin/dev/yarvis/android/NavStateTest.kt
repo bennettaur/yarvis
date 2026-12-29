@@ -86,6 +86,19 @@ class NavStateTest {
     }
 
     @Test
+    fun `an open file survives being saved, over its repo's files`() {
+        val files = Route.RepoFiles("w1", "wr1", "yarvis")
+        val editor = Route.FileEditor("w1", "wr1", "app/.env")
+        val nav = NavState().select(Tab.Workspaces).push(files).push(editor)
+
+        val restored = decodeNavState(nav.encode())
+
+        assertEquals(editor, restored.top)
+        assertEquals(".env", title(restored.top))
+        assertEquals(files, restored.pop().top)
+    }
+
+    @Test
     fun `opening leaves the other tabs' stacks alone`() {
         val start = NavState().select(Tab.Chat).push(Route.ChatThread("c9"))
 
