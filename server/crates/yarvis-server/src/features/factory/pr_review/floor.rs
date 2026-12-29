@@ -389,12 +389,6 @@ fn is_git_or_shell(lower: &str) -> bool {
 /// text git was told, or tricked by a NUL byte, into hiding from the
 /// reviewer.
 pub fn is_binary_type(lower: &str) -> bool {
-    const ARCHIVES: &[&str] = &["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
-    is_media_type(lower) || has_extension(lower, &[ARCHIVES])
-}
-
-/// The binary types that can't hold code: images, fonts, sounds and videos.
-pub fn is_media_type(lower: &str) -> bool {
     const IMAGES: &[&str] = &[
         "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "icns", "tif", "tiff", "avif", "heic",
         "psd",
@@ -403,13 +397,20 @@ pub fn is_media_type(lower: &str) -> bool {
     const MEDIA: &[&str] = &[
         "mp3", "wav", "ogg", "flac", "m4a", "aac", "mp4", "mov", "webm", "avi", "mkv",
     ];
-    has_extension(lower, &[IMAGES, FONTS, MEDIA])
+    let Some((_, ext)) = file_name(lower).rsplit_once('.') else {
+        return false;
+    };
+    is_archive(lower)
+        || [IMAGES, FONTS, MEDIA]
+            .iter()
+            .any(|kind| kind.contains(&ext))
 }
 
-fn has_extension(lower: &str, kinds: &[&[&str]]) -> bool {
+pub fn is_archive(lower: &str) -> bool {
+    const ARCHIVES: [&str; 8] = ["zip", "gz", "tgz", "bz2", "xz", "zst", "7z", "rar"];
     file_name(lower)
         .rsplit_once('.')
-        .is_some_and(|(_, ext)| kinds.iter().any(|kind| kind.contains(&ext)))
+        .is_some_and(|(_, ext)| ARCHIVES.contains(&ext))
 }
 
 /// Compiled or packaged code: what runs can't be read from the diff, whether
@@ -731,10 +732,11 @@ mod tests {
             "M\tsrc/a.rs",
             "M\tdata/blob.custom",
             "M\tlogo.png",
+            "M\tdata.zip",
             "M\tlib/x.WASM",
         ]);
         let binary = binary_paths(
-            "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tlib/x.WASM\0",
+            "-\t-\tsrc/a.rs\0-\t-\tdata/blob.custom\0-\t-\tlogo.png\0-\t-\tdata.zip\0-\t-\tlib/x.WASM\0",
         );
         let flag = flag_of(&changes, &binary, false).unwrap();
         assert!(
@@ -743,7 +745,10 @@ mod tests {
             ),
             "{flag}"
         );
-        assert!(!flag.contains("logo.png"), "{flag}");
+        assert!(
+            !flag.contains("logo.png") && !flag.contains("data.zip"),
+            "{flag}"
+        );
         assert!(
             flag.contains("compiled or packaged code (lib/x.WASM)"),
             "{flag}"

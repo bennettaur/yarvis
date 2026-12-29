@@ -10,7 +10,7 @@ use regex::Regex;
 
 use super::patch_files::PatchIndexEntry;
 use super::verification::ReportSection;
-use crate::features::factory::pr_review::{is_lockfile, is_media_type};
+use crate::features::factory::pr_review::{is_archive, is_binary_type, is_lockfile};
 
 /// Files whose change can break a deploy or a rollback, whatever they contain.
 static ROLLOUT_PATH: LazyLock<Regex> = LazyLock::new(|| {
@@ -262,7 +262,10 @@ fn services_not_needed(signs: &ServiceSigns, outside_author: bool) -> Option<&'s
 /// calls binary because it holds a NUL byte, or from an archive, which can hold code.
 /// An image, a font, a sound or a video holds nothing they look for.
 pub fn all_read(index: &[PatchIndexEntry]) -> bool {
-    let harmless = |path: &str| is_media_type(&path.to_lowercase());
+    let harmless = |path: &str| {
+        let lower = path.to_lowercase();
+        is_binary_type(&lower) && !is_archive(&lower)
+    };
     !index.iter().any(|e| {
         let harmless_binary =
             e.binary && harmless(&e.path) && e.old_path.as_deref().is_none_or(harmless);
