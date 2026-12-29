@@ -1212,6 +1212,10 @@ is asked about every file the PR changes, so say in the question which files it
 is about, such as "Does this change a database migration without a rollback?".
 Checks are read only from these settings, never from the PR.
 
+Path patterns saved by an earlier version of Yarvis are ignored, and answers
+given with them show **Not run**. If a check relied on one, name those files in
+its question.
+
 A repo with checks has a **Decision checks** card below the report on the
 **Verification** tab. Nothing runs until you click **Run**: not a report run,
 and not review prep. Yarvis asks each question about one changed file at a
@@ -1287,8 +1291,9 @@ are off until you switch them on for a repo.
   asserts only what a mock returns, can't fail, repeats the implementation,
   checks only that something was called or didn't throw when there is a result
   it could check, or has a name that claims a case it doesn't test. It also
-  judges tests that sit inside a source file, as Rust unit tests often do. A
-  change that touches no test should pass.
+  judges tests that sit inside a source file, as Rust unit tests often do. The
+  model is told to answer no for a file whose change touches no test. The check
+  can still be **Not judged**, for a file too big to send, for example.
 
 You can edit the definition of Low-value tests. A blank one means Yarvis's, and
 **Use Yarvis's definition** goes back to the original. What you haven't edited

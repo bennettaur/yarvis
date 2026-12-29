@@ -385,6 +385,24 @@ async fn a_change_judged_only_in_part_never_passes() {
 }
 
 #[tokio::test]
+async fn code_git_sees_as_renamed_to_a_lockfile_is_judged() {
+    let env = pr_changing(&[A_TS]).await;
+    let work = &env.remote.work;
+    sh(work, &["checkout", "-q", "feature"]);
+    sh(work, &["mv", "src/old.ts", "yarn.lock"]);
+    sh(work, &["commit", "-q", "-m", "rename"]);
+    env.remote.publish_pr();
+    let checks = Checks::on(env, "ollama", no_debug_code()).await;
+    checks.says("no");
+    let result = checks.result().await;
+    assert_eq!(result["status"], "passed", "{result}");
+    assert_eq!(result["passedFiles"], 2);
+    assert_eq!(result["skippedLockfiles"], 0);
+    let renamed = checks.model.calls()[1].to_string();
+    assert!(renamed.contains("rename from src/old.ts"), "{renamed}");
+}
+
+#[tokio::test]
 async fn a_pr_with_only_skipped_files_doesnt_pass() {
     let env = pr_changing(&[("logo.png", "PNG\0"), ("yarn.lock", "a\n")]).await;
     let checks = Checks::on(env, "ollama", no_debug_code()).await;
@@ -507,25 +525,40 @@ async fn rewrite_answer(checks: &Checks, sql: &'static str) {
 
 #[tokio::test]
 async fn an_answer_given_with_path_patterns_isnt_shown_for_the_whole_pr() {
-    let checks = Checks::new("ollama", no_debug_code()).await;
+    let both = json!([check("Logs", "Any?"), check("Flags", "Any?")]);
+    let checks = Checks::new("ollama", both).await;
     checks.says("no");
     let answer = checks.result().await;
+    assert_eq!(answer["status"], "passed");
+    let shown = async || {
+        let read = checks.read().await;
+        let result = |i: usize| read["checks"][i]["result"].clone();
+        (result(0), result(1), read["resultModel"].clone())
+    };
+    let model = json!("jev");
     // What a version that has path patterns saved for a check with none.
     for without_patterns in [
         "UPDATE agent_runs SET result = jsonb_set(result, '{0,check,paths}', '[]')",
         "UPDATE agent_runs SET result = result #- '{0,check,paths}'",
     ] {
         rewrite_answer(&checks, without_patterns).await;
-        assert_eq!(checks.read().await["checks"][0]["result"], answer);
+        assert_eq!(
+            shown().await,
+            (answer.clone(), answer.clone(), model.clone())
+        );
     }
     rewrite_answer(
         &checks,
         r#"UPDATE agent_runs SET result = jsonb_set(result, '{0,check,paths}', '["src/**"]')"#,
     )
     .await;
-    let read = checks.read().await;
-    assert_eq!(read["checks"][0]["result"], Value::Null);
-    assert_eq!(read["resultModel"], Value::Null);
+    assert_eq!(shown().await, (Value::Null, answer, model));
+    rewrite_answer(
+        &checks,
+        r#"UPDATE agent_runs SET result = jsonb_set(result, '{1,check,paths}', '["src/**"]')"#,
+    )
+    .await;
+    assert_eq!(shown().await, (Value::Null, Value::Null, Value::Null));
 }
 
 #[tokio::test]
