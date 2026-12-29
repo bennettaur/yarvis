@@ -1162,11 +1162,13 @@ async fn keeps_a_branch_that_gained_a_commit_after_it_was_checked() {
 // listFiles
 
 #[tokio::test]
-async fn splits_tracked_files_into_a_list() {
-    let runner = FakeGitRunner::new(|_| stdout("a.ts\nb/c.ts\n"));
+async fn lists_tracked_files_with_their_names_unquoted() {
+    let t = clone_with_origin();
+    std::fs::create_dir(t.clone.join("notes")).unwrap();
+    commit_file(&t.clone, "notes/ünï.md", "");
     assert_eq!(
-        list_files(&runner, Path::new("/wt")).await.unwrap(),
-        strings(&["a.ts", "b/c.ts"])
+        list_files(default_git_runner(), &t.clone).await.unwrap(),
+        strings(&["a.txt", "notes/ünï.md"])
     );
 }
 

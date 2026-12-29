@@ -44,9 +44,10 @@ Automations and Factory. It does nine things:
   picked or typed existing branch per repo, a linked task) with its
   provisioning log streamed in, and archiving. From a workspace you start,
   open or stop its agent session, open its shells, and open the terminals of its
-  agent team's teammates, one at a time. **Files** on a repo lists what's in its
-  worktree, ignored files such as `.env` included (for one in a folder that is
-  ignored as a whole, type its path), and opens one in a plain text editor. It
+  agent team's teammates, one at a time. **Files** on a repo browses its worktree a
+  folder at a time, with a path at the top to go back up and a search over every
+  file. Ignored files such as `.env` are included (for one in a folder that is
+  ignored as a whole, type its path). A file opens in a plain text editor, which
   has the web editor's rules: a save is refused if the file changed since you
   opened it, and you then reload or overwrite. It can't create files, and
   unsaved text is lost if Android closes the app.

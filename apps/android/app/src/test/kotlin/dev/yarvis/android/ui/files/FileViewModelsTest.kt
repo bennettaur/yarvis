@@ -178,15 +178,58 @@ class FileViewModelsTest {
     fun `a search matches names before folders and offers a path that isn't listed`() = runTest {
         for (path in listOf("env/readme.md", "app/.env.local", "src/main.rs")) api.files[path] = ""
         val vm = RepoFilesViewModel(api, "w1", "wr1")
-        assertEquals(4, vm.state.value.shown.size)
+        assertFalse(vm.state.value.searching)
         assertNull(vm.state.value.typedPath)
 
+        // From inside a folder it still covers the whole repo.
+        vm.openFolder("src")
         vm.search("ENV")
-        assertEquals(listOf(".env", "app/.env.local", "env/readme.md"), vm.state.value.shown)
+        assertEquals(listOf(".env", "app/.env.local", "env/readme.md"), vm.state.value.matches)
         vm.search(" .env ")
         assertNull(vm.state.value.typedPath)
         vm.search("dist/.env")
         assertEquals("dist/.env", vm.state.value.typedPath)
+    }
+
+    @Test
+    fun `a folder shows only what it holds, folders apart from files`() = runTest {
+        for (path in listOf("README.md", "app/build.gradle", "app/src/Main.kt", "app/src/ui/Screen.kt", "App2/x", "docs/a.md")) api.files[path] = ""
+        val vm = RepoFilesViewModel(api, "w1", "wr1")
+        assertEquals(FolderContents(listOf("app", "App2", "docs"), listOf(".env", "README.md")), vm.state.value.contents)
+
+        vm.openFolder("app")
+        assertEquals(FolderContents(listOf("app/src"), listOf("app/build.gradle")), vm.state.value.contents)
+        vm.openFolder("app/src")
+        assertEquals(FolderContents(listOf("app/src/ui"), listOf("app/src/Main.kt")), vm.state.value.contents)
+        assertEquals(listOf("app", "app/src"), folderTrail(vm.state.value.folder))
+    }
+
+    @Test
+    fun `back closes a search, then goes up a folder at a time`() = runTest {
+        api.files["app/src/Main.kt"] = ""
+        val vm = RepoFilesViewModel(api, "w1", "wr1")
+        vm.openFolder("app/src")
+        vm.search("main")
+
+        vm.back()
+        assertEquals("" to "app/src", vm.state.value.query to vm.state.value.folder)
+        vm.back()
+        assertEquals("app", vm.state.value.folder)
+        vm.back()
+        assertEquals("", vm.state.value.folder)
+    }
+
+    @Test
+    fun `a refresh keeps the open folder, or the closest one left when it's gone`() = runTest {
+        for (path in listOf("app/a.kt", "app/src/ui/Screen.kt")) api.files[path] = ""
+        val vm = RepoFilesViewModel(api, "w1", "wr1")
+        vm.openFolder("app/src/ui")
+        vm.refresh()
+        assertEquals("app/src/ui", vm.state.value.folder)
+
+        api.files -= "app/src/ui/Screen.kt"
+        vm.refresh()
+        assertEquals("app", vm.state.value.folder)
     }
 
     @Test
@@ -198,6 +241,6 @@ class FileViewModelsTest {
         api.filesFailure = null
         vm.refresh()
         assertNull(vm.state.value.error)
-        assertEquals(listOf(".env"), vm.state.value.shown)
+        assertEquals(listOf(".env"), vm.state.value.contents.files)
     }
 }

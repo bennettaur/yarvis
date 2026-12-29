@@ -598,7 +598,7 @@ private fun RouteContent(
         }
         is Route.RepoFiles -> {
             val vm = viewModel(key = "files:${session.id}:${top.workspaceRepoId}") { RepoFilesViewModel(session.client, top.workspaceId, top.workspaceRepoId) }
-            RepoFilesScreen(vm, onOpen = { path -> navigate { it.push(Route.FileEditor(top.workspaceId, top.workspaceRepoId, path)) } })
+            RepoFilesScreen(vm, top.repoName, onOpen = { path -> navigate { it.push(Route.FileEditor(top.workspaceId, top.workspaceRepoId, path)) } })
         }
         is Route.FileEditor -> {
             val vm = viewModel(key = "file:${session.id}:${top.workspaceRepoId}:${top.path}") {

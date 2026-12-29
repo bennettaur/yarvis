@@ -1246,14 +1246,15 @@ pub async fn head_commit(
     Ok((!head.is_empty()).then(|| head.to_string()))
 }
 
-/// Every tracked file in the worktree (`git ls-files`).
+/// Every tracked file in the worktree (`git ls-files`). Without `-z`, git
+/// quotes and escapes a name such as `ünï.md`.
 pub async fn list_files(
     runner: &dyn GitRunner,
     worktree_path: &Path,
 ) -> Result<Vec<String>, GitError> {
-    let out = git(runner, &["ls-files"], Some(worktree_path), None, None).await?;
+    let out = git(runner, &["ls-files", "-z"], Some(worktree_path), None, None).await?;
     Ok(out
-        .split('\n')
+        .split('\0')
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect())
