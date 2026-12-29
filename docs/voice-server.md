@@ -54,10 +54,10 @@ nothing else on your network can reach it. The server has no authentication,
 so any program on your Mac can still use it. Only leave it running if you're
 fine with that.
 
-Start it through `speech_server.py` as above, not with `mlx_audio.server`. The
-script runs the same server, but refuses requests from web pages you have open.
-The Voice page starts it the same way. If you already have a server set up with
-`mlx_audio.server`, such as the login item below, change it to use the script.
+`speech_server.py` runs mlx-audio's server and only accepts local requests. The
+Voice page starts it the same way. If you set up a server or the login item
+below with an older version of this guide, change its command to match. For the
+login item, run the `bootout` command below and then `bootstrap` again.
 
 ## 2. Point Yarvis at it
 
@@ -221,6 +221,8 @@ shows the backend's own error message.
 
 - **Connection refused.** The server isn't running, or it's on another port.
   Check the terminal where you started it.
+- **"Only local requests are allowed."** Use `127.0.0.1` or `localhost` in the
+  provider's base URL. The server refuses requests sent to any other name.
 - **The first test takes a long time.** The model is downloading. Watch the
   server's output.
 - **"the speech provider returned no audio".** The server failed after it

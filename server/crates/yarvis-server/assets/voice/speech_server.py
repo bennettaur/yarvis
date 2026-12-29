@@ -4,7 +4,8 @@ The server has no authentication, so this refuses requests made by web pages
 from any other site, and requests addressed to anything but this machine.
 Yarvis runs it in the environment `uvx` builds for mlx-audio. By hand, run it
 from the repo with `uv run python`; see docs/voice-server.md. It takes the same
-arguments as `mlx_audio.server`, except `--reload`.
+arguments as `mlx_audio.server`, except `--reload`. The Studio UI
+(`--start-ui`) is a page from another origin, so it can't call this server.
 """
 
 import re
@@ -28,8 +29,8 @@ def is_local_request(headers: list[tuple[bytes, bytes]]) -> bool:
     own_origin = f"http://{hosts[0]}".lower()
     if any(origin.lower() != own_origin for origin in values(b"origin")):
         return False
-    # Browsers leave Origin off some requests but still send this. "none" is an
-    # address the user typed.
+    # The browser's own account of where a request came from. "none" is an address
+    # the user typed.
     return all(site in ("same-origin", "none") for site in values(b"sec-fetch-site"))
 
 
@@ -59,12 +60,15 @@ class LocalRequestsOnly:
 
 def main() -> None:
     # The reloader serves the app from a child process, which wouldn't have the
-    # middleware. argparse also accepts shortened flags.
+    # middleware. argparse also accepts shortened flags, and `--rel` is the
+    # shortest that isn't ambiguous with `--realtime`.
     if any(arg.startswith("--rel") for arg in sys.argv[1:]):
         sys.exit("--reload is not supported here")
 
     from mlx_audio import server
 
+    # main() puts its CORS middleware outside this one, so CORS answers preflights
+    # itself. The requests that follow them still get checked.
     server.app.add_middleware(LocalRequestsOnly)
     server.main()
 

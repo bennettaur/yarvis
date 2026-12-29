@@ -51,7 +51,9 @@ use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
 /// Exact versions, so a new release of these isn't installed untested. `uvx`
 /// still picks the versions of what they depend on. They match `uv.lock`, which
-/// `scripts/speechPackages.test.ts` checks.
+/// `scripts/speechPackages.test.ts` checks. After changing mlx-audio's, check that
+/// a running server still answers 403 to a request with another site's Origin:
+/// `speech_server.py` relies on how mlx-audio builds its app.
 const SERVER_PACKAGES: [&str; 2] = ["mlx-audio[server]==0.6.9", "misaki[en]==0.9.4"];
 const DOWNLOAD_PACKAGE: &str = "huggingface_hub==1.27.0";
 
@@ -356,9 +358,10 @@ async fn command_output(program: &str, args: &[&str]) -> Option<String> {
 }
 
 /// True when a listener's command line is mlx-audio's server, run directly or
-/// through `speech_server.py`, whose written-out name has a hash in it.
+/// through `speech_server.py`. That is in a `voice` folder both in the repo and
+/// where it is written out, under a name with a hash in it.
 fn is_mlx_audio(command: Option<&str>) -> bool {
-    command.is_some_and(|c| c.contains("mlx_audio.server") || c.contains("/speech_server."))
+    command.is_some_and(|c| c.contains("mlx_audio.server") || c.contains("/voice/speech_server."))
 }
 
 /// The `uvx` arguments that run `script` where mlx-audio is installed.
@@ -376,7 +379,7 @@ fn server_args(script: &Path, port: u16) -> Vec<String> {
         "127.0.0.1".into(),
         "--port".into(),
         port.to_string(),
-        // mlx-audio's own default tells browsers that every origin is welcome.
+        // Matches what speech_server.py accepts: only the server's own origin.
         "--allowed-origins".into(),
         format!("http://127.0.0.1:{port}"),
     ]);
@@ -1553,7 +1556,11 @@ mod tests {
         let env = env();
         let (server, spawned) = env.manager(|deps| {
             deps.probe = Arc::new(|_| ready(true));
-            deps.listener_command = Arc::new(|_| ready(Some("node vite --port 8000".into())));
+            deps.listener_command = Arc::new(|_| {
+                ready(Some(
+                    "python /src/other/speech_server.py --port 8000".into(),
+                ))
+            });
         });
         assert_eq!(
             server.start().await.unwrap().state,

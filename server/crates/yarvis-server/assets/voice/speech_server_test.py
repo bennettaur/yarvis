@@ -1,11 +1,12 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = []
+# # The versions in uv.lock, so the check is tested with what the server runs on.
+# dependencies = ["fastapi==0.141.1", "httpx==0.28.1"]
 # ///
 """Tests for speech_server.py's request check.
 
-Run with `bun run voice:test-server`. mlx-audio only installs on a Mac, so it is
-stubbed.
+Run with `bun run voice:test-server`. mlx-audio only installs on a Mac, so a
+small FastAPI app stands in for it.
 """
 
 import asyncio
@@ -14,7 +15,12 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
+
+from fastapi import FastAPI, WebSocket
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 _spec = importlib.util.spec_from_file_location(
     "speech_server", Path(__file__).with_name("speech_server.py")
@@ -122,29 +128,63 @@ class MiddlewareTest(unittest.TestCase):
         self.assertEqual([message["type"] for message in sent], ["websocket.close"])
 
 
+def fake_mlx_audio(reached: list[str]) -> types.SimpleNamespace:
+    """Stands in for `mlx_audio.server`: main() sets up CORS on a module-level app."""
+    app = FastAPI()
+
+    @app.post("/models")
+    async def models() -> None:
+        reached.append("http")
+
+    @app.websocket("/live")
+    async def live(websocket: WebSocket) -> None:
+        reached.append("websocket")
+        await websocket.accept()
+        await websocket.close()
+
+    def main() -> None:
+        reached.append("main")
+        app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"])
+
+    return types.SimpleNamespace(app=app, main=main)
+
+
 class MainTest(unittest.TestCase):
-    def run_main(self, *args: str) -> list[str]:
-        """Runs main() against a stub of mlx-audio and returns the calls it made."""
-        calls: list[str] = []
-        server = types.SimpleNamespace(
-            app=MagicMock(add_middleware=lambda middleware: calls.append(middleware.__name__)),
-            main=lambda: calls.append("main"),
-        )
-        package = types.SimpleNamespace(server=server)
+    def setUp(self) -> None:
+        self.reached: list[str] = []
+        self.server = fake_mlx_audio(self.reached)
+
+    def run_main(self, *args: str) -> TestClient:
+        package = types.SimpleNamespace(server=self.server)
         with (
-            patch.dict(sys.modules, {"mlx_audio": package, "mlx_audio.server": server}),
+            patch.dict(sys.modules, {"mlx_audio": package, "mlx_audio.server": self.server}),
             patch.object(sys, "argv", ["speech_server.py", *args]),
         ):
             ss.main()
-        return calls
+        return TestClient(self.server.app, base_url="http://127.0.0.1:8000")
 
-    def test_adds_the_check_before_the_server_starts(self):
-        self.assertEqual(self.run_main("--port", "8000", "--realtime"), ["LocalRequestsOnly", "main"])
+    def test_serves_local_requests(self):
+        client = self.run_main("--port", "8000", "--realtime")
+        self.assertEqual(client.post("/models").status_code, 200)
+        with client.websocket_connect("ws://127.0.0.1:8000/live"):
+            pass
+        self.assertEqual(self.reached, ["main", "http", "websocket"])
+
+    def test_refuses_other_origins_before_they_reach_a_route(self):
+        client = self.run_main()
+        foreign = {"origin": "https://example.com"}
+        client.options("/models", headers={**foreign, "access-control-request-method": "POST"})
+        self.assertEqual(client.post("/models", headers=foreign).status_code, 403)
+        with self.assertRaises(WebSocketDisconnect):
+            with client.websocket_connect("ws://127.0.0.1:8000/live", headers=foreign):
+                pass
+        self.assertEqual(self.reached, ["main"])
 
     def test_refuses_reload_which_would_drop_the_check(self):
         for args in [["--reload", "1"], ["--reload=1"], ["--rel", "1"]]:
             with self.subTest(args), self.assertRaises(SystemExit):
                 self.run_main(*args)
+        self.assertEqual(self.reached, [])
 
 
 if __name__ == "__main__":
