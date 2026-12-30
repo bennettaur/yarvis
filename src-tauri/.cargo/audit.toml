@@ -1,5 +1,5 @@
 [advisories]
-# Advisories accepted for the Tauri app, each with the reason and when to drop
-# it. With no `deny` set, cargo audit fails on vulnerabilities and only warns on
-# informational advisories.
+# No advisories are accepted for the Tauri app. Give any added here its reason
+# and when to drop it. With no `deny` set, cargo audit fails on vulnerabilities
+# and only warns on informational advisories.
 ignore = []
