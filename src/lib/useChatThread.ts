@@ -165,7 +165,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
       try {
         const delivered = await respondToToolApproval(id, approved);
         if (delivered || !approval || moot()) return;
-        report({ message: `${approval.name} was no longer waiting for an answer.` });
+        report({ message: `${approval.name} was already answered or had timed out.` });
       } catch (e) {
         if (!approval || moot()) return;
         // Last, so it doesn't take the place of a prompt the user is answering.

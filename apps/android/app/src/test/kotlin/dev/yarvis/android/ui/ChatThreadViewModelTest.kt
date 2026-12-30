@@ -212,7 +212,7 @@ class ChatThreadViewModelTest {
         advanceUntilIdle()
 
         assertTrue(vm.state.value.approvals.isEmpty())
-        assertEquals("deploy was no longer waiting for an answer.", vm.state.value.error)
+        assertEquals("deploy was already answered or had timed out.", vm.state.value.error)
     }
 
     @Test

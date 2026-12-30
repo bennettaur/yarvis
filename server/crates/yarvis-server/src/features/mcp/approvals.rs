@@ -105,7 +105,7 @@ impl ToolApprovals {
             .and_then(|waiting| waiting.answer.take());
         let delivered = answer.is_some_and(|answer| answer.send(approved).is_ok());
         if !delivered {
-            tracing::warn!("[approvals] {approval_id} was answered but isn't waiting");
+            tracing::warn!("[approvals] {approval_id:?} was answered but isn't waiting");
         }
         delivered
     }

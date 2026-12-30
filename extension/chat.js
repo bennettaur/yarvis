@@ -281,7 +281,7 @@ async function answerApproval(approved) {
     const fields = { toolCallId: next.id, approved, instance: turnInstance };
     const { delivered } = await ask("approve", fields).promise;
     if (delivered) return;
-    status = `${next.name} was no longer waiting for an answer.`;
+    status = `${next.name} was already answered or had timed out.`;
   } catch (error) {
     status = `Couldn't send your answer for ${next.name}. Try again. (${error.message})`;
     // Last, so it doesn't take the place of a prompt the user is answering.

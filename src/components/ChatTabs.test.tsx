@@ -535,7 +535,7 @@ describe("ChatTabs", () => {
       const host = await askedToApprove();
       button(host, "Approve")!.click();
       await waitFor(
-        () => shows(host, "search_pages was no longer waiting for an answer"),
+        () => shows(host, "search_pages was already answered or had timed out"),
         "the notice",
       );
       expect(button(host, "Approve")).toBeUndefined();

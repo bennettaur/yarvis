@@ -595,7 +595,7 @@ you asked.
 
 If your answer can't be sent, the call is asked again and the chat shows an
 error. A call nobody answers within five minutes counts as denied, and
-answering it after that tells you it was no longer waiting.
+answering it after that tells you it had timed out.
 
 If you leave the chat while a call waits, for another page or by closing Omni
 Chat, the same bar floats in the bottom right of the page you're on until you

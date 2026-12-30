@@ -253,7 +253,7 @@ class ChatThreadViewModel(
         try {
             val delivered = api.answerToolApproval(approval.id, approved)
             turns.dropApproval(threadKey, approval.id)
-            if (!delivered) _state.update { it.copy(error = "${approval.name} was no longer waiting for an answer.") }
+            if (!delivered) _state.update { it.copy(error = "${approval.name} was already answered or had timed out.") }
             return delivered
         } catch (e: CancellationException) {
             throw e

@@ -236,6 +236,11 @@ impl ApprovalTool {
         }
         let approval_id = Uuid::new_v4().to_string();
         self.approvals.expect(&approval_id);
+        tracing::info!(
+            "[approvals] asking about {} as {approval_id} (call {:?})",
+            self.id,
+            context.tool_call_id
+        );
         let requested = (hooks.on_request)(ApprovalRequest {
             approval_id: approval_id.clone(),
             id: self.id.clone(),

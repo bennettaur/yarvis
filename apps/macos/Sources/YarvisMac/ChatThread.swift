@@ -336,7 +336,7 @@ final class ChatThread: Identifiable {
                     try await client.answerToolApproval(id: request.id, approved: approved)
                 }
                 if delivered { return }
-                failure = TurnFailure(message: "\(request.name) was no longer waiting for an answer.")
+                failure = TurnFailure(message: "\(request.name) was already answered or had timed out.")
                 guard turnId == asking, busy else { return }
             } catch {
                 // Nothing waits for an answer once the turn that asked has ended.
