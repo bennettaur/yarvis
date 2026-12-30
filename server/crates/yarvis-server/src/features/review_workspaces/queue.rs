@@ -38,8 +38,17 @@ pub fn verification_preset(name: &str) -> Option<Vec<ReportSection>> {
     match name {
         // What the PR does, what it is made of, and how risky it is.
         "quick" => Some(vec![Summary, ChangeMap, Risk]),
-        // Whether it is safe to merge: claims, risk, malicious intent, security, rollout and tests.
-        "security" => Some(vec![Claims, Risk, Malice, Security, Rollout, Tests]),
+        // Whether it is safe to merge: claims, risk, malicious intent, security, rollout,
+        // external services and tests.
+        "security" => Some(vec![
+            Claims,
+            Risk,
+            Malice,
+            Security,
+            Rollout,
+            ExternalServices,
+            Tests,
+        ]),
         // What runs when nothing is picked and the repo has no checks of its own set.
         "standard" => Some(default_sections()),
         // Every section that can start together, the flow diagram included. The

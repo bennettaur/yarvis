@@ -40,7 +40,7 @@ use crate::store::StoreError;
 mod views;
 
 /// The verification report's sections, in report order.
-const REPORT_SECTIONS: [&str; 19] = [
+const REPORT_SECTIONS: [&str; 20] = [
     "summary",
     "changeMap",
     "claims",
@@ -48,6 +48,7 @@ const REPORT_SECTIONS: [&str; 19] = [
     "malice",
     "security",
     "rollout",
+    "externalServices",
     "bugs",
     "tests",
     "performance",

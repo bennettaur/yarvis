@@ -152,7 +152,7 @@ async fn waits_for_the_checks_to_end_then_raises_the_verdict_must_reads_and_revi
     assert_eq!(items[0]["risk"], "low");
     let body = items[0]["body"].as_str().unwrap();
     assert!(
-        body.starts_with("r#1: Feature work\nVerdict: Review deeper first (1 medium finding, 10 checks covered only part of the change)."),
+        body.starts_with("r#1: Feature work\nVerdict: Review deeper first (1 medium finding, 11 checks covered only part of the change)."),
         "{body}"
     );
     assert!(body.contains("Must read: src/a.ts."), "{body}");
@@ -295,7 +295,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     let work = &env.remote.work;
     let bare = env.remote.bare.to_string_lossy().into_owned();
     sh(work, &["checkout", "-q", "feature"]);
-    sh(work, &["rm", "-q", "image.bin"]);
+    sh(work, &["rm", "-q", "image.png"]);
     sh(work, &["commit", "-q", "-m", "no binary"]);
     sh(
         work,
@@ -308,6 +308,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
         ReportSection::Malice,
         ReportSection::Security,
         ReportSection::Rollout,
+        ReportSection::ExternalServices,
     ]))
     .await;
     prep(&env, &github(1)).await;
@@ -318,7 +319,14 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     assert_eq!(env.state_of(&github(1)).await.as_deref(), Some("ready"));
     assert_eq!(
         run_sections(&env).await,
-        ["malice", "risk", "rollout", "security", "summary"]
+        [
+            "externalServices",
+            "malice",
+            "risk",
+            "rollout",
+            "security",
+            "summary"
+        ]
     );
     let items = env.prep_items().await;
     let body = items[0]["body"].as_str().unwrap();
@@ -329,7 +337,7 @@ async fn runs_only_the_summary_risk_and_malicious_intent_checks_on_a_small_pr_an
     // The checks it skipped on purpose aren't counted against the verdict.
     assert!(
         body.contains(
-            "only the summary, risk, malicious-intent, security, rollout and the repo's own checks ran"
+            "only the summary, risk, malicious-intent, security, rollout, external services and the repo's own checks ran"
         ),
         "{body}"
     );

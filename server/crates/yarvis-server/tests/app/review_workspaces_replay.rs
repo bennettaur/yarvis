@@ -267,19 +267,30 @@ async fn a_replay_reads_the_recorded_commit_without_anything_later_and_shows_now
 #[tokio::test]
 async fn a_replay_starts_the_agent_of_a_check_the_rules_had_skipped() {
     let v = Verify::with_second_opinion(None).await;
-    *v.deps.repo.lock().unwrap() = runs_only(&[ReportSection::Rollout]);
+    *v.deps.repo.lock().unwrap() = runs_only(&[
+        ReportSection::Rollout,
+        ReportSection::ExternalServices,
+        ReportSection::Bugs,
+    ]);
     v.reads_everything();
-    let (_, _, head) = v.verified_then_pushed(&["rollout"]).await;
+    let gated = ["rollout", "externalServices"];
+    let (_, _, head) = v
+        .verified_then_pushed(&["rollout", "externalServices", "bugs"])
+        .await;
+    let told = || v.told_of_external_services("bug-hunter");
+    assert_eq!(told().as_deref(), Some("no"));
     v.add(&head).await.unwrap();
     v.replay_to_end("before").await;
-    let skipped: Vec<bool> = v
-        .runs()
-        .await
-        .iter()
-        .filter(|(_, _, _, meta)| meta["sections"] == json!(["rollout"]))
-        .map(|(_, _, _, meta)| meta.get("notNeeded").is_some())
-        .collect();
-    assert_eq!(skipped, [true, false]);
+    assert_eq!(told().as_deref(), Some("yes"));
+    let runs = v.runs().await;
+    for section in gated {
+        let skipped: Vec<bool> = runs
+            .iter()
+            .filter(|(_, _, _, meta)| meta["sections"] == json!([section]))
+            .map(|(_, _, _, meta)| meta.get("notNeeded").is_some())
+            .collect();
+        assert_eq!(skipped, [true, false], "{section}");
+    }
 }
 
 #[tokio::test]

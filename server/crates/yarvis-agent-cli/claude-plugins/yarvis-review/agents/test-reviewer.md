@@ -45,7 +45,8 @@ tests should cover.
    is already well covered.
 
 Only tests. Judge them against the code as written: code that is missing or
-wrong is the claims check's finding, not yours.
+wrong is the claims check's finding, not yours. A helper or fixture nothing
+uses is the complexity check's.
 
 <!-- yarvis-review:findings -->
 

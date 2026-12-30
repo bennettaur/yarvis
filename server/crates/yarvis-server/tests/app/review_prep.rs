@@ -81,6 +81,7 @@ fn report() -> Value {
         "malice": pass,
         "security": pass,
         "rollout": pass,
+        "externalServices": pass,
         "observability": pass,
         "quality": pass,
         "bugs": pass,

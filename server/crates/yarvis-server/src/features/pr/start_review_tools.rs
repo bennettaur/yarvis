@@ -536,7 +536,7 @@ fn start_pr_verification_queue(deps: PrReviewStartDeps) -> Arc<dyn Tool> {
         (
             "preset",
             json!({
-                "description": "quick: summary, change map and risk. security: claims, risk, malicious intent, security, rollout and tests. standard (the default): every check but the flow diagram, the simpler-approach rating and the repo's own checks. full: everything, the repo's own checks included where the repo allows them (reported as failed to start where it doesn't). With any of them the second opinion follows by itself once a PR's checks have finished, unless the user turned it off in Settings.",
+                "description": "quick: summary, change map and risk. security: claims, risk, malicious intent, security, rollout, external services and tests. standard (the default): every check but the flow diagram, the simpler-approach rating and the repo's own checks. full: everything, the repo's own checks included where the repo allows them (reported as failed to start where it doesn't). With any of them the second opinion follows by itself once a PR's checks have finished, unless the user turned it off in Settings.",
                 "type": "string",
                 "enum": ["quick", "security", "standard", "full"],
             }),

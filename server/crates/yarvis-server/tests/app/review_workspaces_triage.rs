@@ -92,7 +92,7 @@ async fn records_an_answer_for_each_tripwire_beside_what_the_check_decided() {
         [
             [&format!("{WORKFLOW}: {ci}")[..], "harmless", "not-reported"],
             [
-                "image.bin: binary file: no diff to review",
+                "image.png: binary file: no diff to review",
                 "harmless",
                 "none"
             ],

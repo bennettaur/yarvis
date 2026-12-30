@@ -399,6 +399,47 @@ async fn a_new_description_reruns_what_reads_it_and_a_new_commit_reruns_everythi
 }
 
 #[tokio::test]
+async fn a_draft_skips_the_external_services_agent_only_when_yarvis_read_all_of_it() {
+    let nothing: fn(&Path) = |_| {};
+    let unreadable: fn(&Path) = |tree| {
+        commit(tree, "data.bin", "a\0b");
+    };
+    let submodule: fn(&Path) = |tree| {
+        let entry = format!("160000,{},vendor/lib", "1".repeat(40));
+        sh(tree, &["update-index", "--add", "--cacheinfo", &entry]);
+        sh(tree, &["commit", "-q", "-m", "a submodule"]);
+        // Without its folder, the worktree has an uncommitted change.
+        std::fs::create_dir_all(tree.join("vendor/lib")).unwrap();
+    };
+    for (what, change, skips) in [
+        ("no call", nothing, true),
+        ("a binary file", unreadable, false),
+        ("a submodule", submodule, false),
+    ] {
+        let s = Session::new().await;
+        s.v.deps.repo.lock().unwrap().default_sections =
+            vec![ReportSection::ExternalServices, ReportSection::Bugs];
+        change(&s.tree);
+        let review = s.review(json!({})).await;
+        assert_eq!(review["status"], "done", "{what}: {review}");
+        assert_eq!(review["unfinishedChecks"], json!([]), "{what}: {review}");
+        let runs = s.v.runs().await;
+        let run = runs
+            .iter()
+            .find(|r| r.3["sections"] == json!(["externalServices"]))
+            .unwrap();
+        assert_eq!(run.3["notNeeded"] == "externalServices", skips, "{what}");
+        let told = s.v.told_of_external_services("bug-hunter");
+        assert_eq!(
+            told.as_deref(),
+            Some(if skips { "no" } else { "yes" }),
+            "{what}"
+        );
+        s.settled().await;
+    }
+}
+
+#[tokio::test]
 async fn a_draft_review_asks_the_decision_model_nothing() {
     let s = Session::new().await;
     let model = with_triage(&s.v, "trial").await;
@@ -414,7 +455,7 @@ async fn a_draft_review_asks_the_decision_model_nothing() {
     assert_eq!(model.calls().len(), 1);
     assert_eq!(
         found[0]["subject"],
-        "image.bin: binary file: no diff to review"
+        "image.png: binary file: no diff to review"
     );
 }
 

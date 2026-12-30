@@ -37,11 +37,12 @@ use crate::features::review_workspaces::agent_context::{
 };
 use crate::features::review_workspaces::checklist::{
     DRAFT_KEY, ReplayRuns, earlier_runs, first_pass_at_head, first_pass_in_replay,
+    has_agent_in_replay, has_agent_on_pr,
 };
 use crate::features::review_workspaces::coverage::{
     LANE_CHECKS, ReadVolume, StoredCoverage, Where, coverage_of, safe_coverage, unread_items,
 };
-use crate::features::review_workspaces::not_needed::{RolloutSigns, rollout_not_needed};
+use crate::features::review_workspaces::not_needed::{SectionSigns, all_read};
 use crate::features::review_workspaces::patch_files::{
     GroupItem, PatchIndexEntry, PatchRead, PatchSource, PatchText, ReadingGroup, WriteOptions,
     group_file, write_patch_files,
@@ -54,7 +55,8 @@ use crate::features::review_workspaces::repo_instructions::{
 };
 use crate::features::review_workspaces::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr,
-    assert_worktree_in_workspace, get_review_pr, ready_from, review_patch_sources, safe_message,
+    assert_worktree_in_workspace, get_review_pr, ready_from, review_changed_submodules,
+    review_patch_sources, safe_message,
 };
 use crate::features::review_workspaces::test_commands::AllowedCommands;
 use crate::features::review_workspaces::triage::TriageRun;
@@ -687,6 +689,8 @@ pub async fn start_checks(
             fresh: options.fresh,
         };
         // The claim ledger first copies the whole checkout, which the others needn't wait for.
+        // They start in report order, so bugs and quality can be told whether external services,
+        // which comes before them, has an agent.
         let (ledger, others): (Vec<_>, Vec<_>) = to_start
             .into_iter()
             .partition(|s| *s == ReportSection::Claims);
@@ -913,6 +917,34 @@ async fn record_not_needed(
     .map_err(ReviewWorkspaceError::internal)
 }
 
+/// Whether the external services check has an agent on this commit, so another check can leave
+/// problems to it. No when that can't be told: a problem reported twice beats one nobody reports.
+async fn external_services_runs(inputs: &RunInputs<'_>) -> bool {
+    let RunInputs { pr, head_sha, .. } = inputs;
+    let section = ReportSection::ExternalServices;
+    let read = async {
+        let db = inputs.state.db.pool()?;
+        let found = match &inputs.replay {
+            None => has_agent_on_pr(db, &pr.ref_key, section, head_sha).await?,
+            Some(replay) => {
+                let target_key = target_key_for(&pr.ref_key, head_sha);
+                let runs = ReplayRuns {
+                    entry: replay.entry,
+                    label: &replay.label,
+                    target_key: &target_key,
+                    head_sha,
+                };
+                has_agent_in_replay(db, &runs, section).await?
+            }
+        };
+        ReviewResult::Ok(found)
+    };
+    read.await.unwrap_or_else(|e| {
+        tracing::error!("[verification] could not look up the external services check: {e}");
+        false
+    })
+}
+
 enum SectionStart {
     /// The task ends once the run's row is complete.
     Started(Uuid, JoinHandle<()>),
@@ -957,16 +989,16 @@ async fn start_section_run(
             inputs.sources.iter().map(changed_file),
         )))
     });
-    let rollout = (section == ReportSection::Rollout).then(|| {
-        Arc::new(Mutex::new(RolloutSigns::new(
-            // A migration moved away stops running, and only its old path says so.
-            inputs
-                .sources
-                .iter()
-                .flat_map(|s| [Some(s.path.as_str()), s.old_path.as_deref()])
-                .flatten(),
-        )))
-    });
+    let signs = SectionSigns::for_section(
+        section,
+        // A migration moved away stops running, and only its old path says so.
+        inputs
+            .sources
+            .iter()
+            .flat_map(|s| [Some(s.path.as_str()), s.old_path.as_deref()])
+            .flatten(),
+    )
+    .map(|signs| Arc::new(Mutex::new(signs)));
     // The patch hook must be 'static, so it keeps its own copy of what the rules read.
     let mut note_tripwires = collector.clone().map(|collector| {
         let files: HashMap<String, (String, bool)> = inputs
@@ -990,8 +1022,8 @@ async fn start_section_run(
             }
         }
     });
-    let mut note_rollout = rollout.clone().map(|signs| {
-        move |_: &str, patch: &str| signs.lock().expect("rollout lock").on_patch(patch)
+    let mut note_signs = signs.clone().map(|signs| {
+        move |path: &str, patch: &str| signs.lock().expect("signs lock").on_patch(path, patch)
     });
     // The flow diagram's changed steps are checked against the lines the diff changes.
     let changed_lines = (section == ReportSection::Flow)
@@ -1009,8 +1041,8 @@ async fn start_section_run(
     if let Some(note_tripwires) = note_tripwires.as_mut() {
         write.on_patch = Some(note_tripwires);
     }
-    if let Some(note_rollout) = note_rollout.as_mut() {
-        write.on_patch = Some(note_rollout);
+    if let Some(note_signs) = note_signs.as_mut() {
+        write.on_patch = Some(note_signs);
     }
     if let Some(note_lines) = note_lines.as_mut() {
         write.on_patch = Some(note_lines);
@@ -1020,12 +1052,23 @@ async fn start_section_run(
             .await
             .map_err(|e| ReviewWorkspaceError::internal(e.to_string()))?;
     let tripped = collector.map(|c| c.lock().expect("tripwire lock").result());
-    // The rules saw only part of a cut-off patch, so they can't rule anything
-    // out. A replay compares the agents, so it always starts one.
-    let not_needed = if inputs.replay.is_some() || index.iter().any(|e| e.truncated) {
+    // A replay compares the agents, so it always starts one.
+    let not_needed = if inputs.replay.is_some() || !all_read(&index) {
         None
     } else {
-        (rollout.as_ref()).and_then(|r| rollout_not_needed(&r.lock().expect("rollout lock")))
+        let outside_author = inputs.detail.as_ref().is_none_or(|d| d.from_fork);
+        (signs.as_ref()).and_then(|s| s.lock().expect("signs lock").not_needed(outside_author))
+    };
+    // The patches leave submodules out, so the rules can't see one that moved.
+    let not_needed = match not_needed {
+        Some(_)
+            if !review_changed_submodules(state, pr.clone(), inputs.review_deps)
+                .await?
+                .is_empty() =>
+        {
+            None
+        }
+        other => other,
     };
     if let Some(reason) = not_needed {
         let last = last_answer(state.db.pool()?, &pr.ref_key, section).await?;
@@ -1096,10 +1139,15 @@ async fn start_section_run(
     if let Some(second) = second_opinion {
         write_file(FINDINGS_FILE, &second.first_pass.findings_file())?;
     }
-    let task = match &followed {
+    let mut task = match &followed {
         Some((lines, _)) => format!("{}\n{lines}", material.task),
         None => material.task.clone(),
     };
+    if matches!(section, ReportSection::Bugs | ReportSection::Quality) {
+        let runs = external_services_runs(inputs).await;
+        task.push_str("\nEXTERNAL_SERVICES=");
+        task.push_str(if runs { "yes" } else { "no" });
+    }
 
     // Repo verification also runs commands, whose results depend on more than what it read.
     let earlier = inputs.earlier.as_ref();

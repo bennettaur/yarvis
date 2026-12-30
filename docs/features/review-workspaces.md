@@ -264,15 +264,15 @@ theme:
 
 - **Understand the change**: a summary with the files that must be read and
   why, the change map, and the flow diagram.
-- **Correctness and tests**: claims, test quality, bugs, performance,
-  observability, and mutation testing. Mutation testing runs the PR's own
+- **Correctness and tests**: claims, external services, bugs, test quality,
+  performance, observability, and mutation testing. Mutation testing runs the PR's own
   tests, so it starts from its own tab, where you agree to that: its row shows
   the latest pass's verdict and **Open** takes you there. The
   [second opinion](#second-opinion) is here too unless you turn it off.
 - **Risk and impact**: the risk score, the malicious-intent check, the
   security check and the rollout check.
-- **Maintainability**: complexity (which also covers duplication and simpler
-  designs), code quality, comment quality and improvements. A separate
+- **Maintainability**: complexity (which also covers duplication, dead code
+  and simpler designs), code quality, comment quality and improvements. A separate
   **simpler approach** rating is there too, but isn't ticked by default.
 - **This repo's own checks**: repo verification and playbook verification
   (see [Repo and playbook verification](#repo-and-playbook-verification)).
@@ -540,7 +540,27 @@ diff there. What some of the checks say:
   isn't there yet. Fixed rules look for signs of these in the diff first. When
   there are none, no agent runs and the check shows **not needed**. **Run
   again** starts the agent anyway, and from then on the agent answers for that
-  PR. It also runs when part of the diff was too big to scan.
+  PR. It also runs when Yarvis can't read part of the change: a diff too big or
+  too slow to read, an archive or a source file git calls binary, or a submodule
+  that moved.
+- **External services** looks at calls to anything the code doesn't control: an
+  API, another team's service, an email provider or a model. It asks what the
+  code does when the other side is slow, fails, limits you or answers with
+  something unexpected: a missing timeout, a failure that passes for an empty
+  result, a retry that repeats a payment, an error inside a 200. For a model it
+  also looks at answers used without a check, input that can outgrow the
+  context window, agent loops with no limit, and prompts whose cache never
+  hits. Untrusted text in a prompt, and what a model is allowed to do, stay with
+  **Security**. Fixed rules look for such calls, and for timeouts, retries and
+  prompts, in the diff and the lines around it. A changed client, prompt or API
+  contract file (such as `orders_client.py`, `AGENTS.md` or `orders.proto`)
+  starts the check whatever the change is. When the rules find nothing, it shows
+  **not needed**, as **Rollout** does. It always runs an agent for a PR from a
+  fork, and when Yarvis can't read part of the change. If you picked a repo's
+  checks in **Settings → Repositories → Verification checks**, tick this one
+  there to get it. **Bugs** and **Code quality** leave these problems to it when
+  it has an agent on the commit. When it doesn't, because it wasn't needed,
+  wasn't picked or couldn't start, they report the ones they find.
 - **Observability** looks for errors that are swallowed, logging at the wrong
   level (errors for failures someone must look at, warnings for things that
   matter when they pile up), logging that is too noisy or missing where a
@@ -550,7 +570,10 @@ diff there. What some of the checks say:
   such as its `CLAUDE.md`, then the code around it, then the language's own
   practice. A written rule wins when nearby code breaks it. It also covers weak
   error handling and names that mislead.
-  Complexity, comments and logging are left to their own checks.
+  Complexity, comments and logging are left to their own checks, and so are
+  calls to other services when **External services** has an agent.
+- **Complexity** looks for code that could be simpler, logic that already exists
+  elsewhere, and dead code: what the PR adds and nothing uses, or leaves unused.
 - **Bugs** hunts for the input, state or timing that makes the changed code
   do the wrong thing. It traces values through the code that calls the
   change and the code it calls, and reports only what it can trigger. It
@@ -630,7 +653,7 @@ has none** under **Settings → PR review**.
 The report shows only the checks that have a result. When two sections found
 the same problem in results for the same head, it is shown once. Check
 findings, unfinished work and risk concerns are all compared. The problem
-stays under the first of: malicious intent, security, rollout, bugs, unfinished work, the
+stays under the first of: malicious intent, security, rollout, external services, bugs, unfinished work, the
 other checks in report order, then risk. Risk comes last because the suggested
 decision counts only high risk concerns, so folding a medium finding into a
 concern would stop it holding the PR. It names every section
@@ -1829,8 +1852,8 @@ PR, it:
    `maxConcurrentVerifications` in the `reviewPrep` section of
    `~/.yarvis/settings.json` (see [Configuration](../configuration.md)).
    - A **small** PR (20 changed lines or fewer in at most 2 files, and no
-     binary files) gets only the summary, risk, malicious-intent, security
-     and rollout checks,
+     binary files) gets only the summary, risk, malicious-intent, security,
+     rollout and external services checks,
      plus the repo's own checks if you turned them on for it, since reading it
      is quicker than waiting for more. The bug-hunting and improvement checks
      are left out of a small PR; normal and big PRs get them with the repo's

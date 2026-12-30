@@ -608,6 +608,7 @@ public enum ReposRules {
         ("malice", "Malicious intent"),
         ("security", "Security"),
         ("rollout", "Rollout"),
+        ("externalServices", "External services"),
         ("bugs", "Bugs"),
         ("tests", "Test quality"),
         ("complexity", "Complexity"),

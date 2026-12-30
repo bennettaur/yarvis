@@ -403,12 +403,15 @@ private func input(report: VerificationReport? = nil, items: [ChecklistItem] = [
     @Test func saysWhyACheckWasntNeededInsteadOfThatItPassed() throws {
         let report = try JSONDecoder().decode(VerificationReport.self, from: Data(#"""
         {
-          "rollout": { "status": "pass", "findings": [], "notNeeded": "Not needed: no migration." }
+          "rollout": { "status": "pass", "findings": [], "notNeeded": "Not needed: no migration." },
+          "externalServices": { "status": "pass", "findings": [], "notNeeded": "Not needed: no call." }
         }
         """#.utf8))
         #expect(resultVerdict(section: "rollout", report: report) == ReportChip("Not needed", .muted))
+        #expect(resultVerdict(section: "externalServices", report: report) == ReportChip("Not needed", .muted))
         let md = verificationReportMarkdown(input(report: report), nonce: "n")
         #expect(md.contains("## Rollout\n\nNot needed: no migration."))
+        #expect(md.contains("## External services\n\nNot needed: no call."))
     }
 
     @Test func includesRiskTripwiresAndTheApproach() {

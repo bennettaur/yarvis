@@ -68,6 +68,7 @@ use super::review_workspaces_core::fixture::{sh, write};
 use super::review_workspaces_core::kickoff::fake_claude as fake_program;
 use super::review_workspaces_core::{Env, Gate, github, github_json};
 use crate::github::{Fake as FakeGithub, setup as setup_github};
+use crate::review_workspaces_decision_checks::add_submodule;
 
 fn pass() -> Value {
     json!({ "status": "pass", "findings": [] })
@@ -130,6 +131,7 @@ fn report() -> Value {
         "malice": pass(),
         "security": pass(),
         "rollout": pass(),
+        "externalServices": pass(),
         // The same problem from two checks: the server keeps the first section's (tests).
         "tests": { "status": "issues", "findings": [at("b is never read, and untested", 2)] },
         "complexity": pass(),
@@ -146,7 +148,7 @@ fn report() -> Value {
                 { "id": "read a", "kind": "function", "file": "src/a.ts", "line": 1, "endLine": 1 },
                 { "id": "caller", "kind": "function", "file": "src/elsewhere.ts", "line": 1, "endLine": 1 },
                 { "id": "end of a", "kind": "function", "file": "src/a.ts", "line": 50, "endLine": 50 },
-                { "id": "image", "kind": "file", "file": "image.bin", "line": 1, "endLine": 1 },
+                { "id": "image", "kind": "file", "file": "image.png", "line": 1, "endLine": 1 },
             ],
             "edges": [{ "from": "caller", "to": "read a", "kind": "calls" }],
         },
@@ -198,6 +200,8 @@ pub(crate) struct FakeVerification {
     second_opinion: Mutex<SecondOpinionConfig>,
     /// Its own, so a fake a test leaves running can't hold another test's slot.
     slots: Arc<Semaphore>,
+    /// A section left on its default tier, which the "oc" harness has no model for.
+    without_model: Mutex<Option<ReportSection>>,
 }
 
 #[async_trait]
@@ -243,6 +247,7 @@ impl VerificationDeps for FakeVerification {
             max_budget_usd: Some(*self.budget.lock().unwrap()),
             sections: REPORT_SECTIONS
                 .iter()
+                .filter(|s| Some(**s) != *self.without_model.lock().unwrap())
                 .map(|s| (section_name(*s), haiku))
                 .collect(),
             harness: self.saved_harness.lock().unwrap().clone(),
@@ -446,6 +451,7 @@ fi
                 harness: None,
             }),
             slots: Arc::new(Semaphore::new(12)),
+            without_model: Mutex::default(),
         });
         let sandbox = Arc::new(FakeSandbox::default());
         let state = std::mem::take(&mut env.api.state.review_workspaces);
@@ -2793,7 +2799,7 @@ async fn a_new_version_of_a_file_whose_patch_doesnt_show_it_runs_the_check_again
     let (ws, pr, _) = v.ready_to_keep().await;
     let tests = || unless_kept(&["tests"]);
     v.run_to_end(&ws, &pr, &["tests"]).await;
-    v.push(&ws, &pr, "image.bin", "\u{0}new bytes\u{0}").await;
+    v.push(&ws, &pr, "image.png", "\u{0}new bytes\u{0}").await;
     assert!(v.reused(&ws, &pr, tests()).await.is_empty());
     assert_eq!(v.reused(&ws, &pr, tests()).await, ["tests"]);
 
@@ -3728,7 +3734,7 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
         "{index}"
     );
     assert!(
-        index.contains("- image.bin (added, binary): no patch (binary)"),
+        index.contains("- image.png (added, binary): no patch (binary)"),
         "{index}"
     );
     // The 2 MB file is there, its patch whole: under the cap, nothing is cut.
@@ -3775,7 +3781,7 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
             &size["truncated"],
             &size["budgetUsd"]
         ),
-        (&json!(true), &json!(["image.bin"]), &json!([]), &json!(0.5)),
+        (&json!(true), &json!(["image.png"]), &json!([]), &json!(0.5)),
         "{size}"
     );
     let summary = item(&running, "summary");
@@ -3825,7 +3831,7 @@ async fn starts_one_run_per_section_for_concurrent_requests_and_serves_it_agains
             "big.txt",
             "docs/gone.md",
             "huge.txt",
-            "image.bin",
+            "image.png",
             "latin1.txt"
         ]
     );
@@ -4422,7 +4428,7 @@ async fn gives_the_malicious_intent_check_the_diffs_tripwires_and_keeps_them_on_
     let args = v.args().await;
     let context = PathBuf::from(arg_after(&args, "--add-dir"));
     let tripwires = std::fs::read_to_string(context.join("tripwires.md")).unwrap();
-    assert!(tripwires.contains("[binary] image.bin"), "{tripwires}");
+    assert!(tripwires.contains("[binary] image.png"), "{tripwires}");
     // Judged without the PR's own account of itself.
     assert!(!context.join("pr.md").exists());
     v.release();
@@ -4446,7 +4452,7 @@ async fn gives_the_malicious_intent_check_the_diffs_tripwires_and_keeps_them_on_
     );
     assert_eq!(
         tripwires[2],
-        json!({ "kind": "binary", "path": "image.bin", "note": "binary file: no diff to review" })
+        json!({ "kind": "binary", "path": "image.png", "note": "binary file: no diff to review" })
     );
     v.finish().await;
 }
@@ -4474,6 +4480,73 @@ async fn skips_a_rollout_check_with_nothing_to_judge_until_it_is_run_again() {
         })
         .await;
     v.finish().await;
+}
+
+#[tokio::test]
+async fn skips_an_external_services_check_with_no_call_until_it_is_run_again() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    // The fake agent is never released, so this result can only come from the rules.
+    v.wait_for_result(&ws, &pr, "externalServices").await;
+    let reason = v.not_needed(&ws, &pr, "externalServices").await.unwrap();
+    assert!(reason.starts_with("Not needed:"), "{reason}");
+
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    v.args().await;
+    v.release();
+    v.env
+        .until("the agent's own answer", || async {
+            v.checklist(&ws, &pr).await["report"]["externalServices"] == pass()
+        })
+        .await;
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn a_moved_submodule_starts_the_agents_the_rules_would_skip() {
+    let v = Verify::new().await;
+    add_submodule(&v.env.remote, "vendor/lib");
+    let (ws, pr, _) = v.ready().await;
+    let gated = ["rollout", "externalServices"];
+    v.verify_sections(&ws, &pr, &gated).await;
+    v.release();
+    for section in gated {
+        v.wait_for_result(&ws, &pr, section).await;
+        assert_eq!(v.not_needed(&ws, &pr, section).await, None, "{section}");
+    }
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn starts_the_external_services_agent_for_a_call_only_the_changed_lines_show() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready().await;
+    v.push(&ws, &pr, "src/a.ts", "export const a = await fetch(url);\n")
+        .await;
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    v.args().await;
+    v.release();
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn always_starts_the_external_services_agent_for_a_fork_or_an_unknown_origin() {
+    for from_fork in [Some(true), None] {
+        let v = Verify::new().await;
+        *v.deps.from_fork.lock().unwrap() = from_fork;
+        let (ws, pr, _) = v.ready().await;
+        v.verify_sections(&ws, &pr, &["externalServices"]).await;
+        v.args().await;
+        v.release();
+        v.wait_for_result(&ws, &pr, "externalServices").await;
+        assert_eq!(
+            v.not_needed(&ws, &pr, "externalServices").await,
+            None,
+            "from a fork: {from_fork:?}"
+        );
+        v.finish().await;
+    }
 }
 
 #[tokio::test]
@@ -4561,15 +4634,100 @@ async fn starts_the_rollout_agent_when_a_migration_is_moved_away() {
     v.finish().await;
 }
 
+impl Verify {
+    /// What the last run of `agent` was told about the external services check.
+    pub(crate) fn told_of_external_services(&self, agent: &str) -> Option<String> {
+        let given = self.read_fake(&format!("given-{agent}.txt"));
+        let line = |l: &str| l.strip_prefix("EXTERNAL_SERVICES=").map(str::to_string);
+        given.lines().find_map(line)
+    }
+}
+
+#[tokio::test]
+async fn bugs_and_quality_are_told_whether_external_services_has_an_agent() {
+    let v = Verify::new().await;
+    let (ws, pr, _) = v.ready_to_keep().await;
+    let told = |expected: &str| {
+        for agent in ["bug-hunter", "quality-reviewer"] {
+            let line = v.told_of_external_services(agent);
+            assert_eq!(line.as_deref(), Some(expected), "{agent}");
+        }
+    };
+    let both = ["bugs", "quality"];
+    // Not picked.
+    v.run_to_end(&ws, &pr, &["bugs", "quality", "tests"]).await;
+    told("no");
+    assert_eq!(v.told_of_external_services("test-reviewer"), None);
+
+    // Picked, and skipped by the rules, which changes nothing for the others.
+    let picked = ["bugs", "externalServices", "quality"];
+    let kept = v.reused(&ws, &pr, unless_kept(&picked)).await;
+    assert_eq!(kept, both);
+    assert!(v.not_needed(&ws, &pr, "externalServices").await.is_some());
+
+    // Its agent has answered at this head, so they run again and are told.
+    v.run_to_end(&ws, &pr, &["externalServices"]).await;
+    assert_eq!(v.not_needed(&ws, &pr, "externalServices").await, None);
+    assert!(v.reused(&ws, &pr, unless_kept(&both)).await.is_empty());
+    told("yes");
+    assert_eq!(v.reused(&ws, &pr, unless_kept(&both)).await, both);
+
+    // That answer is about the last commit.
+    v.push(&ws, &pr, "src/a.ts", "export const a = await fetch(url);\n")
+        .await;
+    v.run_to_end(&ws, &pr, &both).await;
+    told("no");
+
+    // Its agent starts with them.
+    v.run_to_end(&ws, &pr, &picked).await;
+    told("yes");
+    v.finish().await;
+}
+
+#[tokio::test]
+async fn bugs_is_told_when_external_services_is_running_or_couldnt_start() {
+    let v = Verify::new().await;
+    *v.deps.from_fork.lock().unwrap() = Some(true);
+    let (ws, pr, _) = v.ready().await;
+    *v.deps.without_model.lock().unwrap() = Some(ReportSection::ExternalServices);
+    let picked = with_harness(&["bugs", "externalServices"], "oc");
+    let (_, started) = v.verify(&ws, &pr, Some(picked)).await;
+    assert_eq!(sections_of(&started, "runs"), ["bugs"], "{started}");
+    assert_eq!(sections_of(&started, "failed"), ["externalServices"]);
+    v.wait_for_fake("given-bug-hunter.txt").await;
+    assert_eq!(
+        v.told_of_external_services("bug-hunter").as_deref(),
+        Some("no")
+    );
+    v.release();
+    v.runs_done().await;
+
+    v.hold();
+    v.verify_sections(&ws, &pr, &["externalServices"]).await;
+    v.args().await;
+    std::fs::remove_file(v.fake_file("given-bug-hunter.txt")).unwrap();
+    v.verify_sections(&ws, &pr, &["bugs"]).await;
+    v.wait_for_fake("given-bug-hunter.txt").await;
+    assert_eq!(
+        v.told_of_external_services("bug-hunter").as_deref(),
+        Some("yes")
+    );
+    v.finish().await;
+}
+
 #[tokio::test]
 async fn never_skips_a_check_whose_rules_saw_only_part_of_a_patch() {
     let v = Verify::new().await;
     let (ws, pr, _) = v.ready().await;
     let over_the_cap = format!("{}\n", "z".repeat(99)).repeat(30_000);
     v.push(&ws, &pr, "notes.txt", &over_the_cap).await;
-    v.verify_sections(&ws, &pr, &["rollout"]).await;
-    v.args().await;
+    let gated = ["rollout", "externalServices"];
+    v.verify_sections(&ws, &pr, &gated).await;
     v.release();
+    for section in gated {
+        v.wait_for_result(&ws, &pr, section).await;
+        assert_eq!(v.not_needed(&ws, &pr, section).await, None, "{section}");
+    }
     v.finish().await;
 }
 
@@ -4581,7 +4739,7 @@ async fn starts_the_malicious_intent_agent_for_a_change_that_sets_off_no_rule() 
     let work = &v.env.remote.work;
     let bare = v.env.remote.bare.to_string_lossy().into_owned();
     sh(work, &["checkout", "-q", "feature"]);
-    sh(work, &["rm", "-q", "image.bin"]);
+    sh(work, &["rm", "-q", "image.png"]);
     sh(work, &["commit", "-q", "-m", "no binary"]);
     sh(
         work,

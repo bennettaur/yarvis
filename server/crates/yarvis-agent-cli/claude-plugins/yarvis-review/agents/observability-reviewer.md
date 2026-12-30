@@ -32,7 +32,8 @@ logger, its prefixes, its metrics client, if any) and hold the PR to that.
   object dumped, or several lines saying the same thing. Noisy logs hide the
   line that matters.
 - Too little: a new background job, retry loop, external call or state change
-  that fails or gives up with no trace, so nobody could tell it happened.
+  that fails or gives up with no trace, so nobody could tell it happened. Or a
+  failure log that doesn't say which job, request or record failed, or why.
 - Sensitive data in a log, an error message or a metric label: tokens, keys,
   passwords, session ids, personal data (emails, names, addresses), or a whole
   request or response body that may carry them.
@@ -42,9 +43,11 @@ logger, its prefixes, its metrics client, if any) and hold the PR to that.
   changes need no metric; don't ask for one on ordinary code.
 
 Not observability: a catch that hands the caller a wrong value (the quality
-check has that; yours is that nobody can see it failed), log wording and
-formatting, a codebase without a metrics client (don't ask for one), and code
-the PR didn't touch.
+or external services check has that; yours is that nobody can see it failed),
+what the code does when a call to another service or a model fails, such as
+retrying (the external services check has that), log wording and formatting, a
+codebase without a metrics client (don't ask for one), and code the PR didn't
+touch.
 
 <!-- yarvis-review:findings -->
 

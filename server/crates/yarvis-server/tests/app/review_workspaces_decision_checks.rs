@@ -235,7 +235,7 @@ async fn a_server_error_is_asked_again() {
 }
 
 /// Has the PR add a submodule at `path`.
-fn add_submodule(remote: &TestRemote, path: &str) {
+pub(crate) fn add_submodule(remote: &TestRemote, path: &str) {
     let work = &remote.work;
     sh(work, &["checkout", "-q", "feature"]);
     let entry = format!("160000,{},{path}", "1".repeat(40));

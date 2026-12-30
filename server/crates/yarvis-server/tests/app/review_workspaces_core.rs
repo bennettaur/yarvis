@@ -526,7 +526,7 @@ async fn clones_a_pr_and_serves_changed_files_tree_files_and_diffs_with_their_sh
             "big.txt",
             "docs/gone.md",
             "huge.txt",
-            "image.bin",
+            "image.png",
             "latin1.txt",
             "src/a.ts",
             "src/new.ts"
@@ -1390,8 +1390,8 @@ async fn gives_every_changed_file_a_patch_but_a_binary_one_cutting_only_those_pa
     let changed: BTreeSet<&str> = facts.files.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(indexed, changed);
     let entry = |path: &str| index.iter().find(|e| e.path == path).unwrap();
-    assert_eq!(entry("image.bin").patch_file, None);
-    assert_eq!(entry("image.bin").no_patch.as_deref(), Some("binary"));
+    assert_eq!(entry("image.png").patch_file, None);
+    assert_eq!(entry("image.png").no_patch.as_deref(), Some("binary"));
     for big in ["big.txt", "huge.txt"] {
         let e = entry(big);
         assert_eq!(

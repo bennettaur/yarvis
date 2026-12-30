@@ -132,10 +132,15 @@ pub fn checklist_entry(section: ReportSection) -> ChecklistEntry {
             "Rollout",
             "What breaks while it is deployed, rolled back or switched on: migrations, work already queued, callers on the old version, flags and settings.",
         ),
+        S::ExternalServices => (
+            T::Correctness,
+            "External services",
+            "Calls to other services and to models: what happens when one is slow, fails, limits you or answers with something unexpected. For a model, also answers used unchecked, input that can outgrow it, loops with no limit and a cache that never hits.",
+        ),
         S::Complexity => (
             T::Maintainability,
             "Complexity",
-            "Code more complex than the problem needs, logic that already exists elsewhere, and a simpler way to the same goal.",
+            "Code more complex than the problem needs, code nothing uses, logic that already exists elsewhere, and a simpler way to the same goal.",
         ),
         S::Quality => (
             T::Maintainability,
@@ -444,6 +449,37 @@ async fn replay_run_rows(db: &PgPool, replay: &ReplayRuns<'_>) -> sqlx::Result<V
     .bind(replay.entry.to_string())
     .fetch_all(db)
     .await
+}
+
+/// Whether an agent is writing `section` at `head`, or its answer holds there.
+fn has_agent(rows: &[RunRow], section: ReportSection, head: &str) -> bool {
+    rows.iter().any(|row| {
+        row.writes(section)
+            && matches!(row.status.as_str(), "running" | "succeeded")
+            && !row.is_not_needed()
+            && row.holds_at(head)
+    })
+}
+
+/// [`has_agent`] for a PR's runs, or a draft's.
+pub async fn has_agent_on_pr(
+    db: &PgPool,
+    ref_key: &str,
+    section: ReportSection,
+    head: &str,
+) -> sqlx::Result<bool> {
+    let rows = verification_run_rows(db, ref_key).await?;
+    Ok(has_agent(&rows, section, head))
+}
+
+/// [`has_agent`] for one replay's runs.
+pub async fn has_agent_in_replay(
+    db: &PgPool,
+    replay: &ReplayRuns<'_>,
+    section: ReportSection,
+) -> sqlx::Result<bool> {
+    let rows = replay_run_rows(db, replay).await?;
+    Ok(has_agent(&rows, section, replay.head_sha))
 }
 
 /// The runs a coding session's reviews of one branch made at `head_sha`

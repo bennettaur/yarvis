@@ -163,6 +163,7 @@ const ENTRY: Record<ReportSection, { theme: ChecklistThemeId; label: string }> =
   malice: { theme: "risk", label: "Malicious intent" },
   security: { theme: "risk", label: "Security" },
   rollout: { theme: "risk", label: "Rollout" },
+  externalServices: { theme: "correctness", label: "External services" },
   complexity: { theme: "maintainability", label: "Complexity" },
   quality: { theme: "maintainability", label: "Code quality" },
   comments: { theme: "maintainability", label: "Comment quality" },
@@ -378,10 +379,12 @@ describe("VerificationTab", () => {
     const report: VerificationReport = {
       ...goodReport,
       rollout: { status: "pass", findings: [], notNeeded: "Not needed: no migration." },
+      externalServices: { status: "pass", findings: [], notNeeded: "Not needed: no call." },
     };
     const host = await mount(checklist({ items: answered(report), report }));
     expect(textOf(row(host, "Rollout").innerHTML)).toContain("Not needed");
     expect(textOf(host.innerHTML)).toContain("Not needed: no migration.");
+    expect(textOf(row(host, "External services").innerHTML)).toContain("Not needed: no call.");
   });
 
   it("offers what would stop a finding from recurring, until it is dismissed", async () => {

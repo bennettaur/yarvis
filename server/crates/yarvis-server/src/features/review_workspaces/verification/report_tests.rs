@@ -48,6 +48,7 @@ fn report_with(overrides: Value) -> Value {
         "malice": pass(),
         "security": pass(),
         "rollout": pass(),
+        "externalServices": pass(),
         "tests": pass(),
         "complexity": pass(),
         "performance": pass(),
@@ -2175,7 +2176,7 @@ fn reads_a_severe_finding_listed_past_the_cap() {
 }
 
 #[test]
-fn a_problem_several_checks_found_stays_under_security_then_rollout() {
+fn a_problem_several_checks_found_stays_under_security_then_rollout_then_external_services() {
     let same = || {
         issues(vec![finding(
             "Drops a column still read",
@@ -2183,16 +2184,23 @@ fn a_problem_several_checks_found_stays_under_security_then_rollout() {
         )])
     };
     let parsed = parse(report_with(
-        json!({ "security": same(), "rollout": same(), "bugs": same() }),
+        json!({ "security": same(), "rollout": same(), "externalServices": same(), "bugs": same() }),
     ));
     assert_eq!(
         parsed["security"]["findings"][0]["alsoIn"],
-        json!(["rollout", "bugs"])
+        json!(["rollout", "externalServices", "bugs"])
     );
     assert!(titles(&parsed, "rollout").is_empty());
 
     let parsed = parse(report_with(json!({ "rollout": same(), "bugs": same() })));
     assert_eq!(parsed["rollout"]["findings"][0]["alsoIn"], json!(["bugs"]));
+    assert!(titles(&parsed, "bugs").is_empty());
+
+    let parsed = parse(report_with(
+        json!({ "externalServices": same(), "bugs": same() }),
+    ));
+    let kept = &parsed["externalServices"]["findings"][0];
+    assert_eq!(kept["alsoIn"], json!(["bugs"]));
     assert!(titles(&parsed, "bugs").is_empty());
 }
 

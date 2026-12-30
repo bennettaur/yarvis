@@ -57,8 +57,9 @@ describe("findingCommentBody", () => {
 });
 
 describe("DEFAULT_SECTIONS", () => {
-  it("runs the rollout check, but not the simpler-approach rating", () => {
+  it("runs the rollout and external services checks, but not the simpler-approach rating", () => {
     expect(DEFAULT_SECTIONS).toContain("rollout");
+    expect(DEFAULT_SECTIONS).toContain("externalServices");
     expect(DEFAULT_SECTIONS).not.toContain("approach");
   });
 });
