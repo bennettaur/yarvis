@@ -1,5 +1,10 @@
 [advisories]
-# No advisories are accepted for the Tauri app. Give any added here its reason
-# and when to drop it. With no `deny` set, cargo audit fails on vulnerabilities
-# and only warns on informational advisories.
-ignore = []
+# Temporary: drop all three with the update to zbus 5.19.2 and zvariant 5.15.2,
+# which fix them. Those versions clear the 7-day cooldown in .cargo/config.toml
+# on 2027-01-05 at 11:10 UTC.
+#
+# Between them, they let another program on the same Linux machine cut the app
+# off from D-Bus, crash it or make it use a lot of memory. They expose no data,
+# and macOS builds don't compile zbus or zvariant. Both come in through Tauri's
+# notification, opener and single-instance plugins.
+ignore = ["RUSTSEC-2026-0724", "RUSTSEC-2026-0740", "RUSTSEC-2026-0741"]
