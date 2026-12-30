@@ -138,7 +138,7 @@ export interface ChatEvent {
    * assistant says it is making the call, null when it gave no reason.
    */
   reason?: string | null;
-  /** `tool_approval_request`: what the answer names. Not always the `tool_call` event's id. */
+  /** `tool_approval_request`: the id to approve or deny with. Not the `tool_call` event's id. */
   id?: string;
   /** `tool_approval_request`: the tool's registry id, for a standing "always allow". */
   toolId?: string;
@@ -158,7 +158,7 @@ export interface ChatEvent {
 
 /** A pending MCP tool call awaiting the user's approve/deny decision. */
 export interface PendingApproval {
-  /** The tool call awaiting a decision. */
+  /** The id to answer with. */
   id: string;
   /** The tool's registry id (`mcp:<serverId>:<tool>`), for "always allow". */
   toolId?: string;
@@ -242,14 +242,18 @@ export interface ChatRequest {
   rewindTo?: string;
 }
 
-/** Responds to a pending MCP tool-call approval mid-stream. */
-export async function respondToToolApproval(toolCallId: string, approved: boolean): Promise<void> {
-  const res = await sidecarFetch(`/api/chat/approvals/${encodeURIComponent(toolCallId)}`, {
+/**
+ * Responds to a pending MCP tool-call approval mid-stream. False when the call
+ * was no longer waiting, because it was already answered or timed out.
+ */
+export async function respondToToolApproval(id: string, approved: boolean): Promise<boolean> {
+  const res = await sidecarFetch(`/api/chat/approvals/${encodeURIComponent(id)}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ approved }),
   });
   await ensureOk(res, "approval");
+  return (await res.json()).delivered;
 }
 
 /**

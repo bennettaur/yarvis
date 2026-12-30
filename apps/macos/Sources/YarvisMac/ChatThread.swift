@@ -317,27 +317,37 @@ final class ChatThread: Identifiable {
 
     /// Calls whose "always allow" is being saved. They can't be answered meanwhile.
     private(set) var remembering: Set<String> = []
+    /// What the last answer's failure put in `error`, so the next answer can
+    /// take it down without clearing an error about something else.
+    @ObservationIgnored private var answerError: TurnFailure?
 
     func answer(_ request: ToolApprovalRequest, approved: Bool) {
         guard !remembering.contains(request.id) else { return }
         streaming.answered(request.id)
         flush()
+        if let answerError, error == answerError { error = nil }
+        answerError = nil
         guard let app = chat?.app else { return }
-        let id = turnId
+        let asking = turnId
         Task {
+            let failure: TurnFailure
             do {
-                _ = try await app.withFreshCode { [client] in
+                let delivered = try await app.withFreshCode { [client] in
                     try await client.answerToolApproval(id: request.id, approved: approved)
                 }
+                if delivered { return }
+                failure = TurnFailure(message: "\(request.name) was no longer waiting for an answer.")
+                guard turnId == asking, busy else { return }
             } catch {
-                // The call stopped waiting when its turn ended.
-                guard turnId == id, busy else { return }
+                // Nothing waits for an answer once the turn that asked has ended.
+                guard turnId == asking, busy else { return }
                 streaming.answerFailed(request)
                 flush()
-                self.error = TurnFailure(
-                    message: "Couldn't send your answer for \(request.name). It's still waiting, so try again.",
-                    detail: error.localizedDescription)
+                failure = TurnFailure(message: "Couldn't send your answer for \(request.name). Try again.",
+                                      detail: error.localizedDescription)
             }
+            answerError = failure
+            self.error = failure
         }
     }
 

@@ -249,7 +249,7 @@ function reviewText(review) {
   return `The decision model ${verdict}${review.reason ? `: ${review.reason}` : ""}`;
 }
 
-function renderApproval() {
+function renderApproval({ focus = true } = {}) {
   const next = approvals[0];
   const appearing = approvalBar.hidden && next;
   approvalBar.hidden = !next;
@@ -263,23 +263,36 @@ function renderApproval() {
   // The composer is disabled during a typed turn, so focus goes where the
   // answer is. During a meeting turn the user may be typing, and their next
   // key must not answer for them.
-  if (appearing && !meetingTurn) document.getElementById("approve").focus();
+  if (focus && appearing && !meetingTurn) document.getElementById("approve").focus();
 }
 
-function answerApproval(approved) {
+/** What the last answer's failure put in the status line, if anything. */
+let answerStatus = null;
+
+async function answerApproval(approved) {
   const next = approvals.shift();
   renderApproval();
   if (!next) return;
+  if (answerStatus && statusLine.textContent === answerStatus) showStatus("");
+  answerStatus = null;
   const turn = turnId;
-  ask("approve", { toolCallId: next.id, approved, instance: turnInstance }).promise.catch(
-    (error) => {
-      // The call stopped waiting when its turn ended.
-      if (turnId !== turn) return;
-      approvals.unshift(next);
-      renderApproval();
-      showStatus(`Couldn't send your answer, so try again: ${error.message}`);
-    },
-  );
+  let status;
+  try {
+    const fields = { toolCallId: next.id, approved, instance: turnInstance };
+    const { delivered } = await ask("approve", fields).promise;
+    if (delivered) return;
+    status = `${next.name} was no longer waiting for an answer.`;
+  } catch (error) {
+    status = `Couldn't send your answer for ${next.name}. Try again. (${error.message})`;
+    // Last, so it doesn't take the place of a prompt the user is answering.
+    if (turnId === turn) approvals.push(next);
+  }
+  // Nothing waits for an answer once the turn that asked has ended.
+  if (turnId !== turn) return;
+  // Focus stays off Approve: the user may still be pressing the key they answered with.
+  renderApproval({ focus: false });
+  answerStatus = status;
+  showStatus(status);
 }
 
 function setBusy(next) {

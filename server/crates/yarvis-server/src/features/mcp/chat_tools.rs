@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use yarvis_llm::generate::{ActiveTools, Tool, ToolContext, ToolError, ToolSet};
 use yarvis_llm::schema::typed_tool;
 use yarvis_llm::types::{Message, ToolSpec};
@@ -34,9 +35,10 @@ use crate::features::code_mode::{RUN_CODE, run_code_tool};
 
 /// One call waiting for a decision, as the surface shows it.
 pub struct ApprovalRequest {
-    /// What the answer names: the tool call's id, or [`approval_id`]'s
-    /// stand-in for one a client couldn't put in a URL.
-    pub tool_call_id: String,
+    /// What the answer names. Not the provider's tool call id, which may
+    /// repeat, or hold a `/` that the path check in `features/scopes.rs`
+    /// refuses in a URL.
+    pub approval_id: String,
     /// Registry id (`builtin:<name>` or `mcp:<server>:<tool>`), or a bare
     /// built-in name.
     pub id: String,
@@ -170,26 +172,6 @@ const DENIED_MESSAGE: &str = "The user denied this tool call.";
 const STOPPED_MESSAGE: &str = "The user stopped this turn.";
 const CANT_ASK_MESSAGE: &str = "This call needs the user's approval, which this surface can't ask for. Tell the user to make the request from the Yarvis app instead.";
 
-/// The longest id the browser host passes on (`browser/host/chat.rs`).
-const MAX_APPROVAL_ID_LENGTH: usize = 200;
-
-/// The id clients answer an approval by. They send it as a URL segment, and
-/// some providers' tool call ids can't be one: an id with a `/` in it is
-/// refused by the path check in `features/scopes.rs`. Those are hashed, and
-/// the rest are kept as they are.
-fn approval_id(tool_call_id: &str) -> String {
-    let url_safe = (1..=MAX_APPROVAL_ID_LENGTH).contains(&tool_call_id.len())
-        && tool_call_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
-    if url_safe {
-        return tool_call_id.to_string();
-    }
-    let digest = Sha256::digest(tool_call_id.as_bytes());
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("approval_{hex}")
-}
-
 /// A tool behind the approval gate. Its spec carries `callReason` when the
 /// inner schema can take one.
 struct ApprovalTool {
@@ -252,9 +234,10 @@ impl ApprovalTool {
         if auto_approved {
             return self.inner.execute(args, context).await;
         }
-        let approval_id = approval_id(&context.tool_call_id);
+        let approval_id = Uuid::new_v4().to_string();
+        self.approvals.expect(&approval_id);
         let requested = (hooks.on_request)(ApprovalRequest {
-            tool_call_id: approval_id.clone(),
+            approval_id: approval_id.clone(),
             id: self.id.clone(),
             args: args.clone(),
             reason,

@@ -1310,7 +1310,7 @@ mod agent {
         let approvals = api.state.tool_approvals.clone();
         ApprovalHooks {
             on_request: Arc::new(move |request| {
-                approvals.resolve(&request.tool_call_id, false);
+                approvals.resolve(&request.approval_id, false);
                 async { ApprovalRequested::default() }.boxed()
             }),
             denied_message: None,
@@ -1639,7 +1639,7 @@ mod agent {
         let mut later = params(&api, model, session);
         later.approval = Some(ApprovalHooks {
             on_request: Arc::new(move |request| {
-                approvals.resolve(&request.tool_call_id, true);
+                approvals.resolve(&request.approval_id, true);
                 async { ApprovalRequested::default() }.boxed()
             }),
             denied_message: None,
@@ -3324,7 +3324,7 @@ mod routes {
     }
 
     #[tokio::test]
-    async fn delivers_an_approval_to_the_call_waiting_on_it() {
+    async fn says_when_no_call_was_waiting_for_the_answer() {
         let env = env().await;
         let (status, body) = env
             .api
@@ -3335,7 +3335,6 @@ mod routes {
             )
             .await;
         assert_eq!(status, StatusCode::OK);
-        // Nothing waits on c1 yet, so the answer is kept for the call instead.
         assert_eq!(body, json!({ "delivered": false }));
         let (status, _) = env
             .api
@@ -3360,7 +3359,7 @@ mod routes {
         let (asked, mut requests) = tokio::sync::mpsc::unbounded_channel();
         let hooks = ApprovalHooks {
             on_request: Arc::new(move |request| {
-                asked.send(request.tool_call_id).unwrap();
+                asked.send(request.approval_id).unwrap();
                 Box::pin(async { ApprovalRequested::default() })
             }),
             denied_message: None,

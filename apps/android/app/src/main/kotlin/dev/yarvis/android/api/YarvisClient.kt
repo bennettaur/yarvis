@@ -52,7 +52,8 @@ interface ChatApi {
 
     /** The turn's events. Cancelling the collector stops the turn. */
     fun streamChat(request: ChatRequest): Flow<ChatEvent>
-    suspend fun answerToolApproval(toolCallId: String, approved: Boolean)
+    /** Answers a tool approval from a chat turn. False when the call was no longer waiting. */
+    suspend fun answerToolApproval(id: String, approved: Boolean): Boolean
 }
 
 interface AttentionApi {
@@ -171,16 +172,15 @@ class YarvisClient(
         return sseFlow(call).mapNotNull { runCatching { YarvisJson.decodeFromString(ChatEvent.serializer(), it) }.getOrNull() }
     }
 
-    override suspend fun answerToolApproval(toolCallId: String, approved: Boolean) {
+    override suspend fun answerToolApproval(id: String, approved: Boolean): Boolean =
         withFreshAuth {
             rest.post(
-                "$SIDECAR/chat/approvals/${encode(toolCallId)}",
+                "$SIDECAR/chat/approvals/${encode(id)}",
                 ToolApprovalAnswer(approved),
                 ToolApprovalAnswer.serializer(),
-                Unit.serializer(),
-            )
+                ToolApprovalDelivery.serializer(),
+            ).delivered
         }
-    }
 
     // ---- attention ----
 

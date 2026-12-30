@@ -314,6 +314,7 @@ mod browser_chat_routes {
         let api = Api::new().await;
         let token = token(&api.state);
         api.state.browser.panel_asked("toolu_panel");
+        api.state.tool_approvals.expect("toolu_panel");
         let approve = || {
             Call::post(
                 "/browser/chat/approvals/toolu_panel",
@@ -321,8 +322,11 @@ mod browser_chat_routes {
             )
             .token(&token)
         };
-        assert_eq!(approve().send(&api.state).await.0, StatusCode::OK);
-        assert_eq!(approve().send(&api.state).await.0, StatusCode::NOT_FOUND);
+        for delivered in [true, false] {
+            let (status, body) = approve().send(&api.state).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, json!({ "delivered": delivered }));
+        }
     }
 
     #[tokio::test]
@@ -560,8 +564,8 @@ mod browser_chat_turn {
             server_names: Default::default(),
             approval: ApprovalHooks {
                 on_request: Arc::new(move |request| {
-                    seen.lock().unwrap().push(request.tool_call_id.clone());
-                    approvals.resolve(&request.tool_call_id, false);
+                    seen.lock().unwrap().push(request.id.clone());
+                    approvals.resolve(&request.approval_id, false);
                     Box::pin(async { ApprovalRequested::default() })
                 }),
                 denied_message: None,
@@ -600,7 +604,7 @@ mod browser_chat_turn {
             approval: ApprovalHooks {
                 on_request: Arc::new(move |request| {
                     seen.lock().unwrap().push(request.decision_review.clone());
-                    approvals.resolve(&request.tool_call_id, false);
+                    approvals.resolve(&request.approval_id, false);
                     Box::pin(async { ApprovalRequested::default() })
                 }),
                 denied_message: None,
@@ -673,7 +677,7 @@ mod browser_chat_turn {
         let session = create_chat_session(api.db(), None, false).await.unwrap().id;
         let said = ("remember we use Postgres", MessageSource::Meeting);
         let asked = calls_that_asked(&api, session, said, vec![remember("said")]).await;
-        assert_eq!(asked, ["said"]);
+        assert_eq!(asked, ["remember"]);
         let typed = ("yes, remember that", MessageSource::Browser);
         let asked = calls_that_asked(&api, session, typed, vec![remember("typed")]).await;
         assert!(asked.is_empty(), "{asked:?}");

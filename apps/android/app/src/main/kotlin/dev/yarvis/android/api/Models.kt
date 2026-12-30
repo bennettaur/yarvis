@@ -166,6 +166,9 @@ data class DecisionReview(
 @Serializable
 data class ToolApprovalAnswer(val approved: Boolean)
 
+@Serializable
+data class ToolApprovalDelivery(val delivered: Boolean)
+
 // ---- attention (server /api/attention) ----
 
 /**

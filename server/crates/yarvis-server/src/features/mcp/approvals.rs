@@ -12,84 +12,102 @@ use tokio_util::sync::CancellationToken;
 /// How long a call waits for the user before it counts as denied.
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
-/// Waiting tool calls, keyed by the model's globally unique tool-call id.
-/// A decision that lands before its waiter registers is kept in
-/// `predecided`, since the approval event and the tool's execute race.
+/// Tool calls waiting for an answer, keyed by approval id. The wrapper makes a
+/// new id for every request, so a late or repeated answer can't reach another
+/// call: some providers use the same tool call id again.
 #[derive(Clone, Default)]
 pub struct ToolApprovals {
-    inner: Arc<Mutex<Inner>>,
+    waiting: Arc<Mutex<HashMap<String, Waiting>>>,
 }
 
-#[derive(Default)]
-struct Inner {
-    pending: HashMap<String, oneshot::Sender<bool>>,
-    predecided: HashMap<String, bool>,
+struct Waiting {
+    /// `None` once answered.
+    answer: Option<oneshot::Sender<bool>>,
+    /// `None` once `wait` has taken it.
+    answered: Option<oneshot::Receiver<bool>>,
 }
 
-/// Takes the waiter out of `pending` when `wait` returns by any path, so a
-/// timed-out or cancelled call doesn't leave its sender behind.
-struct PendingGuard<'a> {
+impl Waiting {
+    fn new() -> Self {
+        let (tx, rx) = oneshot::channel();
+        Self {
+            answer: Some(tx),
+            answered: Some(rx),
+        }
+    }
+}
+
+/// Forgets the call when `wait` returns by any path, so a timed-out or
+/// cancelled one can't be answered.
+struct WaitingGuard<'a> {
     approvals: &'a ToolApprovals,
-    tool_call_id: &'a str,
+    approval_id: &'a str,
 }
 
-impl Drop for PendingGuard<'_> {
+impl Drop for WaitingGuard<'_> {
     fn drop(&mut self) {
-        self.approvals.lock().pending.remove(self.tool_call_id);
+        self.approvals.lock().remove(self.approval_id);
     }
 }
 
 impl ToolApprovals {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Waiting>> {
         // The map stays consistent through a panic elsewhere: every write is
-        // a single insert or remove.
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        // a single step.
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Waits for the user's answer. False (deny) on timeout or when `cancel`
-    /// fires, so a tool never holds the turn forever.
+    /// Lets `approval_id` be answered. Called before the user is asked, since
+    /// their answer can arrive before `wait` starts.
+    pub fn expect(&self, approval_id: &str) {
+        self.lock().insert(approval_id.to_string(), Waiting::new());
+    }
+
+    /// Waits for the user's answer to a call `expect` was told about. False
+    /// (deny) on timeout or when `cancel` fires, so a tool never holds the
+    /// turn forever.
     pub async fn wait(
         &self,
-        tool_call_id: &str,
+        approval_id: &str,
         cancel: &CancellationToken,
         timeout: Duration,
     ) -> bool {
-        let rx = {
-            let mut inner = self.lock();
-            if let Some(decided) = inner.predecided.remove(tool_call_id) {
-                return decided;
-            }
-            let (tx, rx) = oneshot::channel();
-            inner.pending.insert(tool_call_id.to_string(), tx);
-            rx
+        let answered = self
+            .lock()
+            .get_mut(approval_id)
+            .and_then(|waiting| waiting.answered.take());
+        let Some(answered) = answered else {
+            return false;
         };
-        let _guard = PendingGuard {
+        let _guard = WaitingGuard {
             approvals: self,
-            tool_call_id,
+            approval_id,
         };
         tokio::select! {
-            decided = rx => decided.unwrap_or(false),
+            decided = answered => decided.unwrap_or(false),
             _ = cancel.cancelled() => false,
-            _ = tokio::time::sleep(timeout) => false,
-        }
-    }
-
-    /// Records the answer. True when a call was waiting; otherwise the
-    /// answer is kept for a `wait` that is about to start.
-    pub fn resolve(&self, tool_call_id: &str, approved: bool) -> bool {
-        let mut inner = self.lock();
-        match inner.pending.remove(tool_call_id) {
-            Some(waiter) => {
-                // A waiter that gave up between the lookup and the send
-                // already counted the call as denied.
-                let _ = waiter.send(approved);
-                true
-            }
-            None => {
-                inner.predecided.insert(tool_call_id.to_string(), approved);
+            _ = tokio::time::sleep(timeout) => {
+                tracing::warn!(
+                    "[approvals] nobody answered {approval_id} within {}s, so it counts as denied",
+                    timeout.as_secs()
+                );
                 false
             }
         }
+    }
+
+    /// Records the answer. False when the call isn't waiting for one: it was
+    /// already answered, it timed out or its turn ended.
+    pub fn resolve(&self, approval_id: &str, approved: bool) -> bool {
+        let answer = self
+            .lock()
+            .get_mut(approval_id)
+            .and_then(|waiting| waiting.answer.take());
+        let delivered = answer.is_some_and(|answer| answer.send(approved).is_ok());
+        if !delivered {
+            tracing::warn!("[approvals] {approval_id} was answered but isn't waiting");
+        }
+        delivered
     }
 }
 
@@ -97,41 +115,53 @@ impl ToolApprovals {
 mod tests {
     use super::*;
 
+    const LONG: Duration = Duration::from_secs(5);
+
     #[tokio::test]
     async fn resolves_a_waiting_approval() {
         let approvals = ToolApprovals::default();
         let cancel = CancellationToken::new();
-        let waiting = {
-            let approvals = approvals.clone();
-            let cancel = cancel.clone();
-            tokio::spawn(async move { approvals.wait("c1", &cancel, Duration::from_secs(1)).await })
-        };
-        // Lets the waiter register before the answer lands.
-        while approvals.lock().pending.is_empty() {
-            tokio::task::yield_now().await;
-        }
-        assert!(approvals.resolve("c1", true));
-        assert!(waiting.await.unwrap());
+        approvals.expect("a1");
+        let (approved, delivered) = tokio::join!(approvals.wait("a1", &cancel, LONG), async {
+            approvals.resolve("a1", true)
+        });
+        assert!(delivered);
+        assert!(approved);
     }
 
     #[tokio::test]
-    async fn remembers_a_decision_that_arrives_before_the_waiter() {
+    async fn keeps_an_answer_that_arrives_before_the_wait_starts() {
         let approvals = ToolApprovals::default();
-        assert!(!approvals.resolve("c2", true));
+        approvals.expect("a2");
+        assert!(approvals.resolve("a2", true));
+        assert!(approvals.wait("a2", &CancellationToken::new(), LONG).await);
+    }
+
+    #[tokio::test]
+    async fn an_answer_to_a_call_that_isnt_waiting_is_dropped() {
+        let approvals = ToolApprovals::default();
         let cancel = CancellationToken::new();
-        assert!(approvals.wait("c2", &cancel, Duration::from_secs(1)).await);
+        assert!(!approvals.resolve("a3", true));
+        approvals.expect("a3");
+        assert!(approvals.resolve("a3", false));
+        assert!(!approvals.resolve("a3", true), "the first answer stands");
+        assert!(!approvals.wait("a3", &cancel, LONG).await);
+        assert!(!approvals.resolve("a3", true));
+        assert!(approvals.lock().is_empty());
     }
 
     #[tokio::test]
     async fn denies_on_timeout() {
         let approvals = ToolApprovals::default();
         let cancel = CancellationToken::new();
+        approvals.expect("a4");
         assert!(
             !approvals
-                .wait("c3", &cancel, Duration::from_millis(10))
+                .wait("a4", &cancel, Duration::from_millis(10))
                 .await
         );
-        assert!(approvals.lock().pending.is_empty());
+        assert!(!approvals.resolve("a4", true));
+        assert!(approvals.lock().is_empty());
     }
 
     #[tokio::test]
@@ -139,7 +169,8 @@ mod tests {
         let approvals = ToolApprovals::default();
         let cancel = CancellationToken::new();
         cancel.cancel();
-        assert!(!approvals.wait("c4", &cancel, Duration::from_secs(5)).await);
-        assert!(approvals.lock().pending.is_empty());
+        approvals.expect("a5");
+        assert!(!approvals.wait("a5", &cancel, LONG).await);
+        assert!(approvals.lock().is_empty());
     }
 }

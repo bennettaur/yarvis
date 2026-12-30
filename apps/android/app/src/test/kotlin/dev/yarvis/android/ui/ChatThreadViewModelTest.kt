@@ -200,6 +200,22 @@ class ChatThreadViewModelTest {
     }
 
     @Test
+    fun `an answer to a call that stopped waiting says so`() = runTest {
+        val vm = thread(sessionId = "s1")
+        advanceUntilIdle()
+        vm.send("Do it")
+        api.turnEvents.send(ChatEvent(type = "tool_approval_request", id = "c1", name = "deploy", server = ""))
+        advanceUntilIdle()
+        api.approvalDelivered = false
+
+        vm.answerApproval(vm.state.value.approvals.single(), approved = true)
+        advanceUntilIdle()
+
+        assertTrue(vm.state.value.approvals.isEmpty())
+        assertEquals("deploy was no longer waiting for an answer.", vm.state.value.error)
+    }
+
+    @Test
     fun `an approval stays when the user closes the code prompt`() = runTest {
         val vm = thread(sessionId = "s1")
         advanceUntilIdle()

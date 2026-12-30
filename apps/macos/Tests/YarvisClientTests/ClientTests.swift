@@ -564,14 +564,14 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         #expect(t.approvals.map(\.id) == ["b"])
     }
 
-    @Test func anAnswerThatFailedAsksAgainAtTheFront() {
+    @Test func anAnswerThatFailedAsksAgainAfterTheOthers() {
         var t = LiveTurn()
         let first = ToolApprovalRequest(id: "a", name: "x")
         t.apply(.approvalRequest(first))
         t.apply(.approvalRequest(ToolApprovalRequest(id: "b", name: "y")))
         t.answered("a")
         t.answerFailed(first)
-        #expect(t.approvals.map(\.id) == ["a", "b"])
+        #expect(t.approvals.map(\.id) == ["b", "a"])
     }
 }
 

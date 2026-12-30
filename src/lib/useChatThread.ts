@@ -143,20 +143,35 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   // server takes the disconnect as a cancel.
   useEffect(() => () => inFlight.current?.abort(), []);
 
+  // What the last answer's failure put on screen, so the next answer can take
+  // it down without clearing an error about something else.
+  const answerError = useRef<DisplayError | null>(null);
+
   const respondApproval = useCallback(
     async (id: string, approved: boolean) => {
-      const answered = approvals.find((a) => a.id === id);
+      const approval = approvals.find((a) => a.id === id);
       const turn = inFlight.current;
+      const shown = answerError.current;
+      answerError.current = null;
+      if (shown) setError((prev) => (prev === shown ? null : prev));
       setApprovals((prev) => prev.filter((a) => a.id !== id));
+
+      // Nothing waits for an answer once the turn that asked has ended.
+      const moot = () => !turn || turn.signal.aborted || inFlight.current !== turn;
+      const report = (failure: DisplayError) => {
+        answerError.current = failure;
+        setError(failure);
+      };
       try {
-        await respondToToolApproval(id, approved);
+        const delivered = await respondToToolApproval(id, approved);
+        if (delivered || !approval || moot()) return;
+        report({ message: `${approval.name} was no longer waiting for an answer.` });
       } catch (e) {
-        // The call stopped waiting when its turn ended.
-        if (!answered || !turn || inFlight.current !== turn) return;
-        // Still waiting on the server, so the user needs the prompt to try again.
-        setApprovals((prev) => [answered, ...prev.filter((a) => a.id !== id)]);
-        setError({
-          message: `Couldn't send your answer for ${answered.name}. It's still waiting, so try again.`,
+        if (!approval || moot()) return;
+        // Last, so it doesn't take the place of a prompt the user is answering.
+        setApprovals((prev) => [...prev.filter((a) => a.id !== id), approval]);
+        report({
+          message: `Couldn't send your answer for ${approval.name}. Try again.`,
           detail: formatError(e).message,
         });
       }

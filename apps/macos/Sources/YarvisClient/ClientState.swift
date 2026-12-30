@@ -83,10 +83,11 @@ public struct LiveTurn: Equatable, Sendable {
         approvals.removeAll { $0.id == id }
     }
 
-    /// Puts a call back at the front when its answer didn't reach the server.
+    /// Asks again when an answer didn't reach the server. The call goes last,
+    /// so it doesn't take the place of one the user is answering.
     public mutating func answerFailed(_ request: ToolApprovalRequest) {
-        answered(request.id)
-        approvals.insert(request, at: 0)
+        approvals.removeAll { $0.id == request.id }
+        approvals.append(request)
     }
 
     /// How a turn ended, once its stream closed.

@@ -446,7 +446,7 @@ mod tests {
         let resolver = approvals.clone();
         let says_no = ApprovalHooks {
             on_request: Arc::new(move |request| {
-                resolver.resolve(&request.tool_call_id, false);
+                resolver.resolve(&request.approval_id, false);
                 async { ApprovalRequested::default() }.boxed()
             }),
             denied_message: None,

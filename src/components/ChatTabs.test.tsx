@@ -35,8 +35,8 @@ let sessions: Session[] = [];
 let loaded: string[] = [];
 /** Tool call ids answered through the approval route. */
 let answered: string[] = [];
-/** How many approval answers fail before one is taken. */
-let approvalFailures = 0;
+/** Replies to approval answers, in order, before they are taken as usual. */
+let approvalReplies: (() => Response | Promise<Response>)[] = [];
 /** Events the next turn streams after the server names the chat. */
 let scripted: unknown[] = [];
 /** Lets a turn scripted with `{ type: "wait" }` go on. */
@@ -96,12 +96,10 @@ stubSidecarApi({
     }
     const approval = path.match(/^\/api\/chat\/approvals\/([^/]+)$/);
     if (approval) {
-      if (approvalFailures > 0) {
-        approvalFailures -= 1;
-        return Response.json({ error: "not found" }, { status: 404 });
-      }
+      const reply = approvalReplies.shift();
+      if (reply) return reply();
       answered.push(decodeURIComponent(approval[1]!));
-      return json({ ok: true });
+      return json({ delivered: true });
     }
     if (path === "/api/mcp/servers") {
       mcpChecks += 1;
@@ -160,7 +158,7 @@ afterEach(() => {
   deleted = [];
   refuseDelete = null;
   answered = [];
-  approvalFailures = 0;
+  approvalReplies = [];
   scripted = [
     { type: "delta", text: "ok" },
     { type: "done", finishReason: "stop" },
@@ -494,35 +492,74 @@ describe("ChatTabs", () => {
     }, "the approval to be answered once its tab is on screen");
   });
 
-  it("asks again when an answer doesn't reach the server", async () => {
-    approvalFailures = 1;
-    scripted = [
-      {
-        type: "tool_approval_request",
-        id: "call-1",
-        toolId: "mcp:server-uuid:search_pages",
-        name: "search_pages",
-        server: "Notion",
-        args: { query: "roadmap" },
-      },
-      { type: "hang" },
-    ];
-    const { host } = await mount();
-    const approve = () =>
-      Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.startsWith("Approve"));
-    await say(host, "pull the notion doc");
-    await waitFor(() => approve() !== undefined, "the approval bar");
+  describe("an approval answer that goes wrong", () => {
+    const refused = () => Response.json({ error: "not found" }, { status: 404 });
+    const SEND_FAILED = "Couldn't send your answer for search_pages";
+    const shows = (host: HTMLElement, text: string) => host.textContent?.includes(text) ?? false;
+    const button = (host: HTMLElement, label: string) =>
+      Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.startsWith(label));
 
-    approve()!.click();
-    await waitFor(
-      () => host.textContent?.includes("Couldn't send your answer for search_pages") ?? false,
-      "the failure to be shown",
-    );
-    expect(answered).toEqual([]);
+    async function askedToApprove() {
+      scripted = [
+        {
+          type: "tool_approval_request",
+          id: "call-1",
+          toolId: "mcp:server-uuid:search_pages",
+          name: "search_pages",
+          server: "Notion",
+          args: { query: "roadmap" },
+        },
+        { type: "hang" },
+      ];
+      const { host } = await mount();
+      await say(host, "pull the notion doc");
+      await waitFor(() => button(host, "Approve") !== undefined, "the approval bar");
+      return host;
+    }
 
-    approve()!.click();
-    await waitFor(() => answered.includes("call-1"), "the second answer to arrive");
-    await waitFor(() => approve() === undefined, "the bar to close");
+    it("asks again when it doesn't reach the server", async () => {
+      approvalReplies = [refused];
+      const host = await askedToApprove();
+      button(host, "Approve")!.click();
+      await waitFor(() => shows(host, SEND_FAILED), "the failure to be shown");
+      expect(answered).toEqual([]);
+
+      button(host, "Approve")!.click();
+      await waitFor(() => answered.includes("call-1"), "the second answer to arrive");
+      await waitFor(() => button(host, "Approve") === undefined, "the bar to close");
+      expect(shows(host, SEND_FAILED)).toBe(false);
+    });
+
+    it("says so when the call had stopped waiting", async () => {
+      approvalReplies = [() => Response.json({ delivered: false })];
+      const host = await askedToApprove();
+      button(host, "Approve")!.click();
+      await waitFor(
+        () => shows(host, "search_pages was no longer waiting for an answer"),
+        "the notice",
+      );
+      expect(button(host, "Approve")).toBeUndefined();
+    });
+
+    it("doesn't ask again once the turn was stopped", async () => {
+      let fail = () => {};
+      approvalReplies = [
+        () =>
+          new Promise<Response>((resolve) => {
+            fail = () => resolve(refused());
+          }),
+      ];
+      const host = await askedToApprove();
+      button(host, "Approve")!.click();
+      await waitFor(() => button(host, "Approve") === undefined, "the bar to close");
+      button(host, "Stop")!.click();
+      await waitFor(() => shows(host, "Turn stopped"), "the turn to stop");
+      fail();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(shows(host, "Turn stopped")).toBe(true);
+      expect(shows(host, SEND_FAILED)).toBe(false);
+      expect(button(host, "Approve")).toBeUndefined();
+    });
   });
 
   it("opens a requested chat and tells the host it did", async () => {
