@@ -205,6 +205,34 @@ mod model_tool_key {
     }
 }
 
+mod approval_id {
+    use super::*;
+
+    #[test]
+    fn keeps_an_id_that_is_safe_in_a_url() {
+        for id in ["toolu_01AB", "call_9f-2", "gemini-call-1"] {
+            assert_eq!(approval_id(id), id);
+        }
+    }
+
+    #[test]
+    fn replaces_an_id_a_client_could_not_send_back() {
+        let long = "x".repeat(MAX_APPROVAL_ID_LENGTH + 1);
+        let ids = [
+            "call_1__thought__CiQB/+8=",
+            "functions.search:0",
+            "..",
+            "",
+            &long,
+        ];
+        let made: HashSet<String> = ids.iter().map(|id| approval_id(id)).collect();
+        assert_eq!(made.len(), ids.len());
+        for id in made {
+            assert_eq!(approval_id(&id), id, "not URL-safe");
+        }
+    }
+}
+
 mod conditional_approval {
     use super::*;
 

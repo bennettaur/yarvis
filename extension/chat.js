@@ -270,8 +270,15 @@ function answerApproval(approved) {
   const next = approvals.shift();
   renderApproval();
   if (!next) return;
-  ask("approve", { toolCallId: next.id, approved, instance: turnInstance }).promise.catch((error) =>
-    showStatus(error.message),
+  const turn = turnId;
+  ask("approve", { toolCallId: next.id, approved, instance: turnInstance }).promise.catch(
+    (error) => {
+      // The call stopped waiting when its turn ended.
+      if (turnId !== turn) return;
+      approvals.unshift(next);
+      renderApproval();
+      showStatus(`Couldn't send your answer, so try again: ${error.message}`);
+    },
   );
 }
 

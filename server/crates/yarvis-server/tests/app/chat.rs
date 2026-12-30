@@ -3347,6 +3347,59 @@ mod routes {
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+
+    #[tokio::test]
+    async fn an_answer_reaches_a_call_whose_provider_id_has_a_slash() {
+        use std::sync::Arc;
+        use tokio_util::sync::CancellationToken;
+        use yarvis_llm::generate::{ToolContext, tool};
+        use yarvis_server::features::mcp::chat_tools::{
+            ApprovalHooks, ApprovalRequested, wrap_tool_with_approval,
+        };
+        let env = env().await;
+        let (asked, mut requests) = tokio::sync::mpsc::unbounded_channel();
+        let hooks = ApprovalHooks {
+            on_request: Arc::new(move |request| {
+                asked.send(request.tool_call_id).unwrap();
+                Box::pin(async { ApprovalRequested::default() })
+            }),
+            denied_message: None,
+        };
+        let search = tool(
+            "search",
+            "Searches",
+            json!({ "type": "object", "properties": {} }),
+            |_, _| Box::pin(async { Ok(json!("ran")) }),
+        );
+        let tool = wrap_tool_with_approval(
+            "search",
+            search,
+            hooks,
+            None,
+            env.api.state.tool_approvals.clone(),
+        );
+        let context = ToolContext {
+            tool_call_id: "call_1__thought__CiQB/+8=".into(),
+            messages: Arc::new(Vec::new()),
+            cancel: CancellationToken::new(),
+        };
+        let call = tool.execute(json!({ "callReason": "asked" }), context);
+        let answer = async {
+            let id = requests.recv().await.unwrap();
+            let segment: String = url::form_urlencoded::byte_serialize(id.as_bytes()).collect();
+            let (status, body) = env
+                .api
+                .call(
+                    "POST",
+                    &format!("/api/chat/approvals/{segment}"),
+                    Some(json!({ "approved": true })),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        };
+        let (result, ()) = tokio::join!(call, answer);
+        assert_eq!(result.unwrap(), json!("ran"));
+    }
 }
 
 mod decision_evals {

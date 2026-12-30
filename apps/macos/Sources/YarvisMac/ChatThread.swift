@@ -323,13 +323,20 @@ final class ChatThread: Identifiable {
         streaming.answered(request.id)
         flush()
         guard let app = chat?.app else { return }
+        let id = turnId
         Task {
             do {
                 _ = try await app.withFreshCode { [client] in
                     try await client.answerToolApproval(id: request.id, approved: approved)
                 }
             } catch {
-                self.error = TurnFailure(error)
+                // The call stopped waiting when its turn ended.
+                guard turnId == id, busy else { return }
+                streaming.answerFailed(request)
+                flush()
+                self.error = TurnFailure(
+                    message: "Couldn't send your answer for \(request.name). It's still waiting, so try again.",
+                    detail: error.localizedDescription)
             }
         }
     }

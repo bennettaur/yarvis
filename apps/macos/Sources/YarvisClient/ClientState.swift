@@ -83,6 +83,12 @@ public struct LiveTurn: Equatable, Sendable {
         approvals.removeAll { $0.id == id }
     }
 
+    /// Puts a call back at the front when its answer didn't reach the server.
+    public mutating func answerFailed(_ request: ToolApprovalRequest) {
+        answered(request.id)
+        approvals.insert(request, at: 0)
+    }
+
     /// How a turn ended, once its stream closed.
     public enum Outcome: Equatable, Sendable {
         /// The reply was saved; reload the thread to show it.

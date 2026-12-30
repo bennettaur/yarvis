@@ -143,14 +143,26 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   // server takes the disconnect as a cancel.
   useEffect(() => () => inFlight.current?.abort(), []);
 
-  const respondApproval = useCallback(async (id: string, approved: boolean) => {
-    setApprovals((prev) => prev.filter((a) => a.id !== id));
-    try {
-      await respondToToolApproval(id, approved);
-    } catch (e) {
-      setError(formatError(e));
-    }
-  }, []);
+  const respondApproval = useCallback(
+    async (id: string, approved: boolean) => {
+      const answered = approvals.find((a) => a.id === id);
+      const turn = inFlight.current;
+      setApprovals((prev) => prev.filter((a) => a.id !== id));
+      try {
+        await respondToToolApproval(id, approved);
+      } catch (e) {
+        // The call stopped waiting when its turn ended.
+        if (!answered || !turn || inFlight.current !== turn) return;
+        // Still waiting on the server, so the user needs the prompt to try again.
+        setApprovals((prev) => [answered, ...prev.filter((a) => a.id !== id)]);
+        setError({
+          message: `Couldn't send your answer for ${answered.name}. It's still waiting, so try again.`,
+          detail: formatError(e).message,
+        });
+      }
+    },
+    [approvals],
+  );
 
   /**
    * Records standing consent for the tool this call belongs to, then approves

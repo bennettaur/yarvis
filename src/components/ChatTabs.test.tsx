@@ -35,6 +35,8 @@ let sessions: Session[] = [];
 let loaded: string[] = [];
 /** Tool call ids answered through the approval route. */
 let answered: string[] = [];
+/** How many approval answers fail before one is taken. */
+let approvalFailures = 0;
 /** Events the next turn streams after the server names the chat. */
 let scripted: unknown[] = [];
 /** Lets a turn scripted with `{ type: "wait" }` go on. */
@@ -94,6 +96,10 @@ stubSidecarApi({
     }
     const approval = path.match(/^\/api\/chat\/approvals\/([^/]+)$/);
     if (approval) {
+      if (approvalFailures > 0) {
+        approvalFailures -= 1;
+        return Response.json({ error: "not found" }, { status: 404 });
+      }
       answered.push(decodeURIComponent(approval[1]!));
       return json({ ok: true });
     }
@@ -154,6 +160,7 @@ afterEach(() => {
   deleted = [];
   refuseDelete = null;
   answered = [];
+  approvalFailures = 0;
   scripted = [
     { type: "delta", text: "ok" },
     { type: "done", finishReason: "stop" },
@@ -485,6 +492,37 @@ describe("ChatTabs", () => {
       pressA();
       return answered.includes("call-1");
     }, "the approval to be answered once its tab is on screen");
+  });
+
+  it("asks again when an answer doesn't reach the server", async () => {
+    approvalFailures = 1;
+    scripted = [
+      {
+        type: "tool_approval_request",
+        id: "call-1",
+        toolId: "mcp:server-uuid:search_pages",
+        name: "search_pages",
+        server: "Notion",
+        args: { query: "roadmap" },
+      },
+      { type: "hang" },
+    ];
+    const { host } = await mount();
+    const approve = () =>
+      Array.from(host.querySelectorAll("button")).find((b) => b.textContent?.startsWith("Approve"));
+    await say(host, "pull the notion doc");
+    await waitFor(() => approve() !== undefined, "the approval bar");
+
+    approve()!.click();
+    await waitFor(
+      () => host.textContent?.includes("Couldn't send your answer for search_pages") ?? false,
+      "the failure to be shown",
+    );
+    expect(answered).toEqual([]);
+
+    approve()!.click();
+    await waitFor(() => answered.includes("call-1"), "the second answer to arrive");
+    await waitFor(() => approve() === undefined, "the bar to close");
   });
 
   it("opens a requested chat and tells the host it did", async () => {

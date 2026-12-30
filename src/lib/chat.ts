@@ -138,7 +138,7 @@ export interface ChatEvent {
    * assistant says it is making the call, null when it gave no reason.
    */
   reason?: string | null;
-  /** `tool_approval_request`: the tool call id to approve or deny. */
+  /** `tool_approval_request`: what the answer names. Not always the `tool_call` event's id. */
   id?: string;
   /** `tool_approval_request`: the tool's registry id, for a standing "always allow". */
   toolId?: string;
@@ -249,7 +249,7 @@ export async function respondToToolApproval(toolCallId: string, approved: boolea
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ approved }),
   });
-  if (!res.ok) throw new Error(`approval failed: ${res.status}`);
+  await ensureOk(res, "approval");
 }
 
 /**
