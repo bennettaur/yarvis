@@ -1,8 +1,5 @@
 [advisories]
-# RUSTSEC-2026-0724 lets another program on the same Linux machine cut the app
-# off from D-Bus, with a message whose header zbus 5 can't read. It exposes no
-# data. Tauri's notification, opener and single-instance plugins need zbus 5,
-# whose first fixed release is 5.19.1 (z-galaxy/zbus#2264). RustSec lists only
-# 6.9 and later as patched. Drop this once Cargo.lock has zbus 5.19.1 or later
-# and RustSec lists it as patched.
-ignore = ["RUSTSEC-2026-0724"]
+# Advisories accepted for the Tauri app, each with the reason and when to drop
+# it. With no `deny` set, cargo audit fails on vulnerabilities and only warns on
+# informational advisories.
+ignore = []
