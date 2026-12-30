@@ -440,6 +440,14 @@ body {
 }
 
 /*
+ * Dialogs mounted beside the shell don't inherit its `text-zinc-100`. Without
+ * this, their fields and buttons fall back to the browser's black.
+ */
+body {
+  color: var(--color-zinc-100);
+}
+
+/*
  * Syntax colors for the code views (see `src/lib/highlight.ts`).
  *
  * Foregrounds only: a diff row's background is what marks it added or deleted,
