@@ -37,7 +37,7 @@ portable-pty = "0.9"
 process-wrap = { version = "11", features = ["tokio1", "process-group"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
-rand = "0.9"
+rand = "0.10"
 # Credential screening's and memory ingest's patterns; no lookaround, so
 # linear time.
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl", "unicode-case"] }
