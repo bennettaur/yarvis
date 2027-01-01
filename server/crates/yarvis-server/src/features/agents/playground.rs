@@ -157,7 +157,7 @@ async fn try_decision(State(state): State<AppState>, body: Bytes) -> Reply {
                 specialist.prompt,
                 b.input,
                 options,
-                specialist_worst_first(&b.specialist),
+                specialist_worst_first(&specialist.name),
             )
         }
         TryBody::Instructions(b) => (b.instructions, b.input, b.options, &[][..]),

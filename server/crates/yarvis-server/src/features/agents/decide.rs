@@ -88,8 +88,9 @@ pub struct AskDecision<'a> {
     pub input: &'a str,
     pub options: &'a [DecisionOption],
     /// Options that can be true together, worst first. A System One or Gemini
-    /// Decision model that is sure of two or more of them picks the worst.
-    /// Empty when only one option can be right.
+    /// Decision model that is sure of two or more of them picks the worst,
+    /// even when it is sure of another option too. Empty when only one option
+    /// can be right.
     pub worst_first: &'a [&'a str],
     pub cancel: CancellationToken,
 }
@@ -198,7 +199,7 @@ pub fn specialist_options(
 
 /// The named specialist's [`AskDecision::worst_first`].
 pub fn specialist_worst_first(name: &str) -> &'static [&'static str] {
-    if name == page_check::SPECIALIST {
+    if name.eq_ignore_ascii_case(page_check::SPECIALIST) {
         page_check::FLAGS_WORST_FIRST
     } else {
         &[]
@@ -295,11 +296,11 @@ fn system_one_choice(
                 .iter()
                 .filter(|v| probabilities.get(*v).copied().unwrap_or(0.0) >= SYSTEM_ONE_CONFIDENCE)
                 .collect();
-            let overlapping: Vec<&String> = worst_first
+            let confident_worst_first: Vec<&String> = worst_first
                 .iter()
                 .filter(|v| confident.contains(v))
                 .collect();
-            let pick = match (&confident[..], &overlapping[..]) {
+            let pick = match (&confident[..], &confident_worst_first[..]) {
                 ([only], _) => Some(*only),
                 (_, [worst, _, ..]) => Some(*worst),
                 _ => None,

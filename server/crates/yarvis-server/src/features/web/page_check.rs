@@ -12,6 +12,7 @@ use crate::features::agents::decide::{Judged, MAX_INPUT_CHARS, decision_model_co
 
 pub const SPECIALIST: &str = "web-page-check";
 /// A page can be both, and `malicious` has the warning that covers both.
+/// The same ranking as [`PageVerdict`].
 pub const FLAGS_WORST_FIRST: &[&str] = &["malicious", "injection"];
 
 /// Page text per question. The rest of the input's room is for the lines that

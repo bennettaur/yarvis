@@ -1743,7 +1743,7 @@ mod decision_playground {
         let app = App::new("systemone").await;
         app.decision_model_with(json!({})).await;
         app.probabilities(json!({ "clean": 0.1, "injection": 0.95, "malicious": 0.85 }));
-        let body = json!({ "specialist": "web-page-check", "input": "x" });
+        let body = json!({ "specialist": "Web-Page-Check", "input": "x" });
         let (status, answer) = try_decision(&app, body).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["choice"], "malicious");
