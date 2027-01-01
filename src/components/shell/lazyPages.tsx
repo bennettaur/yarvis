@@ -60,7 +60,6 @@ export const AgentFieldPanel = lazyPage(() => import("../field/AgentFieldPanel")
 export const AlarmsPanel = lazyPage(() => import("../AlarmsPanel"));
 export const AutomationsPanel = lazyPage(() => import("../AutomationsPanel"));
 export const CalendarView = lazyPage(() => import("../calendar/CalendarView"));
-export const Dashboard = lazyPage(() => import("../Dashboard"));
 export const FactoryPanel = lazyPage(() => import("../factory/FactoryPanel"));
 export const IssuesPanel = lazyPage(() => import("../IssuesPanel"));
 export const MemoryPanel = lazyPage(() => import("../MemoryPanel"));
@@ -75,7 +74,6 @@ export const PAGES = [
   AlarmsPanel,
   AutomationsPanel,
   CalendarView,
-  Dashboard,
   FactoryPanel,
   IssuesPanel,
   MemoryPanel,

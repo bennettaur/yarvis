@@ -17,7 +17,7 @@ natively, and lists what in the API gets in its way.
 The app is laid out like the web UI: a sidebar with every page in the
 web's order (Chat, Omni, Terminal, Workspaces, Tasks, PRs, Review,
 Reflect, Issues, Memory, Calendar, Alarms, Automations, Sessions, Heads down,
-Factory, Voice and Agent Field), Dashboard and Settings at the bottom, and the
+Factory, Voice and Agent Field), Settings at the bottom, and the
 attention bar on the right, opened from the toolbar bell.
 `AppModel.restore()` signs back in once, at launch: `savedSignInToRestore`
 returns nothing while a client exists, and `connect` stops the old
@@ -59,7 +59,7 @@ Native:
   `$index`, `$bindItem` and `$computed` resolve to nothing, as they do
   on the web outside `repeat`. The layout widgets, the four calendar
   views, Tasks, Memory, PullRequests, Sessions, Alarms, Settings (the
-  Dashboard view), Chat, WorkspaceList and Workspace are native, the
+  system status), Chat, WorkspaceList and Workspace are native, the
   page-backed ones reusing the page's view; the one-PR widgets and
   Terminal point at the web UI.
 - Terminals: tabs and split panes in SwiftTerm, with a layout kept per
@@ -337,7 +337,7 @@ Native:
   card and `ToolApprovalBar` over it as cards; which items get one and where
   they go is `FieldPrompts.swift` in `YarvisClient`, the web's
   `promptLayout.ts` ported.
-- Dashboard: the System card from `/health`, `/api/status` and
+- Omni's Settings widget: the System card from `/health`, `/api/status` and
   `/api/db/health`, polled every 5 seconds while it shows, with a
   spinner until the first read answers.
 - Settings: every web tab, plus devices, pairing tokens and the account.

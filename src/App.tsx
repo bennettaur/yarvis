@@ -27,7 +27,6 @@ import {
   AlarmsPanel,
   AutomationsPanel,
   CalendarView,
-  Dashboard,
   FactoryPanel,
   IssuesPanel,
   MemoryPanel,
@@ -38,7 +37,7 @@ import {
   SettingsPanel,
   VoicePanel,
 } from "./components/shell/lazyPages";
-import { ACTIVE_TAB_KEY, type Tab, tabLabel } from "./components/shell/nav";
+import { ACTIVE_TAB_KEY, savedTab, type Tab, tabLabel } from "./components/shell/nav";
 import { isQuickSwitchShortcut } from "./components/shell/shortcuts";
 import {
   attentionSurfaceOf,
@@ -85,10 +84,7 @@ import { useWip } from "./lib/useWip";
 import type { WipItem } from "./lib/wip";
 
 export default function App() {
-  const [tab, setTab] = useState<Tab>(() => {
-    const saved = localStorage.getItem(ACTIVE_TAB_KEY) as Tab | null;
-    return saved ?? "chat";
-  });
+  const [tab, setTab] = useState<Tab>(savedTab);
   // Drives the nav badge; AlarmTakeover owns the full-screen overlay itself.
   const ringingAlarms = useRingingAlarms();
 
@@ -651,7 +647,6 @@ export default function App() {
                 />
               )}
               {tab === "voice" && <VoicePanel />}
-              {tab === "dashboard" && <Dashboard />}
               {tab === "settings" && (
                 <SettingsPanel
                   requestedTab={requestedSettingsTab}

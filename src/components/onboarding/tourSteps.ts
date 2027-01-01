@@ -101,11 +101,6 @@ export const TOUR_STEPS: TourStep[] = [
     body: "A chat overlay you can summon over any page. It sees what you're looking at, so you can ask about it directly.",
   },
   {
-    tab: "dashboard",
-    title: "Dashboard",
-    body: "Read-only status: whether the database is reachable and which providers have keys. Check here first when something isn't working.",
-  },
-  {
     tab: "settings",
     title: "Settings",
     body: "Credentials, LLM providers, MCP servers, repositories, voice and the rest. Everything the setup guide did can be changed here.",

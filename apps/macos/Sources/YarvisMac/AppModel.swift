@@ -3,13 +3,13 @@ import Foundation
 import Observation
 import YarvisClient
 
-/// The pages in the sidebar, in the web UI's nav order. Dashboard and
-/// Settings sit in their own group at the bottom, as in the web UI's rail.
+/// The pages in the sidebar, in the web UI's nav order. Settings
+/// sits in its own group at the bottom, as in the web UI's rail.
 enum Section: String, Hashable, CaseIterable {
     // Declaration order is the Cmd-Shift-] / Cmd-Shift-[ cycle order.
     case chat, omni, terminal, workspaces, tasks, prs, review, reflect, issues, memory, calendar, alarms, jobs, sessions
     case headsDown = "heads-down"
-    case factory, voice, field, dashboard, settings
+    case factory, voice, field, settings
 
     static let top: [Section] = [
         .chat,
@@ -33,7 +33,7 @@ enum Section: String, Hashable, CaseIterable {
     ]
 
     /// Below `top` in the sidebar, as the web UI pins them to the rail's foot.
-    static let pinned: [Section] = [.dashboard, .settings]
+    static let pinned: [Section] = [.settings]
 
     /// The pages Cmd-1 to Cmd-9 open, in order.
     static let digitPages: [Section] = digitShortcutPageIds(top.map(\.rawValue)).compactMap(Section.init(rawValue:))
@@ -56,7 +56,6 @@ enum Section: String, Hashable, CaseIterable {
         case .jobs: return "Automations"
         case .headsDown: return "Heads down"
         case .factory: return "Factory"
-        case .dashboard: return "Dashboard"
         case .field: return "Agent Field"
         case .voice: return "Voice"
         case .settings: return "Settings"
@@ -81,7 +80,6 @@ enum Section: String, Hashable, CaseIterable {
         case .jobs: return "timer"
         case .headsDown: return "scope"
         case .factory: return "hammer"
-        case .dashboard: return "gauge.with.dots.needle.50percent"
         case .field: return "sparkles"
         case .voice: return "waveform"
         case .settings: return "gearshape"

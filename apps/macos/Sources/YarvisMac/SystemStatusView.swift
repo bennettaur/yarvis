@@ -1,12 +1,12 @@
 import SwiftUI
 import YarvisClient
 
-/// The Dashboard page: read-only system status, read every 5 seconds while
-/// it shows. Configuration lives in Settings.
-struct DashboardView: View {
+/// Omni's Settings widget: read-only system status, read every 5 seconds
+/// while it shows. Configuration lives in Settings.
+struct SystemStatusView: View {
     let client: YarvisClient
     @State private var system = SystemStatus()
-    /// False until the first read answers, so the page doesn't show a row of
+    /// False until the first read answers, so the widget doesn't show a row of
     /// grey dots and "unknown" as if they were the answer.
     @State private var loaded = false
 

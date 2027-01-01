@@ -179,8 +179,9 @@ item at a time, and wait for them to say they've done each:
 2. **An LLM provider key**, on the same Credentials tab: Anthropic, Gemini or Cerebras. Or
    AWS credentials for Bedrock, or a custom provider under **Settings → LLM
    Providers**. Ask which they have. Don't ask for the key itself.
-3. **Check it works**: the **Dashboard** shows Database reachable and the
-   provider's dot lit. Then **Chat** (Cmd+1): pick the provider and model, and
+3. **Check it works**: the setup guide's **Check it works** step (open the guide
+   from the **Help** button) shows the database reachable and the provider's dot
+   green. Then **Chat** (Cmd+1): pick the provider and model, and
    send a message.
 
 ## 8. Optional features

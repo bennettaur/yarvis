@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
-import { mountForInteraction } from "../../test/render";
+import { mountForInteraction, waitFor } from "../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../test/sidecarApi";
 import OmniView from "./OmniView";
 
@@ -10,6 +10,13 @@ const json = (body: unknown) =>
   });
 
 stubSidecarApi({
+  getHealth: async () => ({ status: "ok", service: "yarvis", uptimeSeconds: 1 }) as never,
+  getStatus: async () => ({
+    service: "yarvis",
+    databaseConfigured: true,
+    providers: { anthropic: true, gemini: false, cerebras: false, huggingface: false },
+  }),
+  getDbHealth: async () => ({ configured: true, reachable: true }),
   sidecarFetch: async (path: string) => {
     if (path.startsWith("/api/chat/providers"))
       return json([
@@ -60,5 +67,20 @@ describe("OmniView builder thread", () => {
       (turn) => turn.textContent,
     );
     expect(turns).toEqual(["userBuild me a focus board", "assistantHere's a focus board"]);
+  });
+});
+
+describe("OmniView Settings widget", () => {
+  it("shows the system status", async () => {
+    localStorage.setItem(
+      "yarvis.omni.spec",
+      JSON.stringify({
+        root: "status",
+        elements: { status: { type: "Settings", props: {}, children: [] } },
+      }),
+    );
+    const host = await mount();
+    await waitFor(() => host.textContent?.includes("Databasereachable") ?? false);
+    expect(host.querySelector('[role="img"][aria-label="Key set"]')).not.toBeNull();
   });
 });

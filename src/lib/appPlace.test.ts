@@ -22,6 +22,10 @@ describe("parseAppPlace", () => {
     expect(parseAppPlace("yarvis://tab/prs/")).toEqual({ kind: "tab", tab: "prs" });
   });
 
+  it("sends a link to the removed Dashboard page to Settings", () => {
+    expect(parseAppPlace("yarvis://tab/dashboard")).toEqual({ kind: "tab", tab: "settings" });
+  });
+
   it("reads the two guides", () => {
     expect(parseAppPlace("yarvis://setup")).toEqual({ kind: "setup" });
     expect(parseAppPlace("yarvis://tour")).toEqual({ kind: "tour" });

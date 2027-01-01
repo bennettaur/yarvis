@@ -191,7 +191,7 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
     }
 }
 
-@Suite struct DashboardTests {
+@Suite struct SystemStatusTests {
     @Test func readsHealthStatusAndDatabase() async {
         let (c, _) = stub { req, _ in
             switch req.url?.path {

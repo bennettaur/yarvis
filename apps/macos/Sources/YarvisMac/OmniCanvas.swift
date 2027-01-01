@@ -174,9 +174,9 @@ private struct OmniWidget: View {
             OmniPrsWidget()
         case "Sessions":
             if let sessions = app.sessions { SessionsView(model: sessions) }
-        // The web's Settings widget is the Dashboard's system status, not the Settings page.
+        // The web's Settings widget is the system status, not the Settings page.
         case "Settings":
-            if let client = app.client { DashboardView(client: client) }
+            if let client = app.client { SystemStatusView(client: client) }
         case "Calendar", "CalendarWeek", "CalendarMonth", "CalendarDay":
             if let calendar = model.calendar(key, element) { CalendarView(model: calendar, showsModePicker: false) }
         case "Alarms":

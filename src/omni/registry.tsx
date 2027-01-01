@@ -5,7 +5,6 @@ import ChatPanel from "../components/ChatPanel";
 import DayTimeline from "../components/calendar/DayTimeline";
 import MonthView from "../components/calendar/MonthView";
 import WeekView from "../components/calendar/WeekView";
-import Dashboard from "../components/Dashboard";
 import MemoryPanel from "../components/MemoryPanel";
 import PrsPanel from "../components/PrsPanel";
 import PrChecks from "../components/pr/PrChecks";
@@ -13,6 +12,7 @@ import PrDescription from "../components/pr/PrDescription";
 import PrFileDiffs from "../components/pr/PrFileDiffs";
 import PrFileList from "../components/pr/PrFileList";
 import SessionsPanel from "../components/SessionsPanel";
+import SystemStatus from "../components/SystemStatus";
 import TerminalTabs from "../components/shell/terminalTabs/TerminalTabs";
 import TasksPanel from "../components/TasksPanel";
 import WorkspaceListWidget from "../components/workspaces/WorkspaceListWidget";
@@ -159,7 +159,7 @@ const { registry } = defineRegistry(catalog, {
     ),
     Settings: ({ props }) => (
       <WidgetFrame title={props.title ?? "Settings"} name="Settings" height={props.height}>
-        <Dashboard />
+        <SystemStatus />
       </WidgetFrame>
     ),
     Chat: ({ props }) => (

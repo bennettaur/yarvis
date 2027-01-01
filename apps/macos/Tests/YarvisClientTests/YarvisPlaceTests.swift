@@ -14,6 +14,10 @@ import Testing
         #expect(YarvisPlace("yarvis://artifact/\(uuid)") == .artifact(id: uuid.lowercased()))
     }
 
+    @Test func sendsALinkToTheRemovedDashboardToSettings() {
+        #expect(YarvisPlace("yarvis://tab/dashboard") == .settings(nil))
+    }
+
     @Test func leavesAnythingElseInert() {
         for bad in ["https://example.com", "yarvis://", "yarvis://tab", "yarvis://tab/prs/extra", "yarvis://setup/x",
                     "yarvis://workspace/not-a-uuid", "yarvis://artifact/", "yarvis://unknown/thing", "yarvis://tab//"] {

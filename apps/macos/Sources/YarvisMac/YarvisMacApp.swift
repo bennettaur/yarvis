@@ -87,8 +87,8 @@ struct MainView: View {
     var body: some View {
         @Bindable var app = app
         NavigationSplitView {
-            // Dashboard and Settings are rows of the same list, so arrow keys
-            // and the selection highlight reach them too.
+            // Settings is a row of the same list, so arrow keys and the
+            // selection highlight reach it too.
             List(selection: Binding($app.section)) {
                 SwiftUI.Section {
                     let waiting = attentionWaitingByPage(app.attention?.items ?? [])
@@ -149,7 +149,6 @@ struct MainView: View {
         case .tasks: if let tasks = app.tasks { TasksView(model: tasks) }
         case .sessions: if let sessions = app.sessions { SessionsView(model: sessions) }
         case .jobs: if let automations = app.automations { AutomationsView(model: automations) }
-        case .dashboard: if let client = app.client { DashboardView(client: client) }
         case .settings: if let settings = app.settings { SettingsView(model: settings) }
         case .headsDown: if let headsDown = app.headsDown { HeadsDownView(model: headsDown) }
         case .factory: if let factory = app.factory { FactoryView(model: factory) }
@@ -331,7 +330,6 @@ struct AppCommands: Commands {
                     Button(page.title) { inMainWindow { app.section = page } }
                 }
             }
-            Button(Section.dashboard.title) { inMainWindow { app.section = .dashboard } }
             Divider()
             Button("Next Page") { inMainWindow { app.cycleSection(by: 1) } }
                 .keyboardShortcut("]", modifiers: [.command, .shift])

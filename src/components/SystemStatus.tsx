@@ -23,10 +23,10 @@ function Row({ label, value }: { label: string; value: React.ReactNode }) {
 }
 
 /**
- * Read-only system status. Configuration (secrets, custom providers) lives in
- * the Settings tab.
+ * Read-only system status, shown by Omni's Settings widget. Configuration
+ * (secrets, custom providers) lives in the Settings tab.
  */
-export default function Dashboard() {
+export default function SystemStatus() {
   const [health, setHealth] = useState<Health>("checking");
   const [status, setStatusState] = useState<StatusResponse | null>(null);
   const [db, setDb] = useState<DbHealthResponse | null>(null);
