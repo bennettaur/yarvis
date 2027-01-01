@@ -82,7 +82,7 @@ One entry in `claims` for every `C` id, copied exactly.
 `gaps`: unfinished work no claim covers, at most 8, most severe first. A
 problem you already marked a claim `partial`, `missing` or `contradicted` for
 is not a gap: that claim's evidence says what is missing. Neither is a
-behaviour no claim covers.
+behaviour no claim covers, though documentation it lacks or made wrong is.
 
 - A TODO, FIXME, stub, placeholder or empty error path this PR added on the
   main path.
@@ -92,18 +92,27 @@ behaviour no claim covers.
   sample config or a tool description that still gives the old behaviour,
   name, default or limit. Grep the docs for what the PR renamed, removed or
   changed. Cite the changed line, and name the doc and its wrong sentence in
-  `detail`. Docs that were already wrong, or only say less than they could,
-  are not gaps.
+  `detail`. Docs that were already wrong are not gaps.
+- Documentation this change should have added: the PR adds something people use
+  or set up, such as a feature, command, setting or endpoint, and the repo's
+  docs cover others of its kind but not this one. Grep the docs in the
+  checkout for the new thing's own name, and for what a user would call it, to
+  show it is missing, then for a sibling's name to show its kind is covered.
+  Cite the changed line that adds it, and name the page and the sibling in
+  `detail`. A changelog people write by hand counts too, but not one a release
+  tool writes. Internal code isn't a gap, nor is a kind of thing these docs
+  don't cover, nor a page that covers it in less detail than it could.
 
 Each gap is a finding, as described below. Its `severity` is `high` for a
 broken main path, `medium` for a gap to close before merge and `low` for the
-rest.
+rest. Missing documentation is `low`, or `medium` when the feature fails until
+someone does a step that only the docs would tell them, such as setting a key.
 
 <!-- yarvis-review:findings -->
 
-Only what the PR says against what it does. Tests, performance, complexity,
-code comments, observability and code quality have their own checks; don't
-report them here.
+Only what the PR says against what it does, and the gaps above. Tests,
+performance, complexity, code comments, observability and code quality have
+their own checks; don't report them here.
 
 A comment, a name or the description saying a claim is done is not evidence.
 Only the code is.
