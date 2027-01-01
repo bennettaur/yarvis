@@ -187,6 +187,7 @@ struct FakeDeps {
     /// When set, loading the PR waits on it, holding a refresh open.
     load_gate: Arc<Mutex<Option<Gate>>>,
     setup_script: Arc<Mutex<Option<String>>>,
+    git_panics: Arc<Mutex<bool>>,
 }
 
 #[async_trait]
@@ -218,6 +219,8 @@ impl ReviewDeps for FakeDeps {
     }
 
     fn git(&self, _options: &ReviewGitOptions) -> ReviewGit {
+        let panics = *self.git_panics.lock().unwrap();
+        assert!(!panics, "a fake panic");
         review_git(&ReviewGitOptions {
             allow_file_protocol: true,
             ..ReviewGitOptions::default()
@@ -243,6 +246,7 @@ struct Env {
     runner: Arc<Mutex<Runner>>,
     load_gate: Arc<Mutex<Option<Gate>>>,
     setup_script: Arc<Mutex<Option<String>>>,
+    git_panics: Arc<Mutex<bool>>,
 }
 
 struct ReadyPr {
@@ -279,6 +283,7 @@ impl Env {
         let runner = Arc::new(Mutex::new(Runner::default()));
         let load_gate = Arc::new(Mutex::new(None));
         let setup_script = Arc::new(Mutex::new(Some("true".to_string())));
+        let git_panics = Arc::new(Mutex::new(false));
         let mut env = Self {
             api: Api::new().await,
             root,
@@ -289,6 +294,7 @@ impl Env {
             runner,
             load_gate,
             setup_script,
+            git_panics,
         };
         env.write_answers(&plan(), &findings());
         let program = env.fake_claude();
@@ -298,6 +304,7 @@ impl Env {
                 remote_url: env.remote.url.clone(),
                 load_gate: env.load_gate.clone(),
                 setup_script: env.setup_script.clone(),
+                git_panics: env.git_panics.clone(),
             }))
             .with_mutation_deps(MutationTestingDeps {
                 run: RunDeps {
@@ -974,6 +981,197 @@ mod a_pass {
                 .0,
             StatusCode::CONFLICT
         );
+    }
+
+    #[tokio::test]
+    async fn answers_before_copying_and_can_be_cancelled_while_copying() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let copying = Gate::new();
+        env.mutation_deps().copy.cp = Some(Arc::new({
+            let copying = copying.clone();
+            move |args| {
+                let copying = copying.clone();
+                Box::pin(async move {
+                    std::fs::create_dir(args.last().unwrap()).unwrap();
+                    copying.open();
+                    std::future::pending().await
+                })
+            }
+        }));
+
+        let started = tokio::time::timeout(
+            Duration::from_secs(10),
+            env.start(&p.base, &p.head_sha, json!({})),
+        );
+        let (status, body) = started.await.expect("an answer before the copy is made");
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        copying.wait().await;
+        assert_eq!(env.copies_in(&p.ws).len(), 1);
+        // Nothing may move the checkout while it is copied.
+        let (status, _) = env.call("POST", &format!("{}/refresh", p.base), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = env
+            .call("POST", &format!("{}/mutation-testing/cancel", p.base), None)
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "cancelled");
+        assert_eq!(row["error"], Value::Null);
+        assert!(env.copies_in(&p.ws).is_empty());
+
+        // The PR is free again.
+        env.mutation_deps().copy.cp = None;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "succeeded", "{row}");
+    }
+
+    #[tokio::test]
+    async fn records_a_failed_copy_and_frees_the_pr_when_the_client_leaves() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let copying = Gate::new();
+        let gate = Gate::new();
+        env.mutation_deps().copy.cp = Some(Arc::new({
+            let (copying, gate) = (copying.clone(), gate.clone());
+            move |_| {
+                let (copying, gate) = (copying.clone(), gate.clone());
+                Box::pin(async move {
+                    copying.open();
+                    gate.wait().await;
+                    Err("disk full".into())
+                })
+            }
+        }));
+
+        // Dropped as soon as the copy is under way, as a closed connection drops it.
+        tokio::select! {
+            biased;
+            () = copying.wait() => {}
+            () = async {
+                let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+                assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+                std::future::pending().await
+            } => {}
+        }
+        gate.open();
+
+        let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM mutation_runs")
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+        let row = env.finished(&id.to_string()).await;
+        assert_eq!(row["status"], "failed");
+        assert!(
+            row["error"].as_str().unwrap().contains("disk full"),
+            "{row}"
+        );
+
+        env.mutation_deps().copy.cp = None;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "succeeded", "{row}");
+    }
+
+    #[tokio::test]
+    async fn finishes_the_pass_when_the_client_leaves_before_it_is_recorded() {
+        let env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let progress = &env.api.state.review_workspaces.progress;
+        tokio::select! {
+            biased;
+            () = async {
+                while !progress.is_running(&p.pr) {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+            (status, body) = env.start(&p.base, &p.head_sha, json!({})) => {
+                panic!("answered before the request was dropped: {status} {body}")
+            }
+        }
+
+        env.until("the pass to be recorded", || async {
+            env.pass_count().await == 1
+        })
+        .await;
+        let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM mutation_runs")
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+        let row = env.finished(&id.to_string()).await;
+        assert_eq!(row["status"], "succeeded", "{row}");
+    }
+
+    #[tokio::test]
+    async fn frees_the_pr_when_preparing_the_pass_panics() {
+        let env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        *env.git_panics.lock().unwrap() = true;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(env.pass_count().await, 0);
+
+        *env.git_panics.lock().unwrap() = false;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        env.finished(&run_id(&body)).await;
+    }
+
+    #[tokio::test]
+    async fn fails_the_pass_and_ends_its_processes_when_running_the_tests_panics() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let panicked = Arc::new(Mutex::new(false));
+        let killed_after = Arc::new(Mutex::new(false));
+        let exec = &mut env.mutation_deps().exec;
+        exec.runner = Some(Arc::new({
+            let panicked = panicked.clone();
+            move |_| {
+                *panicked.lock().unwrap() = true;
+                Box::pin(async { panic!("a fake runner's panic") })
+            }
+        }));
+        exec.kill_strays = Some(Arc::new({
+            let killed_after = killed_after.clone();
+            move |_, _| {
+                if *panicked.lock().unwrap() {
+                    *killed_after.lock().unwrap() = true;
+                }
+                Box::pin(async { Vec::new() })
+            }
+        }));
+        let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "failed");
+        assert!(
+            row["error"]
+                .as_str()
+                .unwrap()
+                .contains("Yarvis hit an error"),
+            "{row}"
+        );
+        assert!(*killed_after.lock().unwrap());
+        assert!(env.copies_in(&p.ws).is_empty());
+    }
+
+    #[tokio::test]
+    async fn fails_the_pass_when_a_step_outside_the_tests_panics() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        env.mutation_deps().exec.make_temp_dir = Some(Arc::new(|| panic!("a fake panic")));
+        let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "failed");
+        assert!(env.copies_in(&p.ws).is_empty());
     }
 
     #[tokio::test]
