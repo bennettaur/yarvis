@@ -120,18 +120,11 @@ final class ReviewAnnotationStore {
 
     func submitComment(_ pr: any PrProviderSource, path: String, target: CommentTarget, body: String) async throws {
         if let refusal = pr.reviewRefusal { throw ReviewRefused(errorDescription: refusal) }
-        // Without the commit, the line could mean something else on the newest one.
-        guard let seen = target.seen, seen.headSha != nil else {
-            throw ReviewRefused(errorDescription: "The commit of this diff isn't known, so the comment could land on "
-                + "the wrong line. Copy it, reload the diff, then post it.")
-        }
-        let comment = NewPrComment(path: path, line: target.line, body: body, side: target.side,
-                                   startLine: target.startLine)
-        let result = try await pr.client.postPrComment(pr.ref, comment, seen: seen)
+        let result = try await postLineComment(client: pr.client, ref: pr.ref, path: path, target: target, body: body)
         pr.invalidateLastReview()
         if result.placement == .file {
             movedToFile[path] = target
-        } else if seen.headSha == pr.seen.headSha {
+        } else if target.seen?.headSha == pr.seen.headSha {
             // A comment on an older commit has no line to wait under in the newer one.
             posted[path, default: []].append(PostedLineComment(id: nextId, target: target, body: body))
             nextId += 1

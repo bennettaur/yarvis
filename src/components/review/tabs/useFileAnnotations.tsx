@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { usePrDetail } from "../../../lib/pr/cache";
 import { toFileLines } from "../../../lib/pr/expand";
-import type { PrRef, SeenCommits } from "../../../lib/pr/types";
+import type { PrRef } from "../../../lib/pr/types";
+import type { ReviewFileContent, ReviewWorkspacePr } from "../../../lib/reviewWorkspaces/api";
+import { seenAtHead } from "../../../lib/reviewWorkspaces/sinceReview";
 import InsightBlock from "../../pr/InsightCards";
 import { LineCommentBlock, useLineComments } from "../../pr/LineComments";
 import type { ThreadActions } from "../../pr/useThreadActions";
@@ -32,22 +34,24 @@ export interface FileAnnotations {
  */
 export function useFileAnnotations({
   prRef,
+  pr,
   path,
-  headContent,
-  headSha,
+  head,
   canComment,
-  seen,
 }: {
   prRef: PrRef;
+  pr: Pick<ReviewWorkspacePr, "headSha" | "baseSha" | "mergeBaseSha">;
   path: string;
-  /** The head's text, sent with a question so the agent sees what the reader sees. */
-  headContent: string;
-  headSha: string;
+  /** The head's file as read, or null while it loads or when there is none. */
+  head: Pick<ReviewFileContent, "content" | "sha"> | null;
   /** Providers take line comments only on files the PR changes. */
   canComment: boolean;
-  /** The commits `headContent` was read at, recorded as where the user reviewed when they comment. */
-  seen?: SeenCommits;
 }): FileAnnotations {
+  // Sent with a question, so the agent sees what the reader sees.
+  const headContent = head?.content ?? "";
+  // The commit the text was read at: the checkout can move while a read runs.
+  const seen = seenAtHead(pr, head?.sha);
+  const headSha = seen.headSha ?? "";
   const detail = usePrDetail(prRef);
   const { inline, outdated } = useMemo(
     () => splitThreads(detail.data?.reviewThreads ?? [], path),

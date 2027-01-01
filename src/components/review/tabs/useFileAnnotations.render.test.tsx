@@ -1,7 +1,7 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
-import { act, createElement, Fragment } from "react";
+import { act, createElement, Fragment, useState } from "react";
 import { prDetailKey } from "../../../lib/pr/cache";
-import type { PrDetail, PrRef } from "../../../lib/pr/types";
+import type { PrDetail, PrRef, SeenCommits } from "../../../lib/pr/types";
 import { primeCache } from "../../../lib/resourceCache";
 import { resetPrApi, stubPrApi } from "../../../test/prApi";
 import { mountForInteraction, typeInto, waitFor } from "../../../test/render";
@@ -11,12 +11,18 @@ import { type FileAnnotations, useFileAnnotations } from "./useFileAnnotations";
 const ref: PrRef = { provider: "github", owner: "acme", repo: "widgets", number: 7 };
 let latest: FileAnnotations | null = null;
 
+const FILE = { content: "one\ntwo\nthree\n", sha: "h" };
+let showFile: (file: typeof FILE) => void = () => {};
+
 function Harness({ canComment }: { canComment: boolean }) {
+  const [head, setHead] = useState(FILE);
+  showFile = setHead;
   latest = useFileAnnotations({
     prRef: ref,
+    // The checkout is already past the commit the file was read at.
+    pr: { headSha: "checkout", baseSha: "base", mergeBaseSha: "merge" },
     path: "src/a.ts",
-    headContent: "one\ntwo\nthree\n",
-    headSha: "h",
+    head,
     canComment,
   });
   // Rendered in place of the editor's view zones, so a test can use the composer.
@@ -73,7 +79,7 @@ describe("useFileAnnotations.onLineAction", () => {
     expect(latest?.notice).toBe("Questions are asked about the new version of the file.");
   });
 
-  it("asks a question at the tab's commit, and shows why it was refused", async () => {
+  it("asks a question at the commit its lines were picked at, and shows why it was refused", async () => {
     let asked: Record<string, unknown> | null = null;
     stubSidecarApi({
       sidecarFetch: async (path: string, init?: RequestInit) => {
@@ -87,6 +93,7 @@ describe("useFileAnnotations.onLineAction", () => {
       latest?.onLineAction({ kind: "ask", side: "RIGHT", startLine: 2, endLine: 3 }),
     );
     await waitFor(() => host?.querySelector("textarea") != null, "the question box");
+    await act(async () => showFile({ content: "zero\none\ntwo\nthree\n", sha: "newer" }));
     typeInto(host?.querySelector("textarea") as HTMLTextAreaElement, "why?");
     const ask = () =>
       Array.from(host?.querySelectorAll("button") ?? []).find(
@@ -98,7 +105,13 @@ describe("useFileAnnotations.onLineAction", () => {
       () => (host?.textContent ?? "").includes("New commits were pushed"),
       "the refusal",
     );
-    expect(asked).toMatchObject({ headSha: "h", startLine: 2, endLine: 3, question: "why?" });
+    expect(asked).toMatchObject({
+      headSha: "h",
+      startLine: 2,
+      endLine: 3,
+      selection: "two\nthree",
+      question: "why?",
+    });
   });
 });
 
@@ -114,6 +127,31 @@ describe("useFileAnnotations comment zones", () => {
     );
     await act(async () => suggest?.click());
     expect(host?.querySelector("textarea")?.value).toBe("```suggestion\ntwo\nthree\n```\n");
+  });
+
+  it("posts a comment at the commit its lines were picked at after a newer file loads", async () => {
+    let sent: SeenCommits | undefined;
+    stubPrApi({
+      postPrComment: async (_ref, _comment, seen) => {
+        sent = seen;
+        return { ok: true, placement: "line" };
+      },
+    });
+    await mount(true);
+    await act(async () =>
+      latest?.onLineAction({ kind: "comment", side: "RIGHT", startLine: 2, endLine: 2 }),
+    );
+    await waitFor(() => host?.querySelector("textarea") != null, "the composer");
+    await act(async () => showFile({ content: "zero\none\ntwo\nthree\n", sha: "newer" }));
+    typeInto(host?.querySelector("textarea") as HTMLTextAreaElement, "about two");
+    const post = () =>
+      Array.from(host?.querySelectorAll("button") ?? []).find(
+        (b) => b.textContent === "Comment" && !b.disabled,
+      );
+    await waitFor(() => post() !== undefined, "the Comment button");
+    post()?.click();
+    await waitFor(() => sent !== undefined, "the comment");
+    expect(sent).toEqual({ headSha: "h" });
   });
 
   it("keeps a zone under the line for the note when GitHub moved the comment onto the file", async () => {

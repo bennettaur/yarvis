@@ -208,6 +208,7 @@ private struct ReviewChangedFileDiff: View {
                 seen = context.pr.pr.seen.at(head: h?.sha)
                 loadError = nil
             }
+            // A newer load has replaced this one, so leave what it shows alone.
             if Task.isCancelled { return }
             guard b?.binary != true, h?.binary != true, b?.tooLarge != true, h?.tooLarge != true else { return show() }
             let oldKey = ReviewCodeReads.fileKey(context, path: basePath, side: .base, file: b)
@@ -312,6 +313,7 @@ struct ReviewFileTab: View {
                 seen = context.pr.pr.seen.at(head: file.sha)
                 loadError = nil
             }
+            // A newer load has replaced this one, so leave what it shows alone.
             if Task.isCancelled { return }
             guard !file.binary, !file.tooLarge else { return show() }
             let key = ReviewCodeReads.fileKey(context, path: path, side: .head, file: file)

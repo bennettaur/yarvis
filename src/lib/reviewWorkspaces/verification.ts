@@ -651,7 +651,7 @@ export function findingCommentBody(
 
 /**
  * A finding as a comment for a coding workspace. It opens with the PR it was
- * raised on, since the workspace can have several and its agent sees only this text.
+ * raised on, since a workspace can have several PRs and its agent sees only this text.
  */
 export function workspaceFindingBody(
   finding: { title: string; detail: string; severity?: Severity },

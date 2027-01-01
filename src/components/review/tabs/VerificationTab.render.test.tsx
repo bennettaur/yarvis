@@ -927,6 +927,48 @@ describe("VerificationTab", () => {
     expect(asked).toMatchObject({ path: "src/a.ts", startLine: 4, headSha: HEAD });
   });
 
+  it("posts the report's comments at the head it read once the workspace has moved on", async () => {
+    const comments: (SeenCommits | undefined)[] = [];
+    const verdicts: (SeenCommits | undefined)[] = [];
+    stubPrApi({
+      postPrComment: async (_ref, _comment, seen) => {
+        comments.push(seen);
+        return { ok: true, placement: "line" };
+      },
+      applyReviewAction: async (_ref, _action, _body, seen) => {
+        verdicts.push(seen);
+      },
+    });
+    stubSidecarApi({ sidecarFetch: async () => new Response(JSON.stringify({ drafts: [] })) });
+    const report: VerificationReport = {
+      ...goodReport,
+      bugs: {
+        status: "issues",
+        findings: [
+          { title: "Long name", detail: "d", severity: "high", path: "src/a.ts", line: 4 },
+        ],
+      },
+    };
+    const moved = { ...ctx, pr: { ...pr, headSha: "f".repeat(40) } };
+    const state = checklist({ items: answered(report), report });
+    // Posting a finding reads the checklist again.
+    reread = state;
+    const host = await mount(state, NO_EVIDENCE, [], moved);
+    primeCache(changedFilesKey(moved.pr) ?? "", {
+      headSha: moved.pr.headSha,
+      mergeBaseSha: "",
+      files: [{ path: "src/a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+    });
+    button(host, "Post to PR")?.click();
+    await waitFor(() => comments.length === 1, "the finding's comment");
+    button(host, "Request changes")?.click();
+    await waitFor(() => button(host, "Request changes (1)") !== undefined, "the drafted comment");
+    button(host, "Request changes (1)")?.click();
+    await waitFor(() => verdicts.length === 1, "the verdict");
+    expect(comments).toEqual([{ headSha: HEAD }, { headSha: HEAD }]);
+    expect(verdicts[0]?.headSha).toBe(moved.pr.headSha);
+  });
+
   it("shows the verdicts saved on the run the report shows, and saves new ones against it", async () => {
     const report: VerificationReport = {
       ...goodReport,

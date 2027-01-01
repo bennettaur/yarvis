@@ -187,10 +187,10 @@ struct ReviewLineCommentBlock: View {
             }
             if let composer {
                 ReviewCommentComposer(
-                    label: composerLabel(composer, shown: shown.headSha),
-                    // The lines are read from the code on screen, which can be newer than the comment's.
-                    suggestion: composer.seen?.headSha != shown.headSha ? nil
-                        : newLineText.flatMap { suggestionText(ref: pr.ref, target: composer, lineText: $0) }
+                    label: composerLabel(composer, shownHead: shown.headSha),
+                    suggestion: newLineText.flatMap {
+                        suggestionText(ref: pr.ref, target: composer, shownHead: shown.headSha, lineText: $0)
+                    }
                 ) { body in
                     try await store.submitComment(pr, path: path, target: composer, body: body)
                 } cancel: {

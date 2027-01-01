@@ -123,10 +123,11 @@ export function useNewLineText(rows: readonly ExpandedRow[]): (line: number) => 
 
 /**
  * Owns one file's comment state, shared by whichever renderer is showing it.
- * `seen` is the head the renderer is showing. A comment keeps the one its lines
- * were picked at, since the renderer can move on while it is written, and it is
- * recorded as where the user reviewed. `newLineText` reads a line of the new file, which
- * a suggested change starts from; without it there is no "Suggest change".
+ * `seen` is the head the renderer is showing. A comment keeps the head its lines
+ * were picked at, since the renderer can move on while it is written. That head
+ * is also recorded as where the user reviewed. `newLineText` reads a line of the
+ * new file, which a suggested change starts from; without it there is no
+ * "Suggest change".
  * `outdatedServer` says that `seen` lacks a commit because the server is too
  * old to send one.
  */
@@ -296,8 +297,8 @@ export function useLineComments(
 
   const labelFor = (target: CommentTarget) => {
     const lines = `Commenting on ${describeLines(target)}`;
-    // The box now hangs under a newer commit's line, which the comment isn't about.
     const sha = target.seen?.headSha;
+    // The box hangs under another commit's line, so name the one the comment is about.
     if (sha && !isOnScreen(target)) return `${lines} at ${sha.slice(0, 7)}`;
     return needsLineLabel(target) ? lines : undefined;
   };

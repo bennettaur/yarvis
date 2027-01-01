@@ -1696,11 +1696,14 @@ while the app is in front of you. When someone has pushed past the commit the
 checkout is at, a **New commits pushed — Refresh** banner appears under the
 bar. **Refresh** fetches the new commits and moves the checkout, showing the
 fetch's progress as it goes. Your tabs stay open and show the new commits once it is
-done. A comment you had open still goes to the commit its lines were picked at,
-and its box names that commit. A question you had open is refused; ask it again on
-the new lines. When the refresh is done, the banner offers **See what changed since
+done. When the refresh is done, the banner offers **See what changed since
 you last reviewed** — or, if more commits were pushed while it ran, another
 **Refresh**.
+
+Post or copy a comment you are writing before you refresh, since a refresh can
+clear the box. A comment always goes to the commit its lines were picked at, and
+a box still open after a refresh names that commit. Questions about the older
+lines are refused, both before and after you refresh; ask again on the new lines.
 
 ### PR updated since your review
 
