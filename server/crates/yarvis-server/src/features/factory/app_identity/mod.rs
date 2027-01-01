@@ -200,11 +200,15 @@ pub async fn engine_client(
 
 /// Records on the ticket the identity its repo has, and returns it. Called when
 /// the build starts, so the brief and every write after it agree even if the
-/// repo is switched mid-run.
+/// repo is switched mid-run. Waits for a save of the repo under way, which has
+/// already looked for runs building as the user.
 pub async fn snapshot_identity(db: &PgPool, ticket_id: Uuid) -> sqlx::Result<GithubIdentity> {
     let identity: Option<String> = sqlx::query_scalar(
         "UPDATE factory_tickets t SET github_identity = r.github_identity, updated_at = now()
-         FROM repos r WHERE t.id = $1 AND r.id = t.repo_id
+         FROM (SELECT id, github_identity FROM repos
+               WHERE id = (SELECT repo_id FROM factory_tickets WHERE id = $1)
+               FOR SHARE) r
+         WHERE t.id = $1 AND r.id = t.repo_id
          RETURNING t.github_identity",
     )
     .bind(ticket_id)

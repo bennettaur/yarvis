@@ -403,12 +403,12 @@ describe("ReposSection clone URL", () => {
   });
 
   /** Has the server refuse a new URL, with the setting at `now` by then. */
-  async function refuseUrl(opened: boolean, now: boolean) {
+  async function refuseUrl(opened: boolean, now: boolean, status = 400) {
     listed = { ...REPO, githubIdentity: "app", requireSignedApproval: opened };
     stubReposApi({
       updateRepo: async () => {
         listed = { ...listed, requireSignedApproval: now };
-        throw new SidecarError("update repo failed: turn that off first", 400);
+        throw new SidecarError("update repo failed: turn that off first", status);
       },
     });
     const host = await openForm();
@@ -425,10 +425,11 @@ describe("ReposSection clone URL", () => {
   });
 
   it.each([
-    ["was on when the form opened", true, true],
-    ["is still off", false, false],
-  ])("shows the refusal alone when the setting %s", async (_, opened, now) => {
-    const host = await refuseUrl(opened, now);
+    ["the setting was on when the form opened", true, true, 400],
+    ["the setting is still off", false, false, 400],
+    ["the server failed rather than refused", false, true, 500],
+  ])("shows the error alone when %s", async (_, opened, now, status) => {
+    const host = await refuseUrl(opened, now, status);
     expect(host.textContent).not.toContain("somewhere else");
   });
 });

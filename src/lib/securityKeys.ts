@@ -21,7 +21,7 @@ export interface SecurityKey {
   revokedAt: number | null;
 }
 
-/** The active keys' public halves, as `.github/approval-keys.json` holds them. */
+/** The public halves of the keys that can sign here, as `.github/approval-keys.json` holds them. */
 export interface KeyExport {
   version: number;
   keys: {

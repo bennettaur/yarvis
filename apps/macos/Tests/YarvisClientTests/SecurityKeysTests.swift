@@ -359,10 +359,23 @@ private final class RepoServer: @unchecked Sendable {
         #expect(error?.message == "bad clone URL. Require a signed approval was turned on somewhere else after you "
             + "opened this form. Cancel and edit the repo again to change it.")
 
-        // It was already on when this form opened, so the refusal says enough.
-        d = ReposRules.Draft(saved)
+    }
+
+    @Test func showsTheServersErrorAloneWhenTheRequirementDidntChange() async throws {
+        var off = saved
+        off.requireSignedApproval = false
+        let refusal = YarvisError.http(status: 400, error: "bad clone URL", detail: nil)
+        for repo in [saved, off] {
+            let (c, _) = RepoServer(.refuses, repo: repo).client()
+            var d = ReposRules.Draft(repo)
+            d.cloneUrl = "v"
+            await #expect(throws: refusal) { try await save(c, d) }
+        }
+        // A failed save wasn't refused over the requirement.
+        let (c, _) = RepoServer(.breaks).client()
+        var d = ReposRules.Draft(off)
         d.cloneUrl = "v"
-        await #expect(throws: YarvisError.http(status: 400, error: "bad clone URL", detail: nil)) {
+        await #expect(throws: YarvisError.http(status: 500, error: "it broke", detail: nil)) {
             try await save(c, d)
         }
     }

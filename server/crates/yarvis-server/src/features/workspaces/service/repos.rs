@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::{PgConnection, PgExecutor, PgPool};
+use sqlx::{PgExecutor, PgPool};
 use uuid::Uuid;
 use yarvis_git::{ensure_primary_clone, fetch_remote, list_remote_branches};
 
@@ -169,8 +169,8 @@ pub async fn create_repo(
             e.into()
         }
     })?;
-    // A new entry builds as the user, whose PRs merge without a signature. The
-    // unique index compares letter case, so it lets a second entry through.
+    // The unique index takes the same repo in other letter case. That entry
+    // would build as the user, and those PRs merge without a signature.
     if repo_requires_signed_approval(&mut *tx, row.id).await? {
         return Err(WorkspaceError::invalid(format!(
             "{}/{} is already registered in other letter case, and requires signed approvals",
@@ -379,7 +379,7 @@ pub async fn update_repo(
     let moved = !(repo.owner.eq_ignore_ascii_case(&saved.owner)
         && repo.repo.eq_ignore_ascii_case(&saved.repo));
     if moved && repo_requires_signed_approval(&mut *tx, id).await? {
-        refuse_builds_as_user(&mut tx, &repo).await?;
+        refuse_builds_as_user(&mut *tx, &repo).await?;
     }
     // Turned on after the edit, so it covers the repo a new clone URL names.
     if signing_change == Some(true) {
@@ -399,8 +399,8 @@ pub async fn update_repo(
 
 /// Refuses an entry moved onto a repo that requires signed approvals when a
 /// build through it could merge there without one: a PR opened as the user
-/// needs no signature, and a run keeps the identity it started with.
-async fn refuse_builds_as_user(db: &mut PgConnection, repo: &Repo) -> WorkspaceResult<()> {
+/// needs no signature, and a run keeps the identity and the approval it has.
+async fn refuse_builds_as_user(db: impl PgExecutor<'_>, repo: &Repo) -> WorkspaceResult<()> {
     let refused = |why: &str| {
         Err(WorkspaceError::invalid(format!(
             "another entry requires signed approvals for {}/{}, {why}",
@@ -410,18 +410,18 @@ async fn refuse_builds_as_user(db: &mut PgConnection, repo: &Repo) -> WorkspaceR
     if repo.github_identity != GithubIdentity::App.as_str() {
         return refused("so set this one to build as the yarvis GitHub App first");
     }
-    let builds_as_user: bool = sqlx::query_scalar(
+    let merges_unsigned: bool = sqlx::query_scalar(
         "SELECT EXISTS (
              SELECT 1 FROM factory_tickets
              WHERE repo_id = $1 AND status IN ('build', 'pr_review', 'pr_open')
-               AND github_identity IS DISTINCT FROM 'app')",
+               AND (github_identity IS DISTINCT FROM 'app' OR approval_review_id IS NOT NULL))",
     )
     .bind(repo.id)
     .fetch_one(db)
     .await?;
-    if builds_as_user {
+    if merges_unsigned {
         return refused(
-            "and a factory run here still builds as you: let it finish or cancel it first",
+            "and a factory run here could still merge without one: let it finish or cancel it first",
         );
     }
     Ok(())

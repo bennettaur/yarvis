@@ -346,7 +346,7 @@ struct ExportRow {
     origin: String,
 }
 
-/// The active keys, for a verifier that doesn't trust this server.
+/// The keys that can sign here, for a verifier that doesn't trust this server.
 async fn export(State(state): State<AppState>, _: Authed<Admin>) -> ApiResult<Json<KeyExport>> {
     let rows: Vec<ExportRow> = sqlx::query_as(
         "SELECT name, vendor, credential_id, public_key, rp_id, origin FROM security_keys

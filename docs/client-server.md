@@ -644,9 +644,9 @@ Devices and the account (token needed):
     that turns it on covers the repo as it is after the other changes. One
     that turns it off can also point the repo at another one or take it off
     the app identity. A repo another entry requires signatures for keeps
-    needing them: an entry that builds as the user, or still has an unfinished
-    factory run that does, can't be pointed at it, and a new entry can't be
-    registered for it.
+    needing them: an entry that builds as the user, or still has a
+    factory run that could merge without a signature, can't be pointed at it,
+    and a new entry can't be registered for it.
 
 "Fresh" means a sign-in or a TOTP code in the last 10 minutes. Without one
 these routes answer `403 { "error": "reauth_required" }`.

@@ -106,7 +106,8 @@ it there first. **Revoke** stops Yarvis taking a key at once, and a revoked
 registration can't be brought back. If a repo's own key file lists the key,
 remove it there too. Adding and revoking need the `admin` scope
 and a recent code. **Copy public keys** gives the active keys as JSON, for a
-repo whose CI checks the signatures itself.
+repo whose CI checks the signatures itself. It leaves out a key added at an
+address the server no longer lists, which can't sign any more.
 
 The native Mac app lists and revokes keys and copies the public ones. Its
 **Add key in browser** opens Yarvis in your browser, since a key belongs to a
