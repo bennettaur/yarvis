@@ -99,6 +99,7 @@ pub struct McpOAuthCredentials {
     /// authorization time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The issuer of the authorization server the client was registered with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authorization_server_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -466,6 +467,7 @@ impl McpOAuthProvider {
     /// A failed write only warns: authorization still works for this run,
     /// it just won't survive a restart.
     async fn persist(&self, mut credentials: McpOAuthCredentials) {
+        // A bundle holding only the URL is empty, so it is forgotten.
         credentials.server_url = None;
         let value = if credentials.is_empty() {
             None

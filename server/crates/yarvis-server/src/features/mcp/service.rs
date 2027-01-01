@@ -239,9 +239,9 @@ pub async fn update_mcp_server(
         })
         .await?;
     if moved {
-        state.mcp.disconnect(id).await;
         // Again, for a sign-in started at the old address in between.
         state.mcp.oauth().forget(id);
+        state.mcp.disconnect(id).await;
     }
     Ok(updated)
 }
@@ -498,7 +498,8 @@ async fn start_authorization(
     provider.set_metadata(metadata.clone());
     let known = provider.credentials();
     if known.registered_elsewhere(&metadata) {
-        // The new server doesn't know this client, and mustn't get its secret.
+        // The new authorization server doesn't know this client, and mustn't
+        // get its secret.
         provider.invalidate_credentials(Invalidate::Client).await;
     }
     if known.token_endpoint.as_deref() != Some(metadata.token_endpoint.as_str())
@@ -536,6 +537,13 @@ async fn start_authorization(
         }
     }
 
+    // This flow replaces any earlier one, whose callback would otherwise send
+    // its code to this flow's authorization server.
+    state
+        .mcp
+        .oauth()
+        .pending
+        .forget_server(provider.server_id());
     let url = manager
         .get_authorization_url(&scope_refs)
         .await
@@ -1222,6 +1230,14 @@ mod tests {
                 id.into_owned()
             }
 
+            /// The `state` of the sign-in waiting on the browser.
+            async fn pending_csrf(&self) -> String {
+                let url = self.provider().await.authorization_url().unwrap();
+                let url = Url::parse(&url).unwrap();
+                let (_, csrf) = url.query_pairs().find(|(k, _)| k == "state").unwrap();
+                csrf.into_owned()
+            }
+
             /// Points the server at a second fake, which it returns.
             async fn move_to_another_server(&mut self) -> Shared {
                 let second = start_fake(None).await;
@@ -1432,7 +1448,7 @@ mod tests {
             assert_eq!(env.start_sign_in().await, "cl-a");
         }
 
-        /// A connected server whose token hasn't expired, saved in settings.
+        /// A saved server with an unexpired token, which one connect has sent it.
         async fn signed_in() -> Env {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1481,10 +1497,37 @@ mod tests {
             let (tokens, received_at) =
                 (old.tokens().unwrap(), old.credentials().tokens_received_at);
             let second = env.move_to_another_server().await;
-            old.save_client_information("cl_1".into(), None).await;
             old.save_tokens(tokens, received_at).await;
             env.connect().await;
             assert_eq!(second.lock().unwrap().authorization, [None]);
+        }
+
+        /// Checks that the browser tab holding `csrf` can no longer finish its sign-in.
+        async fn assert_cant_finish(env: &Env, csrf: &str) {
+            let finished = complete_authorization(&env.state, "code", csrf, None).await;
+            assert_eq!(
+                finished.unwrap_err(),
+                "unknown or expired authorization request"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_started_before_the_move_cant_be_finished_after_it() {
+            let mut env = signed_in().await;
+            env.start_sign_in().await;
+            let csrf = env.pending_csrf().await;
+            env.move_to_another_server().await;
+            assert_cant_finish(&env, &csrf).await;
+        }
+
+        #[tokio::test]
+        async fn a_code_from_the_old_authorization_server_isnt_sent_to_the_new_one() {
+            let env = signed_in().await;
+            env.start_sign_in().await;
+            let csrf = env.pending_csrf().await;
+            env.publish("b", "token-b");
+            assert_eq!(env.start_sign_in().await, "cl-b");
+            assert_cant_finish(&env, &csrf).await;
         }
 
         #[tokio::test]
