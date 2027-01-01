@@ -55,6 +55,8 @@ impl SavedValues {
     pub fn scrub(&self, text: &str) -> String {
         self.0.iter().fold(text.to_string(), |out, value| {
             match Regex::new(&pattern(value)) {
+                // Puts back the escape before a short value. A long value's
+                // pattern has no such group, which adds nothing.
                 Ok(pattern) => pattern
                     .replace_all(&out, format!("${{escape}}{REPLACEMENT}"))
                     .into_owned(),
@@ -101,27 +103,33 @@ impl SavedValues {
 /// encoders differ in what they escape, and JSON inside a JSON string is
 /// escaped again.
 fn pattern(value: &str) -> String {
-    let mut escaped = String::new();
+    let mut pattern = String::new();
     for c in value.chars() {
         if c.is_ascii_alphanumeric() {
-            escaped.push(c);
+            pattern.push(c);
             continue;
         }
-        let code: String = c
+        // The one control character a header value can hold, and JSON has a
+        // short escape for it.
+        if c == '\t' {
+            pattern.push_str(r"(?:\t|\\+t|\\+u0009)");
+            continue;
+        }
+        let literal = regex::escape(&c.to_string());
+        let unicode_escape: String = c
             .encode_utf16(&mut [0; 2])
             .iter()
             .map(|unit| format!(r"\\+u{unit:04x}"))
             .collect();
-        let c = regex::escape(&c.to_string());
-        escaped += &format!(r"(?:\\*{c}|(?i:{code}))");
+        pattern += &format!(r"(?:\\*{literal}|(?i:{unicode_escape}))");
     }
     if value.chars().count() >= MIN_CHARS_TO_MATCH_ANYWHERE {
-        return escaped;
+        return pattern;
     }
     // An escape before the value can end in a letter or digit, which isn't
     // part of a word.
-    let escape = r"\\[bfnrt]|\\u[0-9a-fA-F]{4}";
-    format!(r"(?<escape>{escape}|\b{{start-half}}){escaped}\b{{end-half}}")
+    let escape_before = r"\\[bfnrt]|\\u[0-9a-fA-F]{4}";
+    format!(r"(?<escape>{escape_before}|\b{{start-half}}){pattern}\b{{end-half}}")
 }
 
 /// A custom provider's model, with its saved values kept out of its errors.
@@ -211,10 +219,12 @@ mod tests {
 
     #[test]
     fn replaces_a_credential_named_without_its_scheme() {
-        assert_eq!(
-            scrub(&["Bearer plum-otter"], "unknown token plum-otter"),
-            "unknown token [redacted]"
-        );
+        for saved in ["Bearer plum-otter", "Basic plum-otter", "bearer plum-otter"] {
+            assert_eq!(
+                scrub(&[saved], "unknown token plum-otter"),
+                "unknown token [redacted]"
+            );
+        }
     }
 
     #[test]
@@ -234,6 +244,19 @@ mod tests {
         ] {
             assert_eq!(scrub(&[value], &format!("got {body}.")), "got [redacted].");
         }
+    }
+
+    #[test]
+    fn replaces_a_value_with_a_tab_in_it() {
+        for body in ["plum\totter", r"plum\totter", r"plum\u0009otter"] {
+            assert_eq!(scrub(&["plum\totter"], body), "[redacted]");
+        }
+    }
+
+    #[test]
+    fn hides_the_whole_text_when_a_value_is_too_long_to_match() {
+        let value = "-".repeat(50_000);
+        assert_eq!(scrub(&[&value], "bad key"), "[redacted]");
     }
 
     #[test]

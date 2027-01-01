@@ -1297,6 +1297,15 @@ mod connection_tests {
     }
 
     #[tokio::test]
+    async fn scrubs_a_saved_header_value_out_of_a_models_reply() {
+        let env = env().await;
+        let proxy = serve(|_, _| responses_reply(&format!("OK {TENANT}"))).await;
+        let id = openai_provider(&env, &proxy).await;
+        let (_, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
+        assert_eq!(only_check(&body, "chat")["reply"], "OK [redacted]");
+    }
+
+    #[tokio::test]
     async fn asks_a_system_one_model_a_decision_question_whatever_its_tags() {
         let env = env().await;
         let proxy =
