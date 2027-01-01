@@ -1,12 +1,14 @@
 import SwiftUI
 
-/// The Diff/Preview switch on a markdown file's header.
+/// The switch between a markdown file's source (its diff, or the editor) and
+/// its preview, on the file's header.
 struct DiffPreviewPicker: View {
     @Binding var preview: Bool
+    var sourceLabel = "Diff"
 
     var body: some View {
         Picker("", selection: $preview) {
-            Text("Diff").tag(false)
+            Text(sourceLabel).tag(false)
             Text("Preview").tag(true)
         }
         .pickerStyle(.segmented)

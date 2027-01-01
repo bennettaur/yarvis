@@ -19,6 +19,8 @@ data class RepoFilesState(
     val query: String = "",
     val loading: Boolean = true,
     val error: String? = null,
+    /** Where the server keeps the repo, so a full path to one of its files can be recognised. */
+    val worktreePath: String = "",
 ) {
     val searching: Boolean = query.isNotBlank()
 
@@ -29,10 +31,10 @@ data class RepoFilesState(
     val contents: FolderContents by lazy { folderContents(files, folder) }
 
     /** Files anywhere in the repo that match the search. */
-    val matches: List<String> = if (searching) matchingFiles(files, query) else emptyList()
+    val matches: List<String> = if (searching) matchingFiles(files, pathInRepo(query, worktreePath)) else emptyList()
 
     /** What the user typed, when it could be a file the list leaves out, such as one in an ignored folder. */
-    val typedPath: String? = query.trim().takeIf { it.isNotEmpty() && it !in files }
+    val typedPath: String? = pathInRepo(query, worktreePath).takeIf { it.isNotEmpty() && it !in files }
 }
 
 /** A list's first visible item, and how many pixels of it are scrolled off. */
@@ -46,8 +48,9 @@ class RepoFilesViewModel(
     private val api: WorkspacesApi,
     private val workspaceId: String,
     private val workspaceRepoId: String,
+    worktreePath: String = "",
 ) : ViewModel() {
-    private val _state = MutableStateFlow(RepoFilesState())
+    private val _state = MutableStateFlow(RepoFilesState(worktreePath = worktreePath))
     val state: StateFlow<RepoFilesState> = _state.asStateFlow()
 
     private val scrolls = mutableMapOf<String, ScrollPosition>()
@@ -108,6 +111,16 @@ internal fun folderTrail(folder: String): List<String> =
     generateSequence(folder, ::parentFolder).takeWhile { it.isNotEmpty() }.toList().asReversed()
 
 internal fun parentFolder(path: String): String = path.substringBeforeLast('/', "")
+
+/** What was typed, as a path from the repo's root when it is a full path to something in the repo. */
+internal fun pathInRepo(typed: String, worktreePath: String): String {
+    val path = typed.trim()
+    return if (worktreePath.isEmpty()) path else path.removePrefix("$worktreePath/")
+}
+
+/** Whether a path names a markdown file, which the editor can also show rendered. */
+internal fun isMarkdownPath(path: String): Boolean =
+    path.endsWith(".md", ignoreCase = true) || path.endsWith(".markdown", ignoreCase = true)
 
 /** Paths holding [query] in any case, those with it in the file's name first. */
 internal fun matchingFiles(files: List<String>, query: String): List<String> {

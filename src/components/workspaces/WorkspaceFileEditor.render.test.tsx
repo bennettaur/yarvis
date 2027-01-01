@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, mock } from "bun
 import { EditorSelection } from "@codemirror/state";
 import { useState } from "react";
 import { type EditorPlace, resetEditorPlaces } from "../../lib/editorPlaces";
+import { resetEditorPreviews, setEditorPreview } from "../../lib/editorPreviews";
 import { draftKey, getDraft, resetDrafts, setDraft } from "../../lib/fileDrafts";
 import { FileConflictError, type WorkspaceFile } from "../../lib/workspaces";
 import { mountForInteraction, waitFor } from "../../test/render";
@@ -86,6 +87,7 @@ let unmount: (() => void) | null = null;
 beforeEach(() => {
   resetDrafts();
   resetEditorPlaces();
+  resetEditorPreviews();
   editorProps = null;
   saved = [];
   filesByPath = {};
@@ -187,6 +189,31 @@ describe("WorkspaceFileEditor", () => {
 
     expect(getDraft(KEY)).toBeNull();
     expect(host.querySelector('[data-testid="editor"]')?.textContent).toBe("const a = 1;\n");
+  });
+
+  it("shows a markdown file rendered when asked, unsaved edits included", async () => {
+    const key = draftKey("ws-1", "wr-1", "docs/plan.md");
+    file = fileOf("docs/plan.md", "# Plan\n", HASH_A);
+    setDraft(key, { text: '# Edited\n\n<b id="raw">x</b>\n', baseHash: HASH_A });
+    setEditorPreview(key, true);
+    const mounted = await mountForInteraction(
+      <WorkspaceFileEditor workspaceId="ws-1" repoId="wr-1" path="docs/plan.md" />,
+    );
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    await waitFor(() => host.querySelector("h1")?.textContent === "Edited", "the preview");
+    expect(host.querySelector("#raw")).toBeNull();
+    expect(editorText(host)).toBeUndefined();
+
+    button(host, "Edit")?.click();
+    await waitFor(() => editorText(host)?.startsWith("# Edited") === true, "the source");
+  });
+
+  it("offers no preview for a file that isn't markdown", async () => {
+    setEditorPreview(KEY, true);
+    const host = await mount();
+    expect(editorText(host)).toBe("const a = 1;\n");
+    expect(button(host, "Preview")).toBeUndefined();
   });
 
   it("describes a binary file rather than opening an editor on it", async () => {

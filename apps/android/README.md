@@ -47,7 +47,8 @@ Automations and Factory. It does nine things:
   agent team's teammates, one at a time. **Files** on a repo browses its worktree a
   folder at a time, with a path at the top to go back up and a search over every
   file. Ignored files such as `.env` are included (for one in a folder that is
-  ignored as a whole, type its path). A file opens in a plain text editor, which
+  ignored as a whole, type its path). A full path works too, if it's in the
+  repo's own worktree. A file opens in a plain text editor, with a **Preview** for markdown, which
   has the web editor's rules: a save is refused if the file changed since you
   opened it, and you then reload or overwrite. It can't create files, and
   unsaved text is lost if Android closes the app.

@@ -439,6 +439,28 @@ final class WorkspaceDetailModel {
         select(tab)
     }
 
+    /// Opens a pasted path in the editor, a markdown file on its preview.
+    /// False when the path isn't in any of the workspace's worktrees.
+    func openPastedPath(_ pasted: String) -> Bool {
+        guard let side, let sideRepo else { return false }
+        // The option for a repo's own worktree carries no path, since reads leave it out.
+        let all = (detail?.readyRepos ?? []).flatMap { repo in
+            worktreeOptions(repo).map {
+                RepoWorktree(workspaceRepoId: repo.id, path: $0.primary ? repo.worktreePath : $0.path,
+                             primary: $0.primary)
+            }
+        }
+        let viewed = RepoWorktree(workspaceRepoId: sideRepo.id, path: side.worktree ?? sideRepo.worktreePath,
+                                  primary: side.worktree == nil)
+        guard let file = locatePastedPath(pasted, worktrees: all, viewed: viewed, files: files[side.value] ?? [])
+        else { return false }
+        let tab = WorkspaceTab.editor(repo: file.worktree.workspaceRepoId, path: file.path,
+                                      worktree: file.worktree.primary ? nil : file.worktree.path)
+        openTab(tab)
+        editors[tab]?.preview = true
+        return true
+    }
+
     func closeTab(_ tab: WorkspaceTab) {
         guard tab != .terminals else { return }
         if let editor = editors[tab], editor.dirty {

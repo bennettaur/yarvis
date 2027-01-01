@@ -192,6 +192,27 @@ class FileViewModelsTest {
     }
 
     @Test
+    fun `a full path to a file in the repo is found as the file`() = runTest {
+        api.files["docs/plan.md"] = ""
+        val vm = RepoFilesViewModel(api, "w1", "wr1", "/ws/web")
+        vm.search("/ws/web/docs/plan.md\n")
+        assertEquals(listOf("docs/plan.md"), vm.state.value.matches)
+        assertNull(vm.state.value.typedPath)
+
+        vm.search("/ws/web/dist/notes.md")
+        assertEquals("dist/notes.md", vm.state.value.typedPath)
+        // Another worktree's path isn't cut short. The server refuses it.
+        vm.search("/ws/web-api/plan.md")
+        assertEquals("/ws/web-api/plan.md", vm.state.value.typedPath)
+    }
+
+    @Test
+    fun `only a markdown file can be previewed`() {
+        assertTrue(isMarkdownPath("docs/PLAN.MD") && isMarkdownPath("a.markdown"))
+        assertFalse(isMarkdownPath("notes.md.bak") || isMarkdownPath("src/main.rs"))
+    }
+
+    @Test
     fun `a folder shows only what it holds, folders apart from files`() = runTest {
         for (path in listOf("docs/a.md", "README.md", "App2/x", "app/src/ui/Screen.kt", "build.gradle", "app/build.gradle", "app/src/Main.kt")) api.files[path] = ""
         val vm = RepoFilesViewModel(api, "w1", "wr1")

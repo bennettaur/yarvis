@@ -9,7 +9,7 @@ import type {
   worktreePr,
 } from "../lib/workspaces";
 import { clipboardWrites, resetClipboardWrites } from "../test/clipboard";
-import { mountForInteraction, textOf } from "../test/render";
+import { mountForInteraction, textOf, typeInto, waitFor } from "../test/render";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../test/workspacesApi";
 
 let files: string[] = [];
@@ -153,6 +153,13 @@ const clickTab = async (host: HTMLElement, label: string) => {
   await settle();
 };
 
+const pastePath = (host: HTMLElement, path: string) => {
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="Open a file by path"]');
+  if (!input) throw new Error("no path field");
+  typeInto(input, path);
+  input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+};
+
 const folderNames = (host: HTMLElement) =>
   [...host.querySelectorAll("details > summary")].map((s) => s.textContent?.replace("▶", ""));
 
@@ -195,6 +202,24 @@ describe("WorkspaceSidePanel", () => {
     await clickTab(host, "All files");
     host.querySelector<HTMLButtonElement>('[title="Edit src/components/b.tsx"]')?.click();
     expect(edited).toEqual(["src/components/b.tsx"]);
+  });
+
+  it("opens a pasted path, and says so when it's outside the worktrees", async () => {
+    const edited: OpenFile[] = [];
+    const host = await mount(
+      () => {},
+      (file) => edited.push(file),
+    );
+    await clickTab(host, "All files");
+
+    pastePath(host, "/tmp/elsewhere/plan.md");
+    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the refusal to show");
+    expect(edited).toEqual([]);
+
+    pastePath(host, "/tmp/ws-1/web/docs/plan.md");
+    await waitFor(() => edited.length === 1, "the file to open");
+    expect(edited).toEqual([{ repoId: REPO.id, path: "docs/plan.md" }]);
+    await waitFor(() => host.querySelector('[role="alert"]') === null, "the refusal to clear");
   });
 
   it("offers an editor beside a changed file's diff", async () => {
@@ -352,6 +377,20 @@ describe("WorkspaceSidePanel", () => {
       host.querySelector<HTMLButtonElement>('[title="Open diff for README.md"]')?.click();
       expect(opened).toEqual([
         { repoId: REPO.id, path: "README.md", worktree: STACKED, worktreeLabel: "stack/api" },
+      ]);
+    });
+
+    it("opens a pasted path in the worktree it names, not the one on screen", async () => {
+      const edited: OpenFile[] = [];
+      const host = await mount(
+        () => {},
+        (file) => edited.push(file),
+      );
+      await clickTab(host, "All files");
+      pastePath(host, `${STACKED}/docs/plan.md`);
+      await waitFor(() => edited.length === 1, "the file to open");
+      expect(edited).toEqual([
+        { repoId: REPO.id, path: "docs/plan.md", worktree: STACKED, worktreeLabel: "stack/api" },
       ]);
     });
 

@@ -203,12 +203,36 @@ private struct ChangeRow: View {
     }
 }
 
+/// Opens a file by its path, such as one the agent just printed.
+private struct OpenPathField: View {
+    let model: WorkspaceDetailModel
+    @State private var pasted = ""
+    @State private var notFound = false
+
+    var body: some View {
+        TextField("Paste a file path and press Enter", text: $pasted)
+            .textFieldStyle(.roundedBorder)
+            .font(.callout.monospaced())
+            .accessibilityLabel("Open a file by path")
+            .onChange(of: pasted) { notFound = false }
+            .onSubmit {
+                guard !pasted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                if model.openPastedPath(pasted) { pasted = "" } else { notFound = true }
+            }
+        if notFound {
+            Text("That isn't in this workspace's worktrees. Paste a full path, or one relative to the repo.")
+                .font(.caption).foregroundStyle(.red)
+        }
+    }
+}
+
 private struct FilesView: View {
     let model: WorkspaceDetailModel
     let repo: WorkspaceRepoDetail
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            OpenPathField(model: model)
             let key = model.side?.value
             if let files = key.flatMap({ model.files[$0] }) {
                 HStack {
