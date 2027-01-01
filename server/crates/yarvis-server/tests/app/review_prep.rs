@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use uuid::Uuid;
 use yarvis_git::{GitFuture, GitRunOptions, GitRunResult, GitRunner};
 use yarvis_server::features::agent_runs::service::RunDeps;
@@ -126,8 +126,17 @@ pub(crate) struct FakeReview {
     pub(crate) git_status: Arc<Mutex<Option<String>>>,
     /// What `git rev-parse HEAD` answers in a checkout; `None` runs the real one.
     pub(crate) git_head: Arc<Mutex<Option<String>>>,
+    /// Holds the next faked `git status` until the test lets it go.
+    pub(crate) git_status_hold: Arc<Mutex<Option<GitHold>>>,
     /// While true, every checkout waits before it fetches.
     checkouts_held: tokio::sync::watch::Sender<bool>,
+}
+
+/// A git command the test holds: `reached` once it runs, then waiting on `go`.
+#[derive(Clone, Default)]
+pub(crate) struct GitHold {
+    pub(crate) reached: Arc<Notify>,
+    pub(crate) go: Arc<Notify>,
 }
 
 /// Real git, except `status` and `rev-parse` when the test set what they answer.
@@ -135,10 +144,15 @@ struct FakeStatus {
     inner: Arc<dyn GitRunner>,
     status: Arc<Mutex<Option<String>>>,
     head: Arc<Mutex<Option<String>>>,
+    status_hold: Arc<Mutex<Option<GitHold>>>,
 }
 
 impl GitRunner for FakeStatus {
     fn run(&self, args: Vec<String>, opts: GitRunOptions) -> GitFuture<'_> {
+        let hold = match args.first().map(String::as_str) {
+            Some("status") => self.status_hold.lock().unwrap().take(),
+            _ => None,
+        };
         let answer = match args.first().map(String::as_str) {
             Some("status") => self.status.lock().unwrap().clone(),
             Some("rev-parse") => self.head.lock().unwrap().clone(),
@@ -146,6 +160,10 @@ impl GitRunner for FakeStatus {
         };
         match answer {
             Some(stdout) => Box::pin(async move {
+                if let Some(hold) = hold {
+                    hold.reached.notify_one();
+                    hold.go.notified().await;
+                }
                 Ok(GitRunResult {
                     stdout,
                     stderr: String::new(),
@@ -196,6 +214,7 @@ impl ReviewDeps for FakeReview {
             inner: git.local.clone(),
             status: self.git_status.clone(),
             head: self.git_head.clone(),
+            status_hold: self.git_status_hold.clone(),
         });
         git
     }
@@ -417,6 +436,7 @@ impl PrepEnv {
             remote_url: remote.url.clone(),
             git_status: Arc::default(),
             git_head: Arc::default(),
+            git_status_hold: Arc::default(),
             checkouts_held: tokio::sync::watch::Sender::new(false),
         });
         api.state.workspaces = WorkspacesState::with_root(root.path());

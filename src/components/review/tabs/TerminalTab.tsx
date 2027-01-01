@@ -30,7 +30,6 @@ export default function TerminalTab({ ctx }: { ctx: TabContext }) {
   const sessionId = reviewShellSessionId(pr.id);
   const checkoutReady = pr.status === "ready" && pr.worktreeStatus === "ready" && !!pr.headSha;
   const [shell, setShell] = useState<ShellState>({ kind: "checking" });
-  const [terminalKey, setTerminalKey] = useState(0);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<DisplayError | null>(null);
   // Only the latest check may set the state, so a slow one can't undo an open.
@@ -59,12 +58,10 @@ export default function TerminalTab({ ctx }: { ctx: TabContext }) {
     };
   }, [check]);
 
-  // A terminal whose shell ended never attaches again, so the next shell needs
-  // a new one. A check sent before the end can't bring the old one back.
+  // A check sent before the end can't bring the ended shell back.
   const ended = () => {
     attempt.current++;
     setShell({ kind: "closed" });
-    setTerminalKey((k) => k + 1);
   };
 
   const open = async () => {
@@ -114,7 +111,6 @@ export default function TerminalTab({ ctx }: { ctx: TabContext }) {
         </p>
         <div className="min-h-0 flex-1">
           <TerminalPanel
-            key={terminalKey}
             sessionId={sessionId}
             embedded
             onExit={ended}

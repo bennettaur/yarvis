@@ -334,6 +334,13 @@ describe("persistence", () => {
     expect(layout.groups.map((g) => g.key)).toEqual(["a", "b"]);
   });
 
+  it("brings a PR's terminal tab back, after its other static tabs", () => {
+    const terminal: TabSpec = { kind: "terminal", prId: "a" };
+    const layout = open(terminal, diff("x"), { kind: "claude", prId: "a" }, desc());
+    const loaded = parseLayout(serializeLayout(layout));
+    expect(ids(loaded)).toEqual(["description:a", "claude", "terminal:a", "diff:a:x"]);
+  });
+
   it("brings a session tab back, and drops one that names no workspace", () => {
     const loaded = parseLayout(serializeLayout(open(desc(), session())));
     expect(loaded.groups[0]!.tabs).toEqual([desc(), session()]);

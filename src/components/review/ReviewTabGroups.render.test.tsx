@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, describe, expect, it } from "bun:test";
 import { act, createElement, useState } from "react";
 import { prDetailKey } from "../../lib/pr/cache";
 import type { PrDetail, PrRef } from "../../lib/pr/types";
 import { primeCache } from "../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../lib/reviewWorkspaces/api";
-import { mountForInteraction } from "../../test/render";
+import { resetPtyApi, stubPtyApi } from "../../test/ptyApi";
+import { mountForInteraction, textOf } from "../../test/render";
 import ReviewTabGroups, { tabPanelId } from "./ReviewTabGroups";
 import {
   closeTab,
@@ -44,6 +45,7 @@ function Harness({ initial }: { initial: TabLayout }) {
 
 let unmount = () => {};
 afterEach(() => unmount());
+afterAll(resetPtyApi);
 
 describe("ReviewTabGroups", () => {
   it("keeps a tab's body mounted when the view splits and when it folds", async () => {
@@ -89,16 +91,18 @@ describe("ReviewTabGroups", () => {
   });
 
   it("lets go of a hidden terminal tab's shell", async () => {
+    stubPtyApi({ ptyExists: async () => false });
     primeCache(prDetailKey(ref(2)), { reviewers: [] } as unknown as PrDetail);
     const initial = [
-      { kind: "terminal" as const, prId: "a" },
       { kind: "reviewers" as const, prId: "b" },
+      { kind: "terminal" as const, prId: "a" },
     ].reduce((l, spec) => openTab(l, spec), emptyLayout());
     const mounted = await mountForInteraction(createElement(Harness, { initial }));
     unmount = mounted.unmount;
     const panel = (id: string) => mounted.host.querySelector(`#${tabPanelId(id)}`);
+    expect(textOf(panel("terminal:a")?.innerHTML ?? "")).toContain("Open terminal");
+    await act(async () => change((l) => focusTab(l, "reviewers:b")));
     expect(panel("reviewers:b")?.firstChild).toBeTruthy();
-    expect(panel("terminal:a")).toBeTruthy();
     expect(panel("terminal:a")?.firstChild).toBeNull();
   });
 });

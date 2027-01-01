@@ -1370,6 +1370,29 @@ async fn refuses_a_terminal_while_a_refresh_will_move_the_checkout() {
 }
 
 #[tokio::test]
+async fn the_users_own_refresh_moves_the_checkout_under_their_terminal() {
+    let mut env = Env::new().await;
+    use_plain_shell(&mut env.api.state);
+    let (ws, pr, worktree) = env.ready_workspace(github_json(1)).await;
+    let args = json!({ "workspaceId": ws, "prId": pr });
+    assert_eq!(
+        open_review_terminal(&env.api.state, &env.api.token, args).await,
+        StatusCode::NO_CONTENT
+    );
+    let new_head = env.remote.push_to_pr("src/a.ts", "export const a = 4;\n");
+    assert_eq!(
+        env.call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    env.progress(&ws, &pr).await;
+    assert_eq!(sh(&worktree, &["rev-parse", "HEAD"]).trim(), new_head);
+    assert!(env.api.state.pty.exists(&format!("review-shell:{pr}")));
+    env.api.state.pty.kill_all();
+}
+
+#[tokio::test]
 async fn opens_a_terminal_while_the_setup_script_runs() {
     let mut env = Env::new().await;
     use_plain_shell(&mut env.api.state);

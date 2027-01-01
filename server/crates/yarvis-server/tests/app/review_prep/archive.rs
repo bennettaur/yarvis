@@ -16,7 +16,7 @@ use yarvis_server::features::review_workspaces::service::{
     review_session_folder, review_workspace_dir,
 };
 
-use super::{PrepEnv, github};
+use super::{GitHold, PrepEnv, github};
 use crate::common::pty::{open_review_terminal, use_plain_shell};
 
 async fn upkeep(env: &PrepEnv) -> UpkeepResult {
@@ -291,6 +291,33 @@ async fn asks_instead_while_the_user_has_a_terminal_open_in_a_checkout() {
         asks(&items)[0]["body"],
         "r#1: every PR in it is merged or closed, but a terminal is open in a checkout. Archive it from the Review tab when you're done with it."
     );
+    env.api.state.pty.kill_all();
+}
+
+#[tokio::test]
+async fn doesnt_archive_under_a_terminal_opened_while_it_checks_the_checkouts() {
+    let mut env = PrepEnv::new().await;
+    use_plain_shell(&mut env.api.state);
+    let (ws, prs) = workspace(&env, &[github(1)], "user", true).await;
+    *env.review.git_status.lock().unwrap() = Some(String::new());
+    *env.review.git_head.lock().unwrap() = Some(format!("{HEAD_SHA}\n"));
+    set_merged_or_closed(&env, &[github(1)]);
+    let hold = GitHold::default();
+    *env.review.git_status_hold.lock().unwrap() = Some(hold.clone());
+
+    let open = async {
+        hold.reached.notified().await;
+        let args = json!({ "workspaceId": ws, "prId": prs[0] });
+        let opened = open_review_terminal(&env.api.state, &env.api.token, args).await;
+        hold.go.notify_one();
+        opened
+    };
+    let (result, opened) = tokio::join!(upkeep(&env), open);
+    assert_eq!(opened, StatusCode::NO_CONTENT);
+    assert!(result.archived.is_empty());
+    assert_eq!(status_of(&env, ws).await, "active");
+    let id = format!("review-shell:{}", prs[0]);
+    assert!(env.api.state.pty.exists(&id));
     env.api.state.pty.kill_all();
 }
 

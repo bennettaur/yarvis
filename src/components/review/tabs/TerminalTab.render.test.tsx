@@ -28,6 +28,11 @@ let live: boolean;
 let existsFails: boolean;
 let startFails: boolean;
 let attachFails: boolean;
+/** When set, the next `ptyExists` waits on it, then gives the answer it had when asked. */
+let heldCheck: Promise<void> | null;
+/** When set, a start waits on it. */
+let heldStart: Promise<void> | null;
+let checks: number;
 let starts: unknown[][];
 let attached: unknown[][];
 let exit: (() => void) | null;
@@ -55,16 +60,25 @@ beforeEach(() => {
   existsFails = false;
   startFails = false;
   attachFails = false;
+  heldCheck = null;
+  heldStart = null;
+  checks = 0;
   starts = [];
   attached = [];
   exit = null;
   stubPtyApi({
     ptyExists: async () => {
+      checks++;
+      const answer = live;
+      const held = heldCheck;
+      heldCheck = null;
+      await held;
       if (existsFails) throw new Error("the core didn't answer");
-      return live;
+      return answer;
     },
     startReviewShell: async (...args) => {
       starts.push(args);
+      await heldStart;
       if (startFails) throw new Error("too many terminals are open");
       live = true;
     },
@@ -86,6 +100,7 @@ beforeEach(() => {
 afterEach(() => {
   mounted?.unmount();
   mounted = null;
+  setPageHidden(false);
 });
 
 afterAll(() => {
@@ -104,7 +119,38 @@ async function mountTab(p = pr) {
   return m;
 }
 
+function setPageHidden(hidden: boolean) {
+  Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+}
+
+/** Shows the page, which makes a poll paused by hiding it check at once. */
+async function checkNow() {
+  const before = checks;
+  setPageHidden(false);
+  await act(async () => document.dispatchEvent(new Event("visibilitychange")));
+  await waitFor(() => checks > before, "the next check");
+}
+
+/** A promise and the function that settles it. */
+function hold() {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release };
+}
+
 describe("TerminalTab", () => {
+  it("offers nothing until it knows whether a shell runs", async () => {
+    const { held, release } = hold();
+    heldCheck = held;
+    await mountTab();
+    expect(shown()).toContain("Looking for the terminal");
+    expect(shown()).not.toContain("Open terminal");
+    await act(async () => release());
+    await waitFor(() => shown().includes("Open terminal"), "the warning");
+  });
+
   it("warns before opening a shell, and opens it only on the click", async () => {
     const m = await mountTab();
     await waitFor(() => shown().includes("Open terminal"), "the warning");
@@ -139,6 +185,51 @@ describe("TerminalTab", () => {
     expect(starts).toEqual([]);
   });
 
+  it("ignores a check from before the shell ended that answers after it", async () => {
+    live = true;
+    setPageHidden(true);
+    const m = await mountTab();
+    await waitFor(() => exit !== null, "the exit listener");
+    const { held, release } = hold();
+    heldCheck = held;
+    await checkNow();
+    live = false;
+    await act(async () => exit?.());
+    await act(async () => release());
+    expect(shown()).toContain("Open terminal");
+    expect(attached.length).toBe(1);
+
+    // A new shell gets a terminal of its own.
+    buttonNamed(m.host, "Open terminal")?.click();
+    await waitFor(() => attached.length === 2, "the terminal to attach");
+  });
+
+  it("keeps the terminal when a later check fails", async () => {
+    live = true;
+    setPageHidden(true);
+    await mountTab();
+    await waitFor(() => attached.length > 0, "the terminal to attach");
+    existsFails = true;
+    await checkNow();
+    expect(shown()).toContain("Not sandboxed");
+    expect(shown()).not.toContain("Retry");
+    expect(attached.length).toBe(1);
+  });
+
+  it("leaves the keyboard with a comment being written when the shell comes up", async () => {
+    setPageHidden(true);
+    await mountTab();
+    await waitFor(() => shown().includes("Open terminal"), "the warning");
+    const comment = document.createElement("textarea");
+    document.body.append(comment);
+    comment.focus();
+    live = true;
+    await checkNow();
+    await waitFor(() => attached.length > 0, "the terminal to attach");
+    expect(document.activeElement).toBe(comment);
+    comment.remove();
+  });
+
   it("warns again when the shell ends before the terminal attaches", async () => {
     live = true;
     attachFails = true;
@@ -156,13 +247,31 @@ describe("TerminalTab", () => {
     await waitFor(() => shown().includes("too many terminals are open"), "the error");
     expect(shown()).toContain("not sandboxed");
     expect(attached).toEqual([]);
+
+    // Trying again clears the error, and can't be pressed twice.
+    startFails = false;
+    const { held, release } = hold();
+    heldStart = held;
+    buttonNamed(m.host, "Open terminal")?.click();
+    await waitFor(() => buttonNamed(m.host, "Opening…") !== undefined, "the opening state");
+    expect(buttonNamed(m.host, "Opening…")?.disabled).toBe(true);
+    expect(shown()).not.toContain("too many terminals are open");
+    release();
+    await waitFor(() => attached.length > 0, "the terminal to attach");
   });
 
-  it("can't open before the PR is checked out", async () => {
-    const m = await mountTab({ ...pr, worktreeStatus: "checking-out" } as ReviewWorkspacePr);
-    await waitFor(() => shown().includes("Open terminal"), "the warning");
-    expect(buttonNamed(m.host, "Open terminal")?.disabled).toBe(true);
-  });
+  const notCheckedOut: Partial<ReviewWorkspacePr>[] = [
+    { worktreeStatus: "checking-out" },
+    { status: "cloning" },
+    { headSha: null },
+  ];
+  for (const change of notCheckedOut) {
+    it(`can't open before the PR is checked out: ${JSON.stringify(change)}`, async () => {
+      const m = await mountTab({ ...pr, ...change });
+      await waitFor(() => shown().includes("Open terminal"), "the warning");
+      expect(buttonNamed(m.host, "Open terminal")?.disabled).toBe(true);
+    });
+  }
 
   it("offers a retry when it can't tell whether a shell runs", async () => {
     existsFails = true;
