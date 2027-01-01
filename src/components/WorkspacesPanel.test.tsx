@@ -139,6 +139,15 @@ const IN_CONTAINER = {
   ],
 };
 
+// A workspace whose one repo holds a markdown file.
+const WITH_PLAN = {
+  ...JUST_CREATED,
+  id: "ws-plan",
+  name: "Write the plan",
+  slug: "write-the-plan",
+  repos: [{ ...WEB_REPO, workspaceId: "ws-plan", worktreePath: "/tmp/ws-plan/web", prs: [] }],
+};
+
 /** List rows beyond the usual ones; empty for most tests. */
 let extraRows: unknown[] = [];
 
@@ -195,6 +204,17 @@ stubSidecarApi({
     if (path === `/api/workspaces/${ARCHIVING.id}`) return json(ARCHIVING);
     if (path === `/api/workspaces/${IN_CONTAINER.id}`) return json(IN_CONTAINER);
     if (path === `/api/workspaces/${ARCHIVE_STOPPED.id}`) return json(ARCHIVE_STOPPED);
+    if (path === `/api/workspaces/${WITH_PLAN.id}`) return json(WITH_PLAN);
+    if (path === `/api/workspaces/${WITH_PLAN.id}/repos/${WEB_REPO.id}/files`)
+      return json(["plan.md"]);
+    if (path === `/api/workspaces/${WITH_PLAN.id}/repos/${WEB_REPO.id}/file`)
+      return json({
+        path: "plan.md",
+        content: "# Plan\n",
+        unreadable: null,
+        hash: "a".repeat(64),
+        size: 7,
+      });
     if (path.startsWith("/api/workspaces/ws-missing")) return json({ error: "not found" }, 404);
     return json([]);
   },
@@ -444,6 +464,36 @@ describe("WorkspacesPanel agent tab", () => {
     await waitFor(shown, "the teammates tab again");
     const tabs = [...host.querySelectorAll("[data-tab-strip] button")];
     expect(tabs.filter((b) => b.textContent === "Teammates")).toHaveLength(1);
+  });
+
+  it("opens a pasted markdown path rendered, and forgets that once its tab is closed", async () => {
+    const mounted = await mountForInteraction(<WorkspacesPanel requested={{ id: WITH_PLAN.id }} />);
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    const rendered = () => [...host.querySelectorAll("h1")].some((h) => h.textContent === "Plan");
+    const pathField = () =>
+      host.querySelector<HTMLInputElement>('input[aria-label="Open a file by path"]');
+    const closeButton = () => host.querySelector<HTMLButtonElement>('[aria-label="Close plan.md"]');
+    const treeRow = () => host.querySelector<HTMLButtonElement>('[title="Edit plan.md"]');
+
+    const allFiles = () =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent === "All files");
+    await waitFor(() => allFiles() !== undefined, "the side panel");
+    allFiles()?.click();
+    await waitFor(() => treeRow() !== null, "the file list");
+
+    const field = pathField();
+    if (!field) throw new Error("no path field");
+    typeInto(field, "/tmp/ws-plan/web/plan.md");
+    field.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await waitFor(rendered, "the preview");
+
+    closeButton()?.click();
+    await waitFor(() => closeButton() === null, "the tab to close");
+
+    treeRow()?.click();
+    await waitFor(() => host.querySelector(".cm-content") !== null, "the source");
+    expect(rendered()).toBe(false);
   });
 
   it("titles the agent tab after the harness the live session runs", async () => {
