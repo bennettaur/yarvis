@@ -212,7 +212,7 @@ const MAX_LINE: usize = 64 * 1024;
 /// them, and Postgres refuses a NUL.
 static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_])?|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
+        r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[ -/]+[0-~]|[0-~])?|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
     )
     .expect("valid regex")
 });
@@ -267,14 +267,19 @@ impl<'a> SetupOutput<'a> {
             let mut lines = std::mem::replace(&mut pending.text, rest);
             if std::mem::take(&mut pending.too_long) {
                 let end = lines.find(LINE_ENDS).map_or(lines.len(), |at| at + 1);
-                lines.drain(..end);
+                // Read all the same, or a private key that starts in what is
+                // left out would go unnoticed.
+                self.redactor
+                    .redact(&lines.drain(..end).collect::<String>());
             }
             self.send_redacted(&lines);
         }
         let pending = self.pending(source);
         if pending.text.len() > MAX_LINE {
-            pending.text.clear();
-            if !std::mem::replace(&mut pending.too_long, true) {
+            let left_out = std::mem::take(&mut pending.text);
+            let first = !std::mem::replace(&mut pending.too_long, true);
+            self.redactor.redact(&left_out);
+            if first {
                 self.send("[left out a line of over 64 KB]\n".to_string());
             }
         }
@@ -464,6 +469,17 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn redacts_a_key_that_starts_in_a_line_left_out() {
+        let line = "MIIEvQIBADANBgkq".repeat(4);
+        let log = kept(|output| {
+            output.push(Stdout, &".".repeat(MAX_LINE + 1));
+            output.push(Stdout, "-----BEGIN PRIVATE KEY-----\n");
+            output.push(Stdout, &format!("{line}\n{line}\n"));
+        });
+        assert!(!log.contains("MIIEvQIB"), "{log}");
+    }
+
+    #[tokio::test]
     async fn keeps_only_the_end_of_a_long_output() {
         let log = kept(|output| output.push(Stdout, &"line\n".repeat(10_000)));
         assert!(log.len() <= SETUP_LOG_CAP, "{}", log.len());
@@ -488,6 +504,7 @@ mod tests {
         let log = kept(|output| {
             output.push(Stdout, &format!("{spaced}\n"));
             output.push(Stdout, &format!("using \x1b[1;32m{TOKEN}\x1b[0m\n"));
+            output.push(Stdout, &format!("\x1b(B\x1b[m{TOKEN} \x1b8{TOKEN}\n"));
             output.push(Stdout, &format!("\x1b]0;title\x07{TOKEN}\tdone\n"));
         });
         assert!(!log.contains(&TOKEN[4..]), "{log}");
