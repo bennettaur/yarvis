@@ -1000,7 +1000,7 @@ async fn begin(state: AppState, context: ProofContext, claim: RunHandle) -> Revi
 }
 
 /// `work`, with a panic as an error, so a run always gets to save how it ended.
-async fn caught<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+pub(super) async fn caught<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
     AssertUnwindSafe(work)
         .catch_unwind()
         .await

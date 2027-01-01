@@ -36,8 +36,11 @@ use yarvis_agent_cli::{AgentRunEvent, AgentRunFinalStatus};
 use yarvis_db::Timestamp;
 use yarvis_llm::error::redact_secrets;
 
+use super::claim_proof::caught;
 use super::git::{ChangeStatus, ReviewGitOptions};
-use super::mutant_copy::{CopiedPr, MutantCopyDeps, create_mutant_copy, remove_mutant_copy};
+use super::mutant_copy::{
+    CopiedPr, MutantCopyDeps, create_mutant_copy, mutant_copy_path, remove_mutant_copy,
+};
 use super::mutants::{LineRange, MutationPlan, parse_plan};
 use super::mutation_config::{MutationTestingConfig, get_mutation_testing_config};
 use super::mutation_executor::{
@@ -51,6 +54,7 @@ use super::mutation_prompts::{
 use super::mutation_report::{
     MutantOutcome, MutationExecution, MutationFinding, MutationSummary, summarize,
 };
+use super::progress::RunHandle;
 use super::service::{
     ReviewDeps, ReviewWorkspaceError, ReviewWorkspacePr, get_review_pr, require_active_workspace,
     review_changed_files, review_clone_path,
@@ -394,9 +398,11 @@ fn error_text(e: &impl std::fmt::Display) -> String {
         .collect()
 }
 
-/// What a pass needs once its copy exists.
+/// What a pass needs once its row exists.
 struct PassContext {
     row: MutationRunRow,
+    pr: CopiedPr,
+    /// Where its copy goes.
     copy_path: PathBuf,
     prompt: String,
     changed_paths: HashSet<String>,
@@ -407,8 +413,8 @@ struct PassContext {
 
 /// Starts a pass, or answers with the one already running for this PR. The
 /// request carries the head the user was looking at, and nothing starts
-/// unless it is still the PR's head. Answers once the scratch copy exists;
-/// planning, running and explaining carry on in the background.
+/// unless it is still the PR's head. Answers once the pass is recorded;
+/// copying, planning, running and explaining carry on in the background.
 pub async fn start_mutation_testing(
     state: &AppState,
     workspace_id: Uuid,
@@ -447,30 +453,45 @@ pub async fn start_mutation_testing(
             "this pull request is still being updated",
         ));
     };
-    let prepared = prepare_pass(state, &pr, &head_sha, review_deps.as_ref(), &claim).await;
-    claim.finish();
-    let mut ctx = prepared?;
-
-    let mutation = &state.review_workspaces.mutation;
-    ctx.cancel = mutation
-        .registry
-        .start(&ctx.row.id.to_string())
-        .map_err(ReviewWorkspaceError::internal)?;
-    let run_id = ctx.row.id;
-    tokio::spawn(run_pass(state.clone(), ctx));
+    // Its own task: a request dropped part way must not leave the PR claimed,
+    // or a row nothing is running.
+    let run_id = tokio::spawn(begin(state.clone(), pr, head_sha, review_deps, claim))
+        .await
+        .map_err(ReviewWorkspaceError::internal)??;
     Ok(Started {
         run_id,
         existing: false,
     })
 }
 
-/// Reads the PR's changes, records the pass and makes its copy.
+/// Records the pass and leaves it going in the background.
+async fn begin(
+    state: AppState,
+    pr: ReviewWorkspacePr,
+    head_sha: String,
+    review_deps: Arc<dyn ReviewDeps>,
+    claim: RunHandle,
+) -> ReviewResult<Uuid> {
+    let prepared = prepare_pass(&state, &pr, &head_sha, review_deps.as_ref(), &claim).await;
+    let ctx = match prepared {
+        Ok(ctx) => ctx,
+        Err(e) => {
+            claim.finish();
+            return Err(e);
+        }
+    };
+    let run_id = ctx.row.id;
+    tokio::spawn(run_pass(state, ctx, claim));
+    Ok(run_id)
+}
+
+/// Reads the PR's changes and records the pass.
 async fn prepare_pass(
     state: &AppState,
     pr: &ReviewWorkspacePr,
     head_sha: &str,
     review_deps: &dyn ReviewDeps,
-    claim: &super::progress::RunHandle,
+    claim: &RunHandle,
 ) -> ReviewResult<PassContext> {
     let db = state.db.pool()?;
     let mutation = &state.review_workspaces.mutation;
@@ -518,38 +539,21 @@ async fn prepare_pass(
     .bind(Utc::now())
     .fetch_one(db)
     .await?;
-    mutation.copies().insert(row.id);
-    let copy = create_mutant_copy(
-        root,
-        &CopiedPr::from(pr),
-        row.id,
-        head_sha,
-        &mutation.deps.copy,
-    )
-    .await;
-    let copy_path = match copy {
-        Ok(copy) => copy.path,
-        Err(e) => {
-            mutation.copies().remove(&row.id);
-            sqlx::query(
-                "UPDATE mutation_runs SET status = 'failed', phase = 'done', error = $2, \
-                 finished_at = now() WHERE id = $1",
-            )
-            .bind(row.id)
-            .bind(error_text(&e))
-            .execute(db)
-            .await?;
-            return Err(ReviewWorkspaceError::internal(e));
-        }
-    };
+    let cancel = mutation
+        .registry
+        .start(&row.id.to_string())
+        .map_err(ReviewWorkspaceError::internal)?;
+    let pr = CopiedPr::from(pr);
+    let copy_path = mutant_copy_path(root, &pr, row.id);
     Ok(PassContext {
         row,
+        pr,
         copy_path,
         prompt,
         changed_paths,
         changed_ranges: ranges,
         settings,
-        cancel: CancellationToken::new(),
+        cancel,
     })
 }
 
@@ -677,13 +681,31 @@ struct PassEnd {
     notes: Vec<String>,
 }
 
-async fn run_pass(state: AppState, ctx: PassContext) {
+async fn run_pass(state: AppState, ctx: PassContext, claim: RunHandle) {
     let mutation = state.review_workspaces.mutation.clone();
     let key = ctx.row.id.to_string();
     let cost = Arc::new(Mutex::new(0.0f64));
     let latest: Arc<Mutex<Option<MutationExecution>>> = Arc::default();
 
-    let end = match plan_and_run(&state, &ctx, &cost, &latest).await {
+    mutation.mark_copy_in_use(ctx.row.id, true);
+    let copying = create_mutant_copy(
+        state.workspaces.root(),
+        &ctx.pr,
+        ctx.row.id,
+        &ctx.row.head_sha,
+        &mutation.deps.copy,
+    );
+    // Dropping the copying kills its `cp`.
+    let copied = tokio::select! {
+        copied = caught(copying) => copied,
+        () = ctx.cancel.cancelled() => Err("stopped".into()),
+    };
+    claim.finish();
+    let ended = match copied {
+        Ok(_) => plan_and_run(&state, &ctx, &cost, &latest).await,
+        Err(e) => Err((e, Vec::new())),
+    };
+    let end = match ended {
         Ok(end) => end,
         Err((e, notes)) => {
             if ctx.cancel.is_cancelled() {
@@ -764,7 +786,7 @@ async fn run_pass(state: AppState, ctx: PassContext) {
             ctx.copy_path.display()
         );
     }
-    mutation.copies().remove(&ctx.row.id);
+    mutation.mark_copy_in_use(ctx.row.id, false);
 }
 
 type PassFailure = (String, Vec<String>);
@@ -1221,6 +1243,7 @@ mod tests {
     fn a_pass_can_run_on_another_thread(
         state: &AppState,
         ctx: PassContext,
+        claim: RunHandle,
         review: Arc<dyn ReviewDeps>,
     ) {
         fn assert_send<T: Send>(_: T) {}
@@ -1234,6 +1257,6 @@ mod tests {
             },
             review,
         ));
-        assert_send(run_pass(state.clone(), ctx));
+        assert_send(run_pass(state.clone(), ctx, claim));
     }
 }

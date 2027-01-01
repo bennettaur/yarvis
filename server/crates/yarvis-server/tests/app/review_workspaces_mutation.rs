@@ -977,6 +977,84 @@ mod a_pass {
     }
 
     #[tokio::test]
+    async fn answers_before_copying_and_can_be_cancelled_while_copying() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        env.mutation_deps().copy.cp = Some(Arc::new(|_| Box::pin(std::future::pending())));
+
+        let started = tokio::time::timeout(
+            Duration::from_secs(10),
+            env.start(&p.base, &p.head_sha, json!({})),
+        );
+        let (status, body) = started.await.expect("an answer before the copy is made");
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let (status, _) = env
+            .call("POST", &format!("{}/mutation-testing/cancel", p.base), None)
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "cancelled");
+        assert_eq!(row["error"], Value::Null);
+
+        // The PR is free again.
+        env.mutation_deps().copy.cp = None;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "succeeded", "{row}");
+    }
+
+    #[tokio::test]
+    async fn finishes_the_pass_when_the_client_leaves_while_it_starts() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let copying = Gate::new();
+        let gate = Gate::new();
+        env.mutation_deps().copy.cp = Some(Arc::new({
+            let (copying, gate) = (copying.clone(), gate.clone());
+            move |_| {
+                let (copying, gate) = (copying.clone(), gate.clone());
+                Box::pin(async move {
+                    copying.open();
+                    gate.wait().await;
+                    Err("disk full".into())
+                })
+            }
+        }));
+
+        // Dropped as soon as the copy is under way, as a closed connection drops it.
+        tokio::select! {
+            biased;
+            () = copying.wait() => {}
+            () = async {
+                env.start(&p.base, &p.head_sha, json!({})).await;
+                std::future::pending().await
+            } => {}
+        }
+        gate.open();
+
+        let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM mutation_runs")
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+        let row = env.finished(&id.to_string()).await;
+        assert_eq!(row["status"], "failed");
+        assert!(
+            row["error"].as_str().unwrap().contains("disk full"),
+            "{row}"
+        );
+        assert!(env.copies_in(&p.ws).is_empty());
+
+        env.mutation_deps().copy.cp = None;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "succeeded", "{row}");
+    }
+
+    #[tokio::test]
     async fn fails_on_a_plan_that_doesnt_match_the_schema_and_removes_the_copy() {
         let env = Env::new().await;
         env.write_answers(&json!({ "mutants": "lots" }), &findings());
