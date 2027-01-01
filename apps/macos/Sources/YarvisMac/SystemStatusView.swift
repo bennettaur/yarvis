@@ -2,7 +2,7 @@ import SwiftUI
 import YarvisClient
 
 /// Omni's Settings widget: read-only system status, read every 5 seconds
-/// while it shows. Configuration lives in Settings.
+/// while it shows. Configuration lives on the Settings page.
 struct SystemStatusView: View {
     let client: YarvisClient
     @State private var system = SystemStatus()

@@ -9,13 +9,20 @@ const json = (body: unknown) =>
     headers: { "content-type": "application/json" },
   });
 
+let serverUp = true;
+const whenUp = <T,>(value: T): T => {
+  if (!serverUp) throw new Error("server down");
+  return value;
+};
+
 stubSidecarApi({
-  getHealth: async () => ({ status: "ok", service: "yarvis", uptimeSeconds: 1 }) as never,
-  getStatus: async () => ({
-    service: "yarvis",
-    databaseConfigured: true,
-    providers: { anthropic: true, gemini: false, cerebras: false, huggingface: false },
-  }),
+  getHealth: async () => whenUp({ status: "ok", service: "yarvis", uptimeSeconds: 1 }) as never,
+  getStatus: async () =>
+    whenUp({
+      service: "yarvis",
+      databaseConfigured: true,
+      providers: { anthropic: true, gemini: false, cerebras: true, huggingface: false },
+    }),
   getDbHealth: async () => ({ configured: true, reachable: true }),
   sidecarFetch: async (path: string) => {
     if (path.startsWith("/api/chat/providers"))
@@ -36,6 +43,7 @@ let cleanup: (() => void) | null = null;
 afterEach(() => {
   cleanup?.();
   cleanup = null;
+  serverUp = true;
   localStorage.clear();
 });
 afterAll(() => resetSidecarApi());
@@ -71,7 +79,7 @@ describe("OmniView builder thread", () => {
 });
 
 describe("OmniView Settings widget", () => {
-  it("shows the system status", async () => {
+  async function mountStatus() {
     localStorage.setItem(
       "yarvis.omni.spec",
       JSON.stringify({
@@ -79,8 +87,33 @@ describe("OmniView Settings widget", () => {
         elements: { status: { type: "Settings", props: {}, children: [] } },
       }),
     );
-    const host = await mount();
+    return mount();
+  }
+
+  /** Each provider row's label and what its dot says, in order. */
+  const keyRows = (host: HTMLElement) =>
+    Array.from(host.querySelectorAll('[role="img"][aria-label*="key" i]')).map((dot) => [
+      dot.parentElement?.previousElementSibling?.textContent,
+      dot.getAttribute("aria-label"),
+    ]);
+
+  it("shows the server, the database and which provider keys are set", async () => {
+    const host = await mountStatus();
     await waitFor(() => host.textContent?.includes("Databasereachable") ?? false);
-    expect(host.querySelector('[role="img"][aria-label="Key set"]')).not.toBeNull();
+    expect(host.textContent).toContain("Serverok");
+    expect(keyRows(host)).toEqual([
+      ["Anthropic key", "Key set"],
+      ["Gemini key", "Key missing"],
+      ["Cerebras key", "Key set"],
+      ["Hugging Face key", "Key missing"],
+    ]);
+  });
+
+  it("says the server is down, and claims nothing about the rest", async () => {
+    serverUp = false;
+    const host = await mountStatus();
+    await waitFor(() => host.textContent?.includes("Serverdown") ?? false);
+    expect(host.textContent).toContain("Databaseunknown");
+    expect(new Set(keyRows(host).map(([, says]) => says))).toEqual(new Set(["Checking key"]));
   });
 });

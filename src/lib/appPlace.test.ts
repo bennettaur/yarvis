@@ -36,6 +36,7 @@ describe("parseAppPlace", () => {
     expect(parseAppPlace("yarvis://tab/nope")).toBeNull();
     expect(parseAppPlace("yarvis://tab/prs/extra")).toBeNull();
     expect(parseAppPlace("yarvis://setup/extra")).toBeNull();
+    expect(parseAppPlace("yarvis://setup/dashboard")).toBeNull();
     expect(parseAppPlace("https://example.test")).toBeNull();
     expect(parseAppPlace(undefined)).toBeNull();
   });

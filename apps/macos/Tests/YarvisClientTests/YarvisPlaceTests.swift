@@ -20,7 +20,8 @@ import Testing
 
     @Test func leavesAnythingElseInert() {
         for bad in ["https://example.com", "yarvis://", "yarvis://tab", "yarvis://tab/prs/extra", "yarvis://setup/x",
-                    "yarvis://workspace/not-a-uuid", "yarvis://artifact/", "yarvis://unknown/thing", "yarvis://tab//"] {
+                    "yarvis://workspace/not-a-uuid", "yarvis://artifact/", "yarvis://unknown/thing", "yarvis://tab//",
+                    "yarvis://setup/dashboard"] {
             #expect(YarvisPlace(bad) == nil, "\(bad)")
         }
     }
