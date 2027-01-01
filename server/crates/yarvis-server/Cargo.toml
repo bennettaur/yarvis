@@ -30,7 +30,7 @@ html5gum = "0.9"
 http-body-util = "0.1"
 libc = "0.2"
 oauth2 = { version = "5", default-features = false }
-p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "std"] }
 portable-pty = "0.9"
 # Stdio MCP children run in their own process group, so npx grandchildren
 # die with the connection.
