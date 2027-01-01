@@ -187,6 +187,7 @@ struct FakeDeps {
     /// When set, loading the PR waits on it, holding a refresh open.
     load_gate: Arc<Mutex<Option<Gate>>>,
     setup_script: Arc<Mutex<Option<String>>>,
+    git_panics: Arc<Mutex<bool>>,
 }
 
 #[async_trait]
@@ -218,6 +219,8 @@ impl ReviewDeps for FakeDeps {
     }
 
     fn git(&self, _options: &ReviewGitOptions) -> ReviewGit {
+        let panics = *self.git_panics.lock().unwrap();
+        assert!(!panics, "a fake panic");
         review_git(&ReviewGitOptions {
             allow_file_protocol: true,
             ..ReviewGitOptions::default()
@@ -243,6 +246,7 @@ struct Env {
     runner: Arc<Mutex<Runner>>,
     load_gate: Arc<Mutex<Option<Gate>>>,
     setup_script: Arc<Mutex<Option<String>>>,
+    git_panics: Arc<Mutex<bool>>,
 }
 
 struct ReadyPr {
@@ -279,6 +283,7 @@ impl Env {
         let runner = Arc::new(Mutex::new(Runner::default()));
         let load_gate = Arc::new(Mutex::new(None));
         let setup_script = Arc::new(Mutex::new(Some("true".to_string())));
+        let git_panics = Arc::new(Mutex::new(false));
         let mut env = Self {
             api: Api::new().await,
             root,
@@ -289,6 +294,7 @@ impl Env {
             runner,
             load_gate,
             setup_script,
+            git_panics,
         };
         env.write_answers(&plan(), &findings());
         let program = env.fake_claude();
@@ -298,6 +304,7 @@ impl Env {
                 remote_url: env.remote.url.clone(),
                 load_gate: env.load_gate.clone(),
                 setup_script: env.setup_script.clone(),
+                git_panics: env.git_panics.clone(),
             }))
             .with_mutation_deps(MutationTestingDeps {
                 run: RunDeps {
@@ -1102,29 +1109,16 @@ mod a_pass {
     }
 
     #[tokio::test]
-    async fn frees_the_pr_when_the_pass_cant_be_prepared() {
+    async fn frees_the_pr_when_preparing_the_pass_panics() {
         let env = Env::new().await;
         let p = env.ready_pr().await;
         env.consent(&p).await;
-        let set_merge_base = async |sha: Option<String>| {
-            let (old,): (Option<String>,) = sqlx::query_as(
-                "UPDATE review_workspace_prs r SET merge_base_sha = $2 \
-                 FROM review_workspace_prs o WHERE r.id = $1::uuid AND o.id = r.id \
-                 RETURNING o.merge_base_sha",
-            )
-            .bind(&p.pr)
-            .bind(sha)
-            .fetch_one(env.api.db())
-            .await
-            .unwrap();
-            old
-        };
-        let merge_base = set_merge_base(None).await;
+        *env.git_panics.lock().unwrap() = true;
         let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
         assert_eq!(env.pass_count().await, 0);
 
-        set_merge_base(merge_base).await;
+        *env.git_panics.lock().unwrap() = false;
         let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         env.finished(&run_id(&body)).await;

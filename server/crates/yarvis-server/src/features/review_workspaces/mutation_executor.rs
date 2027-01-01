@@ -694,7 +694,15 @@ pub(super) async fn caught<T>(work: impl Future<Output = Result<T, String>>) -> 
     AssertUnwindSafe(work)
         .catch_unwind()
         .await
-        .unwrap_or_else(|_| Err("Yarvis hit an error; see Settings → Diagnostics".into()))
+        .unwrap_or_else(|panic| {
+            let message = panic
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| panic.downcast_ref::<&str>().copied())
+                .unwrap_or("no message");
+            tracing::error!("[review-workspaces] a run panicked: {message}");
+            Err("Yarvis hit an error; see Settings → Diagnostics".into())
+        })
 }
 
 pub async fn execute_mutation_plan(
