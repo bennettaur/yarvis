@@ -1341,6 +1341,12 @@ async fn refuses_a_terminal_without_a_checkout_of_this_workspaces_own() {
 async fn removing_a_pr_or_archiving_ends_the_terminal_in_its_checkout() {
     let mut env = Env::new().await;
     use_plain_shell(&mut env.api.state);
+    // The remote only has PR 1.
+    let head = sh(&env.remote.bare, &["rev-parse", "refs/pull/1/head"]);
+    sh(
+        &env.remote.bare,
+        &["update-ref", "refs/pull/2/head", head.trim()],
+    );
     let (ws, ids) = env
         .start_workspace(vec![github_json(1), github_json(2)])
         .await;
