@@ -26,6 +26,7 @@ const shareTab = document.getElementById("share-tab");
 const tabTitle = document.getElementById("tab-title");
 const approvalBar = document.getElementById("approval");
 const approvalText = document.getElementById("approval-text");
+const approvalWorkspace = document.getElementById("approval-workspace");
 const approvalArgs = document.getElementById("approval-args");
 const approvalReview = document.getElementById("approval-review");
 const listenButton = document.getElementById("listen");
@@ -275,8 +276,10 @@ function renderApproval({ focus = true } = {}) {
   if (!next) return;
   const more = approvals.length > 1 ? ` (+${approvals.length - 1} more)` : "";
   const where = next.server ? ` from ${next.server}` : "";
-  const workspace = next.workspace ? ` Workspace: ${next.workspace}` : "";
-  approvalText.textContent = `Yarvis wants to run ${next.name}${where}${more}.${workspace}`;
+  approvalText.textContent = `Yarvis wants to run ${next.name}${where}${more}.`;
+  // Apart from the sentence above, so a title can't pass for the app's words.
+  approvalWorkspace.querySelector("bdi").textContent = next.workspace ?? "";
+  approvalWorkspace.hidden = !next.workspace;
   approvalArgs.textContent = next.args ?? "";
   approvalReview.textContent = reviewText(next.decisionReview);
   approvalReview.hidden = !next.decisionReview;

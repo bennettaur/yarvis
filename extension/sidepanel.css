@@ -117,8 +117,17 @@ pre {
   color: var(--muted);
 }
 .scheduled-task {
+  border-top: 0;
   color: var(--muted);
   font-size: 12px;
+}
+/* The arrow the activity list's summaries drop: here it is the only sign the card opens. */
+.scheduled-task summary {
+  display: list-item;
+  list-style: inside disclosure-closed;
+}
+.scheduled-task [open] > summary {
+  list-style-type: disclosure-open;
 }
 .scheduled-task .body {
   white-space: pre-wrap;
@@ -223,6 +232,12 @@ pre {
 }
 .approval pre {
   max-height: 20vh;
+}
+/* A title can be any length, and the buttons below it must stay in view. */
+.approval-workspace {
+  max-height: 4.5em;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
 }
 .approval-actions {
   display: flex;

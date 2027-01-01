@@ -2915,8 +2915,14 @@ mod routes {
     async fn only_a_send_to_a_workspace_is_labelled_with_one() {
         let env = env().await;
         let id = named_workspace(&env, "Fix the login page").await;
+        let untitled = named_workspace(&env, " ").await.to_string();
         let args = json!({ "workspaceId": id });
         for (tool, args, label) in [
+            (
+                "send_workspace_instruction",
+                &json!({ "workspaceId": untitled }),
+                Some(untitled.as_str()),
+            ),
             (
                 "send_workspace_slash_command",
                 &args,

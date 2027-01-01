@@ -1,6 +1,7 @@
 import { CalendarClockIcon, MessageSquareIcon, PencilIcon, RotateCcwIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { messageLabel, type ThreadMessage, type ToolActivity } from "../lib/chat";
+import { showInvisible } from "../lib/hiddenText";
 import { ConversationEmptyState } from "./ai-elements/conversation";
 import {
   Message,
@@ -52,7 +53,7 @@ function ScheduledTaskPrompt({ label, prompt }: { label: string; prompt: string 
         </TraceCollapsibleTrigger>
         <TraceCollapsibleContent>
           <CodeBlock>
-            <CodeBlockContent className="max-h-64">{prompt}</CodeBlockContent>
+            <CodeBlockContent className="max-h-64">{showInvisible(prompt)}</CodeBlockContent>
           </CodeBlock>
         </TraceCollapsibleContent>
       </TraceCollapsible>

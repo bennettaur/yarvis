@@ -93,6 +93,7 @@ import dev.yarvis.android.ui.artifacts.ArtifactPane
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.artifacts.artifactOf
 import dev.yarvis.android.ui.factory.showInvisible
+import dev.yarvis.android.ui.headsdown.Foldable
 import dev.yarvis.android.ui.headsdown.QUESTION_ARMING_MS
 import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.tools.PromptTool
@@ -470,17 +471,10 @@ private fun ModelChip(state: ThreadState, onChoose: (String, String) -> Unit) {
 /** A scheduled task's prompt, folded like a tool call so it never looks like something the user typed. */
 @Composable
 private fun ScheduledTaskPrompt(prompt: String) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            (if (expanded) "▾" else "▸") + " Yarvis · scheduled task",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.fillMaxWidth()
-                .clickable(onClickLabel = if (expanded) "Hide" else "Show") { expanded = !expanded }
-                .padding(vertical = 6.dp),
-        )
-        if (expanded) Text(showInvisible(prompt), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Foldable("Yarvis · scheduled task", key = prompt) {
+            Text(showInvisible(prompt), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        }
     }
 }
 

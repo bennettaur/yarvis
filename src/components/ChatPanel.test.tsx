@@ -341,7 +341,7 @@ describe("resending a message", () => {
     // Sent again from this surface, so no longer from Telegram.
     ["telegram", null],
   ])(
-    "labels a resent %s message by where it came from while the turn runs",
+    "keeps only a scheduled task's marker when a %s message is resent",
     async (source, metadata) => {
       storedMessages = {
         "chat-a": [
@@ -794,7 +794,6 @@ describe("ChatPanel", () => {
         server: "Notion",
         args: { query: "roadmap" },
         decisionReview: { decision: "approve", reason: "only searches" },
-        workspace: "Fix the login page",
       },
       { type: "hang" },
     ];
@@ -809,11 +808,32 @@ describe("ChatPanel", () => {
     expect(mounted.host.textContent).toContain(
       "The decision model would approve this: only searches",
     );
-    expect(mounted.host.textContent).toContain("Workspace: Fix the login page");
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();
     expect(mounted.host.textContent).toContain("search_pages");
+  });
+
+  it("names the workspace a send goes to when it asks", async () => {
+    scripted = [
+      {
+        type: "tool_approval_request",
+        id: "call-1",
+        toolId: "send_workspace_instruction",
+        name: "send_workspace_instruction",
+        server: "",
+        args: { workspaceId: "w1", instruction: "fix CI" },
+        workspace: "Fix the login page",
+      },
+      { type: "hang" },
+    ];
+    const mounted = await mountForInteraction(createElement(ChatPanel));
+    unmount = mounted.unmount;
+    await say(mounted.host, "tell it to fix CI");
+    await waitFor(
+      () => mounted.host.textContent?.includes("Workspace: Fix the login page") ?? false,
+      "the approval",
+    );
   });
 
   // The Chat tab stays mounted behind other tabs so its turn keeps running;

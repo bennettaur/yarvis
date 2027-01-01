@@ -152,7 +152,7 @@ describe("ChatMessages", () => {
   });
 
   it("folds a scheduled task's prompt away from the user's words, and opens it on request", async () => {
-    const prompt = "[Scheduled task: Check CI]\nLook at CI again";
+    const prompt = "[Scheduled task: Check CI]\nLook at CI again\u202e";
     const host = await mount({
       messages: [
         { role: "user", content: prompt, metadata: { source: "scheduled-task" as const } },
@@ -168,6 +168,8 @@ describe("ChatMessages", () => {
 
     button(scheduled, "Yarvis · scheduled task")?.click();
     await waitFor(() => scheduled.textContent?.includes("Look at CI again") ?? false);
+    // Written out, so nothing in the assistant's own note is hidden from the user.
+    expect(scheduled.textContent).toContain("U+202E");
   });
 
   it("shows the empty hint until there is something to render", async () => {

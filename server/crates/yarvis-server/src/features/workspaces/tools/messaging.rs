@@ -31,8 +31,8 @@ use crate::features::workspaces::service::WorkspaceStatus;
 use crate::features::workspaces::service::session_side::settings_view;
 
 /// The workspace a send is addressed to, as an approval prompt names it: its
-/// title from our own row, or its id when there is no such row or it can't be
-/// read. `None` for any other tool.
+/// title from our own row, or its id when there is no title to show. `None` for
+/// any other tool, and for an id the tool would refuse.
 pub async fn send_target_label(state: &AppState, tool: &str, args: &Value) -> Option<String> {
     if !matches!(
         tool,
@@ -52,7 +52,10 @@ pub async fn send_target_label(state: &AppState, tool: &str, args: &Value) -> Op
             }),
         Err(_) => None,
     };
-    Some(name.unwrap_or_else(|| id.to_string()))
+    Some(
+        name.filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.to_string()),
+    )
 }
 
 /// Most reply text one read_workspace_replies call returns; about two

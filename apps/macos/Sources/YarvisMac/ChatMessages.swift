@@ -100,7 +100,7 @@ private struct ScheduledTaskPrompt: View {
             .buttonStyle(.plain)
             if open {
                 ScrollView {
-                    Text(verbatim: prompt).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(verbatim: showInvisible(prompt)).font(.caption.monospaced()).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxHeight: 256)
