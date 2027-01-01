@@ -99,6 +99,7 @@ pub async fn system_one_ask(
         questions: request.questions,
     })?;
     let url = &request.target.url;
+    let scrub = |e| request.target.saved_values().scrub_error(e);
     let response = post_same_origin(
         http,
         url,
@@ -107,8 +108,11 @@ pub async fn system_one_ask(
         request.timeout,
         request.cancel,
     )
-    .await?;
-    let parsed: NoulResponse = read_json(response, url, request.cancel).await?;
+    .await
+    .map_err(scrub)?;
+    let parsed: NoulResponse = read_json(response, url, request.cancel)
+        .await
+        .map_err(scrub)?;
     parsed.probabilities(
         "System One",
         request.questions.keys().map(|name| (name, name.clone())),

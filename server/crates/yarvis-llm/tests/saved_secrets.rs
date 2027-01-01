@@ -1,0 +1,179 @@
+//! A gateway that echoes back the request it refused must not put the saved
+//! key or a header value in an error, whichever client made the call.
+
+mod common;
+
+use std::collections::BTreeMap;
+
+use common::{FakeServer, Reply, context, custom_provider, model};
+use futures_util::StreamExt;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use yarvis_llm::catalog::ModelCapability::Chat;
+use yarvis_llm::complexity::ModelSelection;
+use yarvis_llm::decision::{DecisionRequest, SystemOneDecision, decide};
+use yarvis_llm::embeddings::OpenAiEmbeddings;
+use yarvis_llm::error::{LlmError, client_error, describe_error, error_detail};
+use yarvis_llm::generate::{GenerateOptions, generate_text};
+use yarvis_llm::http::default_http_client;
+use yarvis_llm::registry::{
+    CustomProviderApiKind, CustomProviderSecrets, ProviderContext, resolve_model,
+};
+use yarvis_llm::system_one::NoulQuestion;
+use yarvis_llm::types::{Message, ModelRequest};
+
+/// Neither looks like a credential `redact_secrets` knows.
+const KEY: &str = "plum/otter.4471";
+const TENANT: &str = r#"{"tenant":"acme-9931"}"#;
+/// Too short to replace inside a longer word.
+const PIN: &str = "x7q";
+
+fn secrets() -> CustomProviderSecrets {
+    CustomProviderSecrets {
+        api_key: Some(KEY.into()),
+        headers: [
+            ("X-Gateway".to_string(), TENANT.to_string()),
+            ("X-Pin".to_string(), PIN.to_string()),
+        ]
+        .into(),
+    }
+}
+
+fn echo() -> Value {
+    json!({ "error": { "message": format!("refused {KEY} for {TENANT} with pin {PIN}") } })
+}
+
+async fn provider(kind: CustomProviderApiKind, reply: Reply) -> (FakeServer, ProviderContext) {
+    let server = FakeServer::start(vec![reply]).await;
+    let row = custom_provider("p", kind, &server.base, vec![model("m", &[Chat])]);
+    (server, context(vec![(row, secrets())]))
+}
+
+/// Checks everything an error can be shown or logged as.
+fn assert_scrubbed(error: &LlmError) {
+    for text in [
+        client_error(error),
+        error_detail(error),
+        describe_error(error),
+        error.to_string(),
+        format!("{error:?}"),
+    ] {
+        assert!(text.contains("refused [redacted] for"), "{text}");
+        for secret in [KEY, "acme-9931", PIN] {
+            assert!(!text.contains(secret), "{text}");
+        }
+    }
+}
+
+const CHAT_KINDS: [CustomProviderApiKind; 4] = [
+    CustomProviderApiKind::Openai,
+    CustomProviderApiKind::OpenaiChat,
+    CustomProviderApiKind::Anthropic,
+    CustomProviderApiKind::Ollama,
+];
+
+#[tokio::test]
+async fn a_refused_chat_call_hides_the_saved_values() {
+    for kind in CHAT_KINDS {
+        let (_server, ctx) = provider(kind, Reply::with_status(401, echo())).await;
+        let mut options = GenerateOptions::new(resolve_model(&ctx, "custom:p", "m", None).unwrap());
+        options.messages = vec![Message::user("hi")];
+        let error = generate_text(options).await.unwrap_err();
+        assert_eq!(error.status(), Some(401));
+        assert_scrubbed(&error);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_stream_hides_the_saved_values() {
+    for kind in CHAT_KINDS {
+        let (_server, ctx) = provider(kind, Reply::with_status(401, echo())).await;
+        let model = resolve_model(&ctx, "custom:p", "m", None).unwrap();
+        let error = model
+            .stream(&ModelRequest::default(), &CancellationToken::new())
+            .await
+            .err()
+            .unwrap();
+        assert_scrubbed(&error);
+    }
+}
+
+#[tokio::test]
+async fn an_error_inside_an_open_stream_hides_the_saved_values() {
+    let (_server, ctx) = provider(
+        CustomProviderApiKind::OpenaiChat,
+        Reply::sse(&[(None, echo())]),
+    )
+    .await;
+    let model = resolve_model(&ctx, "custom:p", "m", None).unwrap();
+    let mut stream = model
+        .stream(&ModelRequest::default(), &CancellationToken::new())
+        .await
+        .unwrap();
+    let error = loop {
+        match stream.next().await.expect("the stream fails") {
+            Ok(_) => {}
+            Err(error) => break error,
+        }
+    };
+    assert_scrubbed(&error);
+}
+
+#[tokio::test]
+async fn a_refused_decision_hides_the_saved_values() {
+    for kind in [
+        CustomProviderApiKind::Ollama,
+        CustomProviderApiKind::Systemone,
+    ] {
+        let (_server, ctx) = provider(kind, Reply::with_status(401, echo())).await;
+        let error = decide::<Value>(
+            &ctx,
+            &ModelSelection {
+                provider: "custom:p".into(),
+                model: "m".into(),
+                effort: None,
+            },
+            DecisionRequest {
+                system: "sys",
+                prompt: "question",
+                schema: &json!({ "type": "object" }),
+                system_one: Some(SystemOneDecision {
+                    questions: BTreeMap::from([(
+                        "ok".to_string(),
+                        NoulQuestion {
+                            instructions: "Is it ok?".into(),
+                            criteria: None,
+                        },
+                    )]),
+                    to_answer: Box::new(|_| Value::Null),
+                }),
+                ollama_max_tokens: None,
+                max_retries: Some(0),
+                timeout: None,
+                cancel: CancellationToken::new(),
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_scrubbed(&error);
+    }
+}
+
+#[tokio::test]
+async fn a_refused_embedding_hides_the_saved_values() {
+    let server = FakeServer::start(vec![Reply::with_status(401, echo())]).await;
+    let headers: Vec<(String, String)> = secrets().headers.into_iter().collect();
+    let error = OpenAiEmbeddings::new(
+        default_http_client(),
+        &server.base,
+        "m",
+        768,
+        Some(KEY),
+        &headers,
+    )
+    .unwrap()
+    .embed_many(&["text"], &CancellationToken::new())
+    .await
+    .unwrap_err();
+    assert_scrubbed(&error);
+}

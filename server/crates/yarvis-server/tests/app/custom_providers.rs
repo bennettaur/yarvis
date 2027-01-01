@@ -1238,6 +1238,30 @@ mod connection_tests {
     }
 
     #[tokio::test]
+    async fn scrubs_a_short_saved_value_only_where_it_stands_alone() {
+        let env = env().await;
+        let proxy = serve(|_, _| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "bad pin x7q for box7qa" })),
+            )
+                .into_response()
+        })
+        .await;
+        let id = openai_provider(&env, &proxy).await;
+        set_custom_provider_secret(
+            &env.api.state.secrets,
+            id.clone(),
+            "header:X-Pin".into(),
+            "x7q".into(),
+        )
+        .unwrap();
+        let body = test(&env, &id).await;
+        let detail = body["detail"].as_str().unwrap();
+        assert!(detail.contains("bad pin [redacted] for box7qa"), "{detail}");
+    }
+
+    #[tokio::test]
     async fn tests_a_model_tagged_reasoning_with_an_effort() {
         let env = env().await;
         let proxy = serve(|_, _| responses_reply("OK")).await;

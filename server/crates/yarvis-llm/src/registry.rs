@@ -28,6 +28,7 @@ use crate::providers::gemini::{self, GeminiModel};
 use crate::providers::openai_chat::{CEREBRAS_BASE_URL, OpenAiChatModel};
 use crate::providers::openai_responses::{OpenAiResponsesModel, ResponsesOptions};
 use crate::providers::{ClientConfig, supports_adaptive_thinking};
+use crate::scrub::{SavedValues, ScrubbedModel};
 use crate::url_safety::{OutboundUrlOptions, validate_outbound_url};
 
 pub const CUSTOM_PROVIDER_PREFIX: &str = "custom:";
@@ -96,6 +97,18 @@ pub struct CustomProviderSecrets {
     pub api_key: Option<String>,
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+}
+
+impl CustomProviderSecrets {
+    /// The key and header values, to keep out of what the provider says.
+    pub fn saved_values(&self) -> SavedValues {
+        SavedValues::new(
+            self.api_key
+                .iter()
+                .chain(self.headers.values())
+                .map(String::as_str),
+        )
+    }
 }
 
 #[derive(Clone, Default)]
@@ -353,6 +366,18 @@ pub struct DirectTarget {
     pub model: String,
 }
 
+impl DirectTarget {
+    /// The header values to keep out of an error. The content type is ours.
+    pub(crate) fn saved_values(&self) -> SavedValues {
+        SavedValues::new(
+            self.headers
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+                .map(|(_, value)| value.as_str()),
+        )
+    }
+}
+
 /// The headers carry the provider's key, so only their names are shown.
 impl std::fmt::Debug for DirectTarget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -512,7 +537,7 @@ fn resolve_custom(
         model_id: model_id.to_string(),
         effort,
     };
-    Ok(match row.api_kind {
+    let model: Arc<dyn LanguageModel> = match row.api_kind {
         CustomProviderApiKind::Openai => Arc::new(OpenAiResponsesModel::new(
             config(row.base_url.clone()),
             ResponsesOptions {
@@ -536,7 +561,11 @@ fn resolve_custom(
                 "a System One model answers decision questions only, not chat".into(),
             ));
         }
-    })
+    };
+    Ok(Arc::new(ScrubbedModel {
+        model,
+        saved: secrets.saved_values(),
+    }))
 }
 
 fn resolve_built_in(

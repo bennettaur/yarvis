@@ -674,33 +674,9 @@ const DECISION_TEST_QUESTION: &str = "Is the front door open?";
 /// address, which is in the public domain. 16 kHz mono, the rate speech models
 /// take.
 const TEST_SPEECH: &[u8] = include_bytes!("../../assets/voice/test_speech.wav");
-/// Shorter values are too likely to match ordinary text to be worth
-/// scrubbing. Counted in UTF-16 units.
-const MIN_SCRUBBED_SECRET_CHARS: usize = 6;
 
 fn elapsed_ms(started: Instant) -> u64 {
     (started.elapsed().as_secs_f64() * 1000.0).round() as u64
-}
-
-/// Replaces this provider's saved key and header values in `text`.
-///
-/// `redact_secrets` only knows common credential shapes and header names. A
-/// gateway that echoes back the request it refused can repeat a custom
-/// header with any name, and this text is what the UI offers to copy into a
-/// bug report.
-pub(crate) fn scrub_saved_secrets(secrets: &CustomProviderSecrets, text: String) -> String {
-    secrets
-        .api_key
-        .iter()
-        .chain(secrets.headers.values())
-        .filter(|value| value.encode_utf16().count() >= MIN_SCRUBBED_SECRET_CHARS)
-        .fold(text, |out, value| {
-            if out.contains(value.as_str()) {
-                out.replace(value.as_str(), "[redacted]")
-            } else {
-                out
-            }
-        })
 }
 
 /// Why a test failed: the line for the log, the one the UI shows, and the
@@ -741,7 +717,8 @@ fn failure(
     started: Instant,
     failure: TestFailure,
 ) -> TestResult {
-    let scrub = |text: String| scrub_saved_secrets(secrets, text);
+    let saved = secrets.saved_values();
+    let scrub = |text: String| saved.scrub(&text);
     tracing::warn!(
         "[custom-providers] {what} for {provider_name} failed: {}",
         scrub(failure.log)
@@ -979,7 +956,9 @@ async fn test_provider_model(
                 latency_ms: elapsed_ms(started),
                 models: None,
                 reply: Some(
-                    scrub_saved_secrets(&secrets, reply)
+                    secrets
+                        .saved_values()
+                        .scrub(&reply)
                         .trim_matches(is_js_space)
                         .chars()
                         .take(MAX_REPLY_CHARS)
