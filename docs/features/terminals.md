@@ -85,8 +85,8 @@ and desktop UI don't.
 - **Rename a tab** from its context menu or a pane's. The name stays on this
   Mac. Leave it blank to go back to the automatic name.
 - **Terminal menu:** New Tab, Split Right, Split Below, Close Tab and the text
-  size. Its shortcuts also work while the terminal is on screen without
-  keyboard focus, except Cmd+W, which then closes the window.
+  size. Its tab and split shortcuts also work while the terminal is on screen
+  without keyboard focus, except Cmd+W, which then closes the window.
 - **Drop files** onto a pane to paste their paths, quoted for the shell. The
   paths are this Mac's, so they don't help if the server is on another machine.
   The quoting is for bash, zsh and fish; a name with control characters needs

@@ -11,10 +11,13 @@ final class TerminalAppearance {
 
     private(set) var size = TerminalFontSize.defaultSize
     private(set) var theme = TerminalTheme.standard
-    /// Why the last size change wasn't saved, shown above the terminals.
+    /// Why the last size change wasn't saved, shown above the terminals and in
+    /// Settings → Appearance.
     var saveError: String?
     @ObservationIgnored private let views = NSHashTable<TerminalView>.weakObjects()
     @ObservationIgnored private var loadedFrom: ObjectIdentifier?
+    /// A size chosen while the load was in flight, which its answer mustn't undo.
+    @ObservationIgnored private var sizePicked = false
     /// Cmd+= held down steps faster than a save lands; chaining the saves
     /// leaves the server on the last size rather than whichever write won.
     @ObservationIgnored private var saving: Task<Void, Never>?
@@ -33,15 +36,21 @@ final class TerminalAppearance {
         paint(view)
     }
 
-    /// Reads the saved size and theme once per signed-in client.
+    /// Reads the saved size and theme once per signed-in client. A failed read
+    /// is tried again on the next call.
     func load(client: YarvisClient) {
         let id = ObjectIdentifier(client)
         guard loadedFrom != id else { return }
         loadedFrom = id
+        sizePicked = false
         saveError = nil
         Task {
-            guard let saved = try? await client.terminalAppearance() else { return }
-            apply(saved.fontSize)
+            guard let saved = try? await client.terminalAppearance() else {
+                if loadedFrom == id { loadedFrom = nil }
+                return
+            }
+            guard loadedFrom == id else { return }
+            if !sizePicked { apply(saved.fontSize) }
             theme = saved.theme
             for view in views.allObjects { paint(view) }
         }
@@ -62,6 +71,7 @@ final class TerminalAppearance {
     func set(_ size: Int, app: AppModel, client: YarvisClient) {
         let next = TerminalFontSize.clamp(size)
         guard next != self.size else { return }
+        sizePicked = true
         apply(next)
         // Saving needs admin, so don't send a write the server will refuse.
         if let scopes = app.device?.scopes, !scopes.contains(.admin) {

@@ -113,10 +113,14 @@ describe("AppearanceSection", () => {
 
   it("says so when the terminal text size applied but couldn't be saved", async () => {
     rejectSave = true;
-    const { host, field } = await mountSize();
+    const { host, field, leave } = await mountSize();
     typeInto(field, "14");
     await waitFor(() => !!host.textContent?.includes("couldn't be saved"), "the error");
     expect(getTerminalFontSize()).toBe(14);
+
+    leave();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(host.textContent).toContain("couldn't be saved");
   });
 
   it("turns the attention animation off and back on, storing off as false and on as the default", async () => {

@@ -61,6 +61,8 @@ function ColorThemeSection() {
   );
 }
 
+const inRange = (size: number) => size >= MIN_TERMINAL_FONT_SIZE && size <= MAX_TERMINAL_FONT_SIZE;
+
 function TerminalTextSection() {
   const size = useTerminalFontSize();
   // What is being typed, which may not be a size yet: "1" on the way to "14".
@@ -76,11 +78,13 @@ function TerminalTextSection() {
   const edit = (text: string) => {
     setDraft(text);
     const next = Number(text);
-    if (next >= MIN_TERMINAL_FONT_SIZE && next <= MAX_TERMINAL_FONT_SIZE) choose(next);
+    if (inRange(next)) choose(next);
   };
 
+  // A size in range was applied as it was typed. Applying it again would save
+  // nothing and clear the error from a save that failed.
   const finishEdit = () => {
-    if (draft?.trim()) choose(Number(draft));
+    if (draft?.trim() && !inRange(Number(draft))) choose(Number(draft));
     setDraft(null);
   };
 
