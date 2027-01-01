@@ -169,6 +169,20 @@ class TerminalViewModelTest {
     }
 
     @Test
+    fun `a paste takes the size and leaves an armed Ctrl out of it`() = runTest {
+        val vm = viewModel()
+        vm.onViewport(80, 24)
+        vm.toggleCtrl()
+
+        vm.onPaste()
+        vm.onInput("cd /tmp")
+
+        assertEquals(listOf("cd /tmp"), api.last.sent)
+        assertEquals(1, api.last.focusCount)
+        assertFalse(vm.state.value.ctrlArmed)
+    }
+
+    @Test
     fun `opening takes the size, and a reconnect takes it back only on screen`() = runTest {
         val vm = viewModel()
         vm.onViewport(80, 24)
@@ -397,6 +411,15 @@ class TerminalViewModelTest {
         vm.onTap()
         vm.onInput("y")
         assertEquals(listOf("\t", "y"), api.last.sent)
+    }
+
+    @Test
+    fun `a teammate gets a paste without a tap first`() = runTest {
+        val vm = viewModel(teammate, cwd = null)
+        vm.onViewport(80, 24)
+        vm.onPaste()
+        vm.onInput("hi")
+        assertEquals(listOf("hi"), api.last.sent)
     }
 
     @Test

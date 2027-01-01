@@ -158,6 +158,12 @@ class TerminalViewModel(
         if (!isTeammate) connection?.focus()
     }
 
+    /** Called before pasted text arrives as input. Pasting is typing, and an armed Ctrl isn't meant for it. */
+    fun onPaste() {
+        consumeCtrl()
+        onTap()
+    }
+
     /** Text from the keyboard, as xterm reports it. */
     fun onInput(text: String) {
         if (isTeammate && !tapped) return
