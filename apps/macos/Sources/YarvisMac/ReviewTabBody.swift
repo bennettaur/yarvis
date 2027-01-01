@@ -13,6 +13,7 @@ struct ReviewTabBody: View {
         case .checks: ReviewChecksTab(context: context)
         case .comments: ReviewCommentsTab(context: context)
         case .claude: ReviewClaudeTab(context: context)
+        case .terminal: ReviewTerminalTab(context: context)
         case .diff: ReviewDiffTab(context: context, spec: spec)
         case .file: ReviewFileTab(context: context, spec: spec)
         case .sinceFile: ReviewSinceFileTab(context: context, spec: spec)

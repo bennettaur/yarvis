@@ -184,10 +184,11 @@ async function openSocket(id: string, conn: Connection): Promise<void> {
 /**
  * Opens the socket again, once the session is known to still run for one only
  * the server may start: a server that restarted has lost its sessions, and an
- * attach to a missing id spawns a plain shell under it.
+ * attach to a missing agent id spawns a plain shell under it. One to a PR's
+ * terminal is refused, and its tab then has to ask the user again.
  */
 async function reconnect(id: string, conn: Connection): Promise<void> {
-  if (id.startsWith("ws-claude:")) {
+  if (id.startsWith("ws-claude:") || id.startsWith("review-shell:")) {
     const running = await ptyExists(id).catch(() => null);
     // Everyone left, or a new attach took over, while the check ran.
     if (connections.get(id) !== conn || conn.socket || conn.pendingAttach) return;
@@ -293,6 +294,12 @@ export const startClaudeSession = (
   remoteControl: boolean,
   harness?: string,
 ) => core("pty_start_claude", { workspaceId, cwd, name, remoteControl, harness });
+
+/** Opens the user's own shell in a review workspace PR's checkout, or leaves the
+ * one already running. The server picks the folder from its own record. Warn the
+ * user first: nothing confines the shell, and the checkout is someone else's code. */
+export const startReviewShell = (workspaceId: string, prId: string) =>
+  core("pty_start_review_shell", { workspaceId, prId });
 
 /** A harness a session can be started with, as the picker lists it. */
 export interface HarnessSummary {

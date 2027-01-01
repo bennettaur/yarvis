@@ -18,6 +18,22 @@ pub fn review_session_id(workspace_id: &str) -> String {
     format!("{REVIEW_CLAUDE_PREFIX}{workspace_id}")
 }
 
+/// The PTY id prefix for the user's own terminal in a PR's checkout. Like a
+/// review session's, not attention addressable, so what runs there gets none
+/// of the session tokens.
+const REVIEW_SHELL_PREFIX: &str = "review-shell:";
+
+/// The PTY id of the terminal in a review workspace PR's checkout.
+pub(crate) fn review_shell_id(pr_id: uuid::Uuid) -> String {
+    format!("{REVIEW_SHELL_PREFIX}{pr_id}")
+}
+
+/// Whether `id` names a PR's terminal. Attaching never starts one: the user
+/// does, after a warning, and the server picks the folder.
+pub(crate) fn is_review_shell(id: &str) -> bool {
+    id.starts_with(REVIEW_SHELL_PREFIX)
+}
+
 /// Whether `id` names a review session. Only `spawn_review_claude_session`
 /// may start one: a plain shell under the id would have none of its lockdown.
 pub(crate) fn is_review_session(id: &str) -> bool {

@@ -39,7 +39,8 @@ the design):
   reach them only through `Core` in `src/features/core/mod.rs`, a fixed list of
   narrow methods (`spawn_agent_session`, `resume_agent_session`,
   `spawn_container_agent_session`, `kill_agent_session`,
-  `spawn_review_session`, `kill_review_session`,
+  `spawn_review_session`, `kill_review_session`, `kill_review_shell`,
+  `review_shell_is_running`,
   `send_instruction`, `send_slash_command`, `save_mcp_oauth`,
   `save_github_token`, `harness_run_env`). New ways to act on a session
   belong there, as another narrow method — not as a route that writes to
@@ -1447,6 +1448,16 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     is accepted, since the session is read-only and only loses its folders.
     An archive that couldn't end the session keeps its folders and says so,
     since a running session may still read its settings file.
+
+  The review workspace's **Terminal** tab is the opposite: the user's own
+  shell in a PR's checkout (`review-shell:<prId>`), with no sandbox, so each
+  client warns before it opens one. Only the user can: it starts from
+  `pty_start_review_shell` and nowhere else, so never add a `Core` method,
+  route or agent tool that starts it or types into it. The folder comes from
+  the PR's row (`review_workspaces/shell.rs`), never the request. An attach
+  never starts one, so a reconnect can't skip the warning. Its id isn't
+  attention addressable, so it gets no session tokens. Removal and archive
+  end it under `workspace_lock`, as they do Ask Claude.
   The assistant's `start_claude_code_task` (`claude_tasks/`) is the one caller
   not pointed at a checkout: it runs in a fresh empty folder under
   `<workspacesRoot>/.claude-tasks/`, on a task the chat model wrote. Its

@@ -173,6 +173,7 @@ private struct ReviewNavPrGroup: View {
 
     private static let items: [ReviewTabSpec.Kind] = [
         .description, .reviewers, .checks, .comments, .sinceReview, .verification, .diagram,
+        .terminal,
     ]
 }
 

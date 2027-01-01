@@ -195,6 +195,9 @@ export function refreshReviewPr(workspaceId: string, prId: string) {
 /** The PTY id the core gives a workspace's session; matches `review_session_id` in `pty.rs`. */
 export const reviewClaudeSessionId = (workspaceId: string) => `review-claude:${workspaceId}`;
 
+/** The PTY id the core gives the terminal in a PR's checkout; matches `review_shell_id` in `pty/review.rs`. */
+export const reviewShellSessionId = (prId: string) => `review-shell:${prId}`;
+
 /**
  * Starts Claude Code over the workspace's checked-out PRs, or leaves the one
  * already running. Attach to it at {@link reviewClaudeSessionId}. Passing

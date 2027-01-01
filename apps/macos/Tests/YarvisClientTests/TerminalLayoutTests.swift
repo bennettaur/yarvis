@@ -74,6 +74,7 @@ private func minter() -> TerminalUidMinter {
     @Test func serverStartedSessionsAreGuarded() {
         #expect(isServerStartedSession("ws-claude:w1"))
         #expect(isServerStartedSession("review-claude:r1"))
+        #expect(isServerStartedSession("review-shell:p1"))
         #expect(!isServerStartedSession("tab:terminal/t1/p1"))
     }
 }

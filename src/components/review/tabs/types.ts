@@ -14,7 +14,8 @@ export type StaticTabKind =
   | "diagram"
   | "mutation"
   | "setup"
-  | "claude";
+  | "claude"
+  | "terminal";
 
 export type TabSpec =
   | { kind: StaticTabKind; prId: string }

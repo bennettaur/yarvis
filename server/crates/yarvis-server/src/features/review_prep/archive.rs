@@ -5,8 +5,8 @@
 //!   archived once every PR in it is merged or closed. This is the only
 //!   archiving the user doesn't confirm.
 //! - Leaves a workspace alone when a checkout has uncommitted changes or
-//!   commits of its own, or an Ask Claude session was started in it, and asks
-//!   the user once instead.
+//!   commits of its own, a terminal is open in one, or an Ask Claude session
+//!   was started in it, and asks the user once instead.
 //! - Resolves a prepared PR's attention item once its workspace is archived,
 //!   by this job or by the user.
 //! - Requeues a prep a restart left mid-way.
@@ -38,6 +38,7 @@ use crate::features::attention::raise::{
     resolve_raised_attention,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::core::Core;
 use crate::features::jobs::schedule::JobSchedule;
 use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
 use crate::features::pr::types::PrRef;
@@ -387,6 +388,10 @@ async fn reasons_to_ask(
     let mut reasons = Vec::new();
     if review_session_folder(root, workspace_id).exists() {
         reasons.push("an Ask Claude session was started in it");
+    }
+    let core = Core::new(state);
+    if prs.iter().any(|pr| core.review_shell_is_running(pr.id)) {
+        reasons.push("a terminal is open in a checkout");
     }
     let mut uncommitted = false;
     let mut local_commits = false;

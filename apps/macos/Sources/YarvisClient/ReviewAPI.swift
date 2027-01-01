@@ -87,6 +87,17 @@ extension YarvisClient {
                               body: .object(body)).loadRepoConfig
     }
 
+    /// The PTY id the server gives the terminal in a PR's checkout
+    /// (`review_shell_id` in the server's `pty/review.rs`).
+    public static func reviewShellSessionId(prId: String) -> String { reviewShellPrefix + prId }
+
+    /// Opens the user's own shell in the PR's checkout, or leaves the one
+    /// running. The server picks the folder from its own record. Warn the user
+    /// first: nothing confines the shell, and the checkout is someone else's code.
+    public func startReviewShell(workspaceId: String, prId: String) async throws {
+        _ = try await core("pty_start_review_shell", ["workspaceId": .string(workspaceId), "prId": .string(prId)])
+    }
+
     /// Replays the PR's latest clone, refresh or setup run and follows the
     /// rest of it. Ends at once when there is no recent run.
     public func reviewPrProgress(workspaceId: String, prId: String) throws

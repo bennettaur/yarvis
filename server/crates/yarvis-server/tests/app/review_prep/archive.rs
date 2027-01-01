@@ -1,8 +1,11 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use chrono::Utc;
-use serde_json::Value;
+use serde_json::{Value, json};
+use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_server::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
 use yarvis_server::features::attention::service::{
@@ -266,6 +269,39 @@ async fn asks_instead_when_a_checkout_has_commits_that_arent_on_the_pr() {
         asks(&items)[0]["body"],
         "r#1: every PR in it is merged or closed, but a checkout has commits that aren't on the PR. Archive it from the Review tab when you're done with it."
     );
+}
+
+#[tokio::test]
+async fn asks_instead_while_the_user_has_a_terminal_open_in_a_checkout() {
+    let env = PrepEnv::new().await;
+    let (ws, prs) = workspace(&env, &[github(1)], "user", true).await;
+    *env.review.git_status.lock().unwrap() = Some(String::new());
+    *env.review.git_head.lock().unwrap() = Some(format!("{HEAD_SHA}\n"));
+    set_merged_or_closed(&env, &[github(1)]);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/core/pty_start_review_shell")
+        .header("host", "localhost")
+        .header("authorization", format!("Bearer {}", env.api.token))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({ "workspaceId": ws, "prId": prs[0] }).to_string(),
+        ))
+        .unwrap();
+    let response = yarvis_server::app(env.api.state.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+
+    assert_eq!(upkeep(&env).await.asked, [ws]);
+    assert_eq!(status_of(&env, ws).await, "active");
+    let items = pending(&env).await;
+    assert_eq!(
+        asks(&items)[0]["body"],
+        "r#1: every PR in it is merged or closed, but a terminal is open in a checkout. Archive it from the Review tab when you're done with it."
+    );
+    env.api.state.pty.kill_all();
 }
 
 #[tokio::test]

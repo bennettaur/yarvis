@@ -233,6 +233,20 @@ describe("the PTY socket client", () => {
     unExit();
   });
 
+  it("doesn't attach to a PR's terminal again once the server has lost it", async () => {
+    stubCore({ core: (async () => false) as typeof coreCall });
+    let exited = false;
+    const unOutput = await onPtyOutput("review-shell:gone", () => {});
+    const unExit = await onPtyExit("review-shell:gone", () => {
+      exited = true;
+    });
+    const sockets = await dropAgentSession("review-shell:gone");
+    await waitFor(() => exited, "the exit", 3_000);
+    expect(fakeSockets().length).toBe(sockets);
+    unOutput();
+    unExit();
+  });
+
   it("reconnects to an agent session that still runs, asking again when it can't tell", async () => {
     let asked = 0;
     stubCore({

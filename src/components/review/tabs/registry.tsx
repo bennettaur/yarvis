@@ -12,6 +12,7 @@ import SinceFileTab from "./SinceFileTab";
 import SinceReviewTab from "./SinceReviewTab";
 import { ChecksTab, CommentsTab, DescriptionTab, ReviewersTab } from "./StaticTabs";
 import StoryTab from "./StoryTab";
+import TerminalTab from "./TerminalTab";
 import type { DynamicTabKind, StaticTabKind, TabContext, TabSpec } from "./types";
 import VerificationTab from "./VerificationTab";
 
@@ -28,6 +29,7 @@ export const STATIC_TAB_LABEL: Record<StaticTabKind, string> = {
   mutation: "Mutation testing",
   setup: "Setup",
   claude: "Ask Claude",
+  terminal: "Terminal",
 };
 
 /** The mark before a dynamic tab's title, so the kinds tell apart. */
@@ -126,5 +128,7 @@ export function renderTab(spec: TabSpec, ctx: TabContext): ReactNode {
       return <SetupTab ctx={ctx} />;
     case "claude":
       return <ClaudeTab ctx={ctx} />;
+    case "terminal":
+      return <TerminalTab ctx={ctx} />;
   }
 }

@@ -139,6 +139,16 @@ private let workspaceJSON = #"""
         #expect(path(try only(id).0) == "/api/sidecar/api/review-workspaces/w1/prs/p1/references?path=src%2Fa%20b%2Ets&symbol=go&line=4")
     }
 
+    @Test func openingAPrsTerminalNamesThePrAndNoFolder() async throws {
+        let (c, id) = client(204, "")
+        try await c.startReviewShell(workspaceId: "w1", prId: "p1")
+        let (req, body) = try only(id)
+        #expect(req.httpMethod == "POST")
+        #expect(path(req) == "/api/core/pty_start_review_shell")
+        #expect(body == .object(["workspaceId": .string("w1"), "prId": .string("p1")]))
+        #expect(YarvisClient.reviewShellSessionId(prId: "p1") == "review-shell:p1")
+    }
+
     @Test func aSetupAnswerSendsWhatThePromptShowed() async throws {
         let (c, id) = client(200, prJSON)
         _ = try await c.answerReviewSetup(workspaceId: "w1", prId: "p1", grant: true, script: nil, headSha: sha)
@@ -358,6 +368,7 @@ private let workspaceJSON = #"""
         #expect(ReviewTabSpec.diff(prId: "p1", path: "src/a.ts").id == "diff:p1:src/a.ts")
         #expect(ReviewTabSpec.commit(prId: "p1", sha: sha).id == "commit:p1:\(sha)")
         #expect(ReviewTabSpec(kind: .claude, prId: "p2").id == "claude")
+        #expect(ReviewTabSpec(kind: .terminal, prId: "p1").id == "terminal:p1")
         #expect(ReviewTabSpec(kind: .sinceReview, prId: "p1").id == "since-review:p1")
     }
 

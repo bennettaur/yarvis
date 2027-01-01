@@ -17,9 +17,12 @@ pub fn scope_of(command: &str) -> Option<Scope> {
         "pty_exists" | "pty_is_busy" | "pty_session_harness" => Scope::Read,
         // The agent commands are user-written and can carry an inline
         // `VAR=secret`, so only a device that may start sessions sees them.
-        "get_agent_config" | "pty_write" | "pty_resize" | "pty_kill" | "pty_start_claude" => {
-            Scope::Terminal
-        }
+        "get_agent_config"
+        | "pty_write"
+        | "pty_resize"
+        | "pty_kill"
+        | "pty_start_claude"
+        | "pty_start_review_shell" => Scope::Terminal,
         _ => return None,
     })
 }
@@ -66,6 +69,8 @@ fn value(v: impl serde::Serialize) -> Result<Option<Value>, ApiError> {
 }
 
 /// Runs a command [`scope_of`] knows, after the caller has checked its scope.
+/// `pty_start_review_shell` isn't here: `core_api` runs it, since its folder
+/// comes from the database.
 /// A command's own failure comes back as `400` with the message in `error`,
 /// since the UI shows it to the user.
 /// `builder` is how an agent session in the workspace a `pty_start_claude`

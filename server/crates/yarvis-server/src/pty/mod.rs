@@ -53,6 +53,7 @@ use guards::{
     prepare_slash_command, shell_single_quote,
 };
 pub use review::review_session_id;
+pub(crate) use review::review_shell_id;
 use review::{
     REVIEW_PROMPT_FILE, REVIEW_SESSION_GUARDRAIL, REVIEW_SESSION_REPO_CONFIG_NOTE,
     REVIEW_SETTINGS_FILE, check_review_spawn, exec_claude_program, refuse_plain_review_shell,
@@ -185,6 +186,22 @@ struct SpawnSpec {
     /// a locked builder: the shell's startup and prompt act on the folder
     /// they open in, outside any sandbox.
     direct: Option<DirectStart>,
+}
+
+/// The user's own login shell, with nothing typed into it.
+fn plain_shell(size: Size, cwd: Option<String>, start_offset: u64) -> SpawnSpec {
+    SpawnSpec {
+        size,
+        cwd,
+        initial_command: None,
+        program: None,
+        strip_provider_secrets: false,
+        no_ssh_agent: false,
+        agent: None,
+        start_offset,
+        listeners: None,
+        direct: None,
+    }
 }
 
 /// What a locked builder's session reaches Yarvis and the network through.
@@ -868,21 +885,27 @@ impl PtyManager {
             Ok(offset) => offset,
             Err(live) => return Ok(live),
         };
-        self.spawn_into_state(
-            id,
-            SpawnSpec {
-                size,
-                cwd,
-                initial_command: None,
-                program: None,
-                strip_provider_secrets: false,
-                no_ssh_agent: false,
-                agent: None,
-                start_offset,
-                listeners: None,
-                direct: None,
-            },
-        )
+        if review::is_review_shell(id) {
+            return Err("this pull request's terminal has ended".into());
+        }
+        self.spawn_into_state(id, plain_shell(size, cwd, start_offset))
+    }
+
+    /// Opens the user's own shell in a review workspace PR's checkout, or
+    /// leaves the one already running. `cwd` is the server's record of the
+    /// checkout. Nothing confines the shell, and the checkout is code the PR's
+    /// author wrote, so only a client's `pty_start_review_shell` calls this.
+    pub(crate) fn spawn_review_shell(&self, pr_id: uuid::Uuid, cwd: String) -> Result<(), String> {
+        let id = review_shell_id(pr_id);
+        let Ok(start_offset) = self.reap(&id) else {
+            return Ok(());
+        };
+        let size = Size {
+            cols: 120,
+            rows: 32,
+        };
+        self.spawn_into_state(&id, plain_shell(size, Some(cwd), start_offset))
+            .map(|_| ())
     }
 
     /// True if a live session (its shell still running) exists for `id`.
@@ -1528,6 +1551,7 @@ mod list_tests {
             ("ws-claude:w1", "agent", Some("w1")),
             ("review-claude:r1", "review", Some("r1")),
             ("review-claude:", "review", None),
+            ("review-shell:p1", "shell", None),
             ("ws:w1/t1/p1", "shell", Some("w1")),
             ("tab:terminal/t1/p1", "shell", None),
         ] {

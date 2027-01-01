@@ -1528,6 +1528,33 @@ setting's own flags (such as `--permission-mode auto`) are left out here. If
 Claude Code can't start (it isn't on your shell's `PATH`, say), the tab closes
 rather than leaving a plain shell behind.
 
+### Terminal
+
+**Terminal** in a PR's nav opens a shell in that PR's checkout, for fixing what
+its setup got wrong: installing a missing tool, editing a config file, running
+the setup step by step. Each PR in the workspace has its own.
+
+Unlike Ask Claude and the PR's tests, **it isn't sandboxed**. It is a normal
+shell that runs as you, with your files, your credentials and your network,
+and the checkout holds code the PR's author wrote. Any of it you run, such as
+an install hook or a test, can use all of that, and your shell's own hooks
+(mise, direnv and the like) may act on the PR's files as soon as it opens. So
+the tab says this first and opens nothing until you press **Open terminal**.
+Only do that for an author you trust.
+
+- It needs the PR checked out, but not an answer about its setup script.
+- Only you can open it or type in it. The assistant has no tool for either.
+- Closing the tab or switching away leaves the shell running, and reopening
+  the tab shows it again. Type `exit` to end it. After that, or after the
+  server restarts, the tab shows the warning again.
+- Removing the PR or archiving the workspace ends it, since its folder is going
+  away.
+- **Update checkout** moves the checkout to the PR's latest commit and throws
+  away changes you made to files git tracks there. Commit and push anything you
+  want to keep.
+- Setup doesn't know what you did here. To record a run of the script, use
+  [Running the setup script](#running-the-setup-script).
+
 ### Workspace session
 
 When the PR in front is connected to a Yarvis [workspace](workspaces.md), the
@@ -1960,8 +1987,8 @@ this way, since GitHub is what's asked about each PR.
 
 A background job checks every 15 minutes, and leaves alone a workspace you
 opened in the last 15 minutes or that still has checks running. It doesn't
-archive a workspace where an Ask Claude session was ever started, or where
-a checkout has uncommitted changes or commits of its own (a commit you made
+archive a workspace where an Ask Claude session was ever started, where a
+[terminal](#terminal) is open in a checkout, or where a checkout has uncommitted changes or commits of its own (a commit you made
 in a checkout is on no branch, so archiving would lose it). It adds a
 **Review workspace ready to archive** item instead, once, and you archive it
 yourself. Files your `.gitignore` hides aren't checked and go with the
