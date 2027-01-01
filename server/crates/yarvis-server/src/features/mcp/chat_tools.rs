@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 use yarvis_llm::generate::{ActiveTools, Tool, ToolContext, ToolError, ToolSet};
 use yarvis_llm::schema::typed_tool;
 use yarvis_llm::types::{Message, ToolSpec};
@@ -34,7 +35,10 @@ use crate::features::code_mode::{RUN_CODE, run_code_tool};
 
 /// One call waiting for a decision, as the surface shows it.
 pub struct ApprovalRequest {
-    pub tool_call_id: String,
+    /// What the answer names. Not the provider's tool call id, which may
+    /// repeat, or hold a `/` that the path check in `features/scopes.rs`
+    /// refuses in a URL.
+    pub approval_id: String,
     /// Registry id (`builtin:<name>` or `mcp:<server>:<tool>`), or a bare
     /// built-in name.
     pub id: String,
@@ -230,8 +234,15 @@ impl ApprovalTool {
         if auto_approved {
             return self.inner.execute(args, context).await;
         }
+        let approval_id = Uuid::new_v4().to_string();
+        self.approvals.expect(&approval_id);
+        tracing::info!(
+            "[approvals] asking about {} as {approval_id} (call {:?})",
+            self.id,
+            context.tool_call_id
+        );
         let requested = (hooks.on_request)(ApprovalRequest {
-            tool_call_id: context.tool_call_id.clone(),
+            approval_id: approval_id.clone(),
             id: self.id.clone(),
             args: args.clone(),
             reason,
@@ -243,7 +254,7 @@ impl ApprovalTool {
         .await;
         let approved = self
             .approvals
-            .wait(&context.tool_call_id, &context.cancel, APPROVAL_TIMEOUT)
+            .wait(&approval_id, &context.cancel, APPROVAL_TIMEOUT)
             .await;
         if !approved {
             let message = requested

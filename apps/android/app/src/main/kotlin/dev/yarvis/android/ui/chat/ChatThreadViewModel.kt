@@ -251,9 +251,10 @@ class ChatThreadViewModel(
     /** Returns whether the server took the answer. */
     private suspend fun sendAnswer(approval: PendingApproval, approved: Boolean): Boolean {
         try {
-            api.answerToolApproval(approval.id, approved)
+            val delivered = api.answerToolApproval(approval.id, approved)
             turns.dropApproval(threadKey, approval.id)
-            return true
+            if (!delivered) _state.update { it.copy(error = "${approval.name} was already answered or had timed out.") }
+            return delivered
         } catch (e: CancellationException) {
             throw e
         } catch (_: ReauthCancelledException) {

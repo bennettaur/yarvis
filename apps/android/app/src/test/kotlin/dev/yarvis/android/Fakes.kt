@@ -81,10 +81,14 @@ class FakeChatApi : ChatApi {
     /** While set, an answer waits on it before it is sent, as one waiting for a code does. */
     var approvalGate: CompletableDeferred<Unit>? = null
 
-    override suspend fun answerToolApproval(toolCallId: String, approved: Boolean) {
+    /** False once the server has stopped waiting for the call. */
+    var approvalDelivered = true
+
+    override suspend fun answerToolApproval(id: String, approved: Boolean): Boolean {
         approvalGate?.await()
         approvalError?.let { throw it }
-        approvalAnswers += toolCallId to approved
+        approvalAnswers += id to approved
+        return approvalDelivered
     }
 }
 

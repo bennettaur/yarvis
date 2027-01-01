@@ -201,7 +201,7 @@ class VoiceClientTest {
         val client = YarvisClient(server.url("/"), "tok-123", testHttp, voiceHttp = voiceHttp) { null }
         server.enqueue(json(200, """{"text":"hi"}"""))
         server.enqueue(audio(1))
-        server.enqueue(json(200, "{}"))
+        server.enqueue(json(200, """{"delivered":true}"""))
 
         client.transcribe(VoiceConfig(), byteArrayOf(1))
         client.speak(VoiceConfig(), "hi")

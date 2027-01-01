@@ -1979,7 +1979,7 @@ impl PassHooks {
         // early decision for it, and a failure above still settles the call.
         self.state
             .tool_approvals
-            .resolve(&request.tool_call_id, approved);
+            .resolve(&request.approval_id, approved);
         // After resolving, so a slow or failed alert never holds up the call;
         // covers calls the user allowed and ones the decision model approved.
         if approved

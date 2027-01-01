@@ -126,7 +126,7 @@ stubSidecarApi({
     }
     if (path.startsWith("/api/chat/approvals/")) {
       answeredCalls.push(path);
-      return json({});
+      return json({ delivered: true });
     }
     if (init?.method === "DELETE") return new Response(null, { status: 204 });
     if (path.endsWith("/messages")) {

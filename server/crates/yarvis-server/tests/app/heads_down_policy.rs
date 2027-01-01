@@ -263,6 +263,7 @@ fn review_context(db: &PgPool, deps: FakeDeps) -> PassReviewContext {
 struct Hooks {
     hooks: yarvis_server::features::mcp::chat_tools::ApprovalHooks,
     changed: Arc<Mutex<usize>>,
+    approvals: yarvis_server::features::mcp::approvals::ToolApprovals,
 }
 
 impl Hooks {
@@ -276,7 +277,11 @@ impl Hooks {
             Arc::new(move || *counter.lock().unwrap() += 1),
             opts,
         );
-        Self { hooks, changed }
+        Self {
+            hooks,
+            changed,
+            approvals: api.state.tool_approvals.clone(),
+        }
     }
 
     async fn request(&self, call_id: &str, tool: &str, args: Value) -> ApprovalRequested {
@@ -291,8 +296,9 @@ impl Hooks {
         args: Value,
         reason: Option<&str>,
     ) -> ApprovalRequested {
+        self.approvals.expect(call_id);
         (self.hooks.on_request)(ApprovalRequest {
-            tool_call_id: call_id.into(),
+            approval_id: call_id.into(),
             id: tool.into(),
             args,
             reason: reason.map(String::from),

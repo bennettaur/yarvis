@@ -326,12 +326,13 @@ async fn approve(
     database(&state)?;
     // Only calls a panel turn asked about can be answered from here, so the
     // browser token can't decide an approval the in-app chat is waiting on.
+    // Answered ones stay known until the turn ends, so a repeat hears that
+    // the call isn't waiting rather than a 404.
     if !state.browser.panel_has(&tool_call_id) {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no such approval"));
     }
     let parsed: ApprovalBody =
         serde_json::from_slice(&body).map_err(|_| ApiError::bad_request("invalid approval"))?;
-    state.browser.take_panel_approval(&tool_call_id);
     let delivered = state.tool_approvals.resolve(&tool_call_id, parsed.approved);
     Ok(Json(json!({ "delivered": delivered })).into_response())
 }
@@ -404,14 +405,14 @@ async fn send(
         let names = server_names.clone();
         ApprovalHooks {
             on_request: Arc::new(move |request| {
-                bridge.panel_asked(&request.tool_call_id);
+                bridge.panel_asked(&request.approval_id);
                 asked
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push(request.tool_call_id.clone());
+                    .push(request.approval_id.clone());
                 let (name, server) = describe_tool_id(&request.id, &names);
                 let frame = PanelEvent::ToolApprovalRequest {
-                    id: request.tool_call_id,
+                    id: request.approval_id,
                     name,
                     server,
                     args: approval_args(&request.id, &request.args),

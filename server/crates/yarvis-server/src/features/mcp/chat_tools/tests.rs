@@ -88,7 +88,7 @@ fn answering(approvals: &ToolApprovals, approve: bool) -> (ApprovalHooks, Arc<Mu
     let hooks = ApprovalHooks {
         on_request: Arc::new(move |request| {
             record.lock().unwrap().push(request.id.clone());
-            approvals.resolve(&request.tool_call_id, approve);
+            approvals.resolve(&request.approval_id, approve);
             Box::pin(async { ApprovalRequested::default() })
         }),
         denied_message: None,
@@ -208,6 +208,37 @@ mod model_tool_key {
 mod conditional_approval {
     use super::*;
 
+    /// Some providers call every first tool call `call_0`.
+    #[tokio::test]
+    async fn an_answer_cant_reach_a_later_call_with_the_same_provider_id() {
+        let approvals = ToolApprovals::default();
+        let ids: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (record, answer) = (ids.clone(), approvals.clone());
+        let hooks = ApprovalHooks {
+            on_request: Arc::new(move |request| {
+                let mut ids = record.lock().unwrap();
+                if let Some(earlier) = ids.last() {
+                    assert!(!answer.resolve(earlier, true));
+                }
+                ids.push(request.approval_id.clone());
+                answer.resolve(&request.approval_id, false);
+                Box::pin(async { ApprovalRequested::default() })
+            }),
+            denied_message: None,
+        };
+        let fetch = wrap_tool_with_approval("fetch", inner(), hooks, None, approvals);
+        for _ in 0..2 {
+            let result = fetch
+                .execute(reasoned("https://x.test/"), context("call_0"))
+                .await
+                .unwrap();
+            assert_eq!(result["denied"], true);
+        }
+        let ids = ids.lock().unwrap();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+    }
+
     fn inner() -> Arc<dyn Tool> {
         tool(
             "fetch",
@@ -257,7 +288,7 @@ mod conditional_approval {
         let hooks = ApprovalHooks {
             on_request: Arc::new(move |request| {
                 record.lock().unwrap().push(request.args.clone());
-                answer.resolve(&request.tool_call_id, true);
+                answer.resolve(&request.approval_id, true);
                 Box::pin(async { ApprovalRequested::default() })
             }),
             denied_message: None,
@@ -1054,7 +1085,7 @@ mod auto_approved_mcp_tools {
         let hooks = ApprovalHooks {
             on_request: Arc::new(move |request| {
                 record.lock().unwrap().push(request.content_hash);
-                answer.resolve(&request.tool_call_id, false);
+                answer.resolve(&request.approval_id, false);
                 Box::pin(async { ApprovalRequested::default() })
             }),
             denied_message: None,
@@ -1137,7 +1168,7 @@ mod auto_modes_decision_model {
             on_request: Arc::new(move |request| {
                 let entry = (request.id, request.decision_review);
                 record.lock().unwrap().push(entry);
-                answer.resolve(&request.tool_call_id, false);
+                answer.resolve(&request.approval_id, false);
                 Box::pin(async { ApprovalRequested::default() })
             }),
             denied_message: None,
@@ -1326,7 +1357,7 @@ mod auto_modes_decision_model {
                 seen.lock()
                     .unwrap()
                     .push((request.args.clone(), request.reason.clone()));
-                answer.resolve(&request.tool_call_id, true);
+                answer.resolve(&request.approval_id, true);
                 Box::pin(async { ApprovalRequested::default() })
             }),
             denied_message: None,

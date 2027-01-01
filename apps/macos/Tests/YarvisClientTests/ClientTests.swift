@@ -563,6 +563,16 @@ final class NeverEndingSSE: URLProtocol, @unchecked Sendable {
         t.answered("a")
         #expect(t.approvals.map(\.id) == ["b"])
     }
+
+    @Test func anAnswerThatFailedAsksAgainAfterTheOthers() {
+        var t = LiveTurn()
+        let first = ToolApprovalRequest(id: "a", name: "x")
+        t.apply(.approvalRequest(first))
+        t.apply(.approvalRequest(ToolApprovalRequest(id: "b", name: "y")))
+        t.answered("a")
+        t.answerFailed(first)
+        #expect(t.approvals.map(\.id) == ["b", "a"])
+    }
 }
 
 @Suite struct AttentionInboxTests {

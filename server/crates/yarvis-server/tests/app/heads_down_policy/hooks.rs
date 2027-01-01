@@ -70,8 +70,9 @@ async fn a_call_raised_again_for_a_changed_tool_is_a_new_question() {
     };
     let hooks = Hooks::new(&api, &run, opts);
     let raise = async |hash: &str| {
+        hooks.approvals.expect(hash);
         (hooks.hooks.on_request)(ApprovalRequest {
-            tool_call_id: hash.into(),
+            approval_id: hash.into(),
             id: "mcp:notion:create_page".into(),
             args: json!({ "text": "hello" }),
             reason: None,

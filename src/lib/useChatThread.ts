@@ -143,14 +143,41 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
   // server takes the disconnect as a cancel.
   useEffect(() => () => inFlight.current?.abort(), []);
 
-  const respondApproval = useCallback(async (id: string, approved: boolean) => {
-    setApprovals((prev) => prev.filter((a) => a.id !== id));
-    try {
-      await respondToToolApproval(id, approved);
-    } catch (e) {
-      setError(formatError(e));
-    }
-  }, []);
+  // What the last answer's failure put on screen, so the next answer can take
+  // it down without clearing an error about something else.
+  const answerError = useRef<DisplayError | null>(null);
+
+  const respondApproval = useCallback(
+    async (id: string, approved: boolean) => {
+      const approval = approvals.find((a) => a.id === id);
+      const turn = inFlight.current;
+      const shown = answerError.current;
+      answerError.current = null;
+      if (shown) setError((prev) => (prev === shown ? null : prev));
+      setApprovals((prev) => prev.filter((a) => a.id !== id));
+
+      // Nothing waits for an answer once the turn that asked has ended.
+      const moot = () => !turn || turn.signal.aborted || inFlight.current !== turn;
+      const report = (failure: DisplayError) => {
+        answerError.current = failure;
+        setError(failure);
+      };
+      try {
+        const delivered = await respondToToolApproval(id, approved);
+        if (delivered || !approval || moot()) return;
+        report({ message: `${approval.name} was already answered or had timed out.` });
+      } catch (e) {
+        if (!approval || moot()) return;
+        // Last, so it doesn't take the place of a prompt the user is answering.
+        setApprovals((prev) => [...prev.filter((a) => a.id !== id), approval]);
+        report({
+          message: `Couldn't send your answer for ${approval.name}. Try again.`,
+          detail: formatError(e).message,
+        });
+      }
+    },
+    [approvals],
+  );
 
   /**
    * Records standing consent for the tool this call belongs to, then approves

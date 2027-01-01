@@ -66,7 +66,7 @@ pub fn router() -> Router<AppState> {
         )
         .route("/sessions/{id}", delete(delete_session_route))
         .route("/sessions/{id}/messages", get(messages_route))
-        .route("/approvals/{tool_call_id}", post(approval_route))
+        .route("/approvals/{approval_id}", post(approval_route))
 }
 
 /// Chat-capable models by default: everything reaching this route is picking
@@ -319,7 +319,7 @@ fn approval_frame(request: &ApprovalRequest, names: &HashMap<String, String>) ->
     };
     let mut frame = json!({
         "type": "tool_approval_request",
-        "id": request.tool_call_id,
+        "id": request.approval_id,
         // So the client can offer "always allow" without rebuilding the id.
         "toolId": request.id,
         "name": name,
@@ -409,7 +409,7 @@ async fn chat_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Res
 
     let (frames, rx) = mpsc::channel::<String>(FRAME_BUFFER);
     // This surface holds a live channel to the user, so it can ask for
-    // approval; the answer comes back on POST /approvals/{toolCallId}.
+    // approval; the answer comes back on POST /approvals/{id}.
     let approval = {
         let (frames, names) = (frames.clone(), names.clone());
         ApprovalHooks {
@@ -506,14 +506,14 @@ struct ApprovalBody {
 }
 
 /// The user's answer to a pending call. The turn's tool waits until this
-/// resolves it.
+/// resolves it. `delivered` is false when the call had stopped waiting.
 async fn approval_route(
     State(state): State<AppState>,
-    Path(tool_call_id): Path<String>,
+    Path(approval_id): Path<String>,
     body: Bytes,
 ) -> ApiResult<Json<Value>> {
     let body: ApprovalBody = json_body(&body)?;
-    let delivered = state.tool_approvals.resolve(&tool_call_id, body.approved);
+    let delivered = state.tool_approvals.resolve(&approval_id, body.approved);
     Ok(Json(json!({ "delivered": delivered })))
 }
 
@@ -527,7 +527,7 @@ mod tests {
 
     fn request(id: &str, reason: Option<&str>) -> ApprovalRequest {
         ApprovalRequest {
-            tool_call_id: "c1".into(),
+            approval_id: "c1".into(),
             id: id.into(),
             args: json!({ "q": 1 }),
             reason: reason.map(str::to_string),
