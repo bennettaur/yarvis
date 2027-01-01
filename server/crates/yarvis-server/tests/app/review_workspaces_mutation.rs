@@ -981,7 +981,18 @@ mod a_pass {
         let mut env = Env::new().await;
         let p = env.ready_pr().await;
         env.consent(&p).await;
-        env.mutation_deps().copy.cp = Some(Arc::new(|_| Box::pin(std::future::pending())));
+        let copying = Gate::new();
+        env.mutation_deps().copy.cp = Some(Arc::new({
+            let copying = copying.clone();
+            move |args| {
+                let copying = copying.clone();
+                Box::pin(async move {
+                    std::fs::create_dir(args.last().unwrap()).unwrap();
+                    copying.open();
+                    std::future::pending().await
+                })
+            }
+        }));
 
         let started = tokio::time::timeout(
             Duration::from_secs(10),
@@ -989,6 +1000,11 @@ mod a_pass {
         );
         let (status, body) = started.await.expect("an answer before the copy is made");
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        copying.wait().await;
+        assert_eq!(env.copies_in(&p.ws).len(), 1);
+        // Nothing may move the checkout while it is copied.
+        let (status, _) = env.call("POST", &format!("{}/refresh", p.base), None).await;
+        assert_eq!(status, StatusCode::CONFLICT);
         let (status, _) = env
             .call("POST", &format!("{}/mutation-testing/cancel", p.base), None)
             .await;
@@ -996,6 +1012,7 @@ mod a_pass {
         let row = env.finished(&run_id(&body)).await;
         assert_eq!(row["status"], "cancelled");
         assert_eq!(row["error"], Value::Null);
+        assert!(env.copies_in(&p.ws).is_empty());
 
         // The PR is free again.
         env.mutation_deps().copy.cp = None;
@@ -1006,7 +1023,7 @@ mod a_pass {
     }
 
     #[tokio::test]
-    async fn finishes_the_pass_when_the_client_leaves_while_it_starts() {
+    async fn records_a_failed_copy_and_frees_the_pr_when_the_client_leaves() {
         let mut env = Env::new().await;
         let p = env.ready_pr().await;
         env.consent(&p).await;
@@ -1029,7 +1046,8 @@ mod a_pass {
             biased;
             () = copying.wait() => {}
             () = async {
-                env.start(&p.base, &p.head_sha, json!({})).await;
+                let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+                assert_eq!(status, StatusCode::ACCEPTED, "{body}");
                 std::future::pending().await
             } => {}
         }
@@ -1045,12 +1063,41 @@ mod a_pass {
             row["error"].as_str().unwrap().contains("disk full"),
             "{row}"
         );
-        assert!(env.copies_in(&p.ws).is_empty());
 
         env.mutation_deps().copy.cp = None;
         let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "succeeded", "{row}");
+    }
+
+    #[tokio::test]
+    async fn finishes_the_pass_when_the_client_leaves_before_it_is_recorded() {
+        let env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let progress = &env.api.state.review_workspaces.progress;
+        tokio::select! {
+            biased;
+            () = async {
+                while !progress.is_running(&p.pr) {
+                    tokio::task::yield_now().await;
+                }
+            } => {}
+            (status, body) = env.start(&p.base, &p.head_sha, json!({})) => {
+                panic!("answered before the request was dropped: {status} {body}")
+            }
+        }
+
+        env.until("the pass to be recorded", || async {
+            env.pass_count().await == 1
+        })
+        .await;
+        let (id,): (Uuid,) = sqlx::query_as("SELECT id FROM mutation_runs")
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+        let row = env.finished(&id.to_string()).await;
         assert_eq!(row["status"], "succeeded", "{row}");
     }
 

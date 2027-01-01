@@ -472,7 +472,7 @@ async fn begin(
     review_deps: Arc<dyn ReviewDeps>,
     claim: RunHandle,
 ) -> ReviewResult<Uuid> {
-    let prepared = prepare_pass(&state, &pr, &head_sha, review_deps.as_ref(), &claim).await;
+    let prepared = prepare_pass(&state, &pr, &head_sha, review_deps.as_ref()).await;
     let ctx = match prepared {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -491,12 +491,10 @@ async fn prepare_pass(
     pr: &ReviewWorkspacePr,
     head_sha: &str,
     review_deps: &dyn ReviewDeps,
-    claim: &RunHandle,
 ) -> ReviewResult<PassContext> {
     let db = state.db.pool()?;
     let mutation = &state.review_workspaces.mutation;
     let root = state.workspaces.root();
-    claim.log("Copying the checkout for mutation testing\n");
     let settings = match &mutation.deps.config {
         Some(config) => config.clone(),
         None => get_mutation_testing_config(&state.settings)
@@ -688,6 +686,7 @@ async fn run_pass(state: AppState, ctx: PassContext, claim: RunHandle) {
     let latest: Arc<Mutex<Option<MutationExecution>>> = Arc::default();
 
     mutation.mark_copy_in_use(ctx.row.id, true);
+    claim.log("Copying the checkout for mutation testing");
     let copying = create_mutant_copy(
         state.workspaces.root(),
         &ctx.pr,
@@ -702,7 +701,9 @@ async fn run_pass(state: AppState, ctx: PassContext, claim: RunHandle) {
     };
     claim.finish();
     let ended = match copied {
-        Ok(_) => plan_and_run(&state, &ctx, &cost, &latest).await,
+        Ok(_) => caught(async { Ok(plan_and_run(&state, &ctx, &cost, &latest).await) })
+            .await
+            .unwrap_or_else(|e| Err((e, Vec::new()))),
         Err(e) => Err((e, Vec::new())),
     };
     let end = match ended {
