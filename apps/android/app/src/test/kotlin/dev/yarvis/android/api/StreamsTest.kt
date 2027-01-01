@@ -44,7 +44,7 @@ class StreamsTest {
                 """{"type":"delta","text":"Looking"}""",
                 """{"type":"ping"}""",
                 """{"type":"tool_call","id":"call_1","name":"create_issue","server":"GitHub","args":{"title":"Bug"}}""",
-                """{"type":"tool_approval_request","id":"call_1","toolId":"mcp:gh:create_issue","contentHash":"h1","name":"create_issue","server":"GitHub","args":{"title":"Bug"},"reason":"You asked me to file it"}""",
+                """{"type":"tool_approval_request","id":"call_1","toolId":"mcp:gh:create_issue","contentHash":"h1","name":"create_issue","server":"GitHub","args":{"title":"Bug"},"reason":"You asked me to file it","workspace":"Fix the login page"}""",
                 """{"type":"tool_result","id":"call_1","status":"ok","result":"#12","durationMs":800}""",
                 """{"type":"delta","text":" done."}""",
                 """{"type":"done","finishReason":"stop","steps":2}""",
@@ -59,6 +59,7 @@ class StreamsTest {
         assertEquals("You asked me to file it", events[3].reason)
         assertEquals("mcp:gh:create_issue", events[3].toolId)
         assertEquals("h1", events[3].contentHash)
+        assertEquals("Fix the login page", events[3].workspace)
         assertEquals("ok", events[4].status)
         assertEquals(2, events.last().steps)
 

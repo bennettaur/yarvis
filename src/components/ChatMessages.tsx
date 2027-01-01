@@ -61,8 +61,9 @@ function ScheduledTaskPrompt({ label, prompt }: { label: string; prompt: string 
 }
 
 /**
- * A user turn's bubble, with — when the thread can rewind — a way to send it
- * again as it was or edit it first. Either restarts the conversation from that
+ * A user-role turn: a bubble, or a closed card for a scheduled task's prompt.
+ * When the thread can rewind, it has a way to send the message again as it was
+ * or edit it first. Either restarts the conversation from that
  * message, discarding what followed, so Edit asks for its own confirmation
  * step (Save) rather than acting on a stray keypress.
  */

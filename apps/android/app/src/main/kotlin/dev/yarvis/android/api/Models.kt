@@ -145,7 +145,7 @@ data class ChatEvent(
     val result: String? = null,
     val durationMs: Long? = null,
     val decisionReview: DecisionReview? = null,
-    /** The title of the workspace a send goes to, or its id when it has none. */
+    /** The title of the workspace a send goes to, or the id when the server finds no title. */
     val workspace: String? = null,
 )
 

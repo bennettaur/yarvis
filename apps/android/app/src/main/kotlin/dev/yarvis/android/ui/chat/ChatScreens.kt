@@ -476,9 +476,11 @@ private fun ScheduledTaskPrompt(prompt: String) {
             (if (expanded) "▾" else "▸") + " Yarvis · scheduled task",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.clickable { expanded = !expanded },
+            modifier = Modifier.fillMaxWidth()
+                .clickable(onClickLabel = if (expanded) "Hide" else "Show") { expanded = !expanded }
+                .padding(vertical = 6.dp),
         )
-        if (expanded) Text(prompt, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        if (expanded) Text(showInvisible(prompt), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
     }
 }
 

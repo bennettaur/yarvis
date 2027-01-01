@@ -235,7 +235,7 @@ public struct ToolApprovalRequest: Codable, Sendable, Identifiable, Equatable {
     public var reason: String?
     /// Nil when the decision model wasn't asked.
     public var decisionReview: DecisionReview?
-    /// The title of the workspace a send goes to, or its id when it has none.
+    /// The title of the workspace a send goes to, or the id when the server finds no title.
     /// From the server's own record, not the call's arguments.
     public var workspace: String?
 

@@ -2606,6 +2606,7 @@ mod routes {
     use yarvis_server::features::chat::agent::{AgentEvent, AgentTurnParams, run_agent_turn};
     use yarvis_server::features::chat::service::*;
     use yarvis_server::features::custom_providers::{CustomProviderInput, create_custom_provider};
+    use yarvis_server::features::workspaces::tools::send_target_label;
     use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
     use yarvis_server::secret_store::memory::MemoryBackend;
     use yarvis_server::settings::SettingsStore;
@@ -2821,9 +2822,15 @@ mod routes {
         let provider = env
             .custom_provider_of(CustomProviderApiKind::OpenaiChat, &base_url)
             .await;
+        // A turn is offered the workspace tools only once they are mounted.
+        let session = env.session().await;
+        env.api.state.mounted_tools.mount(
+            &session,
+            &["builtin:send_workspace_instruction".to_string()],
+        );
         // A spoken turn and a side-panel one both ask before a send.
         let body = json!({
-            "sessionId": env.session().await, "message": "tell it to fix CI",
+            "sessionId": session, "message": "tell it to fix CI",
             "provider": provider, "model": "gpt-4o", "source": "voice",
         });
         let response = tower::ServiceExt::oneshot(
@@ -2901,6 +2908,29 @@ mod routes {
                 send_approval(&env, yarvis_server::app(env.api.state.clone()), request).await;
             assert_eq!(asked["workspace"], label, "{asked}");
             assert_eq!(asked["args"]["workspaceId"], workspace_id.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_send_to_a_workspace_is_labelled_with_one() {
+        let env = env().await;
+        let id = named_workspace(&env, "Fix the login page").await;
+        let args = json!({ "workspaceId": id });
+        for (tool, args, label) in [
+            (
+                "send_workspace_slash_command",
+                &args,
+                Some("Fix the login page"),
+            ),
+            ("start_workspace_session", &args, None),
+            (
+                "send_workspace_instruction",
+                &json!({ "workspaceId": "Billing" }),
+                None,
+            ),
+        ] {
+            let named = send_target_label(&env.api.state, tool, args).await;
+            assert_eq!(named.as_deref(), label, "{tool} {args}");
         }
     }
 

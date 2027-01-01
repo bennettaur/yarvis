@@ -209,6 +209,10 @@ import Testing
         // The same text with no stored source is the user's own.
         let typed = messagesForTurn([msg("1", "user", "check CI")], text: "check CI", sessionId: "s", rewindTo: "1")
         #expect(typed.map(\.metadata) == [nil])
+        // Sent again from this surface, so no longer from Telegram.
+        var remote = msg("1", "user", "check CI")
+        remote.metadata = .init(source: "telegram")
+        #expect(messagesForTurn([remote], text: "check CI", sessionId: "s", rewindTo: "1").map(\.metadata) == [nil])
     }
 
     @Test func toolSummaries() {

@@ -223,9 +223,9 @@ With always-on, a heads-down pass can schedule a
 heads-down pass runs with the reminder, rather than a read-only turn, and the
 bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
 
-- Task messages show in the chat as **Yarvis · scheduled task**, folded to one
-  line like a tool call, so you can tell them from what you typed. Click the
-  line to read the prompt the assistant wrote for itself.
+- Task messages show in the chat as **Yarvis · scheduled task**, with the
+  prompt folded away like a tool call, so you can tell them from what you
+  typed. Open it to read the prompt the assistant wrote for itself.
 - A task runs with nobody watching, so it only gets tools that read: it can
   look things up, report and schedule another task. It can't write tasks or
   memories, start sessions, read your browser tabs, or use MCP tools. If you

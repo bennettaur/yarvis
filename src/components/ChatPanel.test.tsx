@@ -335,26 +335,31 @@ function OverlayHost({ onSetter }: { onSetter: (set: (open: boolean) => void) =>
   return createElement(OmniChatOverlayProvider, { value: open }, createElement(ChatPanel));
 }
 
-describe("resending a scheduled task's prompt", () => {
-  it("keeps it marked as the assistant's while the turn runs", async () => {
-    storedMessages = {
-      "chat-a": [
-        { id: "a1", role: "user", content: "check CI", metadata: { source: "scheduled-task" } },
-        { id: "a2", role: "assistant", content: "still running" },
-      ],
-    };
-    scripted = [{ type: "hang" }];
-    const mounted = await mountForInteraction(createElement(ThreadHarness));
-    unmount = mounted.unmount;
-    await waitFor(() => thread?.provider === "anthropic", "the providers");
-    await thread?.loadSession("chat-a");
-    await waitFor(() => thread?.messages.length === 2, "the thread");
-    thread?.rewind("a1", "check CI");
-    await waitFor(() => thread?.messages.length === 1, "the turn to start");
-    expect(thread?.messages).toEqual([
-      { role: "user", content: "check CI", metadata: { source: "scheduled-task" } },
-    ]);
-  });
+describe("resending a message", () => {
+  it.each([
+    ["scheduled-task", { source: "scheduled-task" as const }],
+    // Sent again from this surface, so no longer from Telegram.
+    ["telegram", null],
+  ])(
+    "labels a resent %s message by where it came from while the turn runs",
+    async (source, metadata) => {
+      storedMessages = {
+        "chat-a": [
+          { id: "a1", role: "user", content: "check CI", metadata: { source } },
+          { id: "a2", role: "assistant", content: "still running" },
+        ],
+      };
+      scripted = [{ type: "hang" }];
+      const mounted = await mountForInteraction(createElement(ThreadHarness));
+      unmount = mounted.unmount;
+      await waitFor(() => thread?.provider === "anthropic", "the providers");
+      await thread?.loadSession("chat-a");
+      await waitFor(() => thread?.messages.length === 2, "the thread");
+      thread?.rewind("a1", "check CI");
+      await waitFor(() => thread?.messages.length === 1, "the turn to start");
+      expect(thread?.messages).toEqual([{ role: "user", content: "check CI", metadata }]);
+    },
+  );
 });
 
 describe("ChatPanel", () => {

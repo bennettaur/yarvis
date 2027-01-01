@@ -146,7 +146,7 @@ export interface ChatEvent {
   contentHash?: string;
   /** `tool_approval_request`: the decision model's verdict, when it was asked. */
   decisionReview?: DecisionReview;
-  /** `tool_approval_request`: the title of the workspace a send goes to, or its id when it has none. */
+  /** `tool_approval_request`: the title of the workspace a send goes to, or the id when the server finds no title. */
   workspace?: string;
   /** `tool_approval_request` and `tool_call`: the tool, its server, its arguments. */
   name?: string;

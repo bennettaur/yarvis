@@ -202,6 +202,18 @@ describe("ChatMessages", () => {
     expect(rewound).toEqual([["m1", "hello"]]);
   });
 
+  it("resends a scheduled task's prompt whole, though it is folded away", async () => {
+    const rewound: Array<[string, string]> = [];
+    const host = await mount({
+      messages: [
+        { id: "m1", role: "user", content: "check CI", metadata: { source: "scheduled-task" } },
+      ],
+      onRewind: (id, text) => rewound.push([id, text]),
+    });
+    button(host, "Resend")?.click();
+    expect(rewound).toEqual([["m1", "check CI"]]);
+  });
+
   it("resends a user message as edited, and not while the edit is blank", async () => {
     const rewound: Array<[string, string]> = [];
     const host = await mount({
