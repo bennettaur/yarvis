@@ -904,7 +904,9 @@ works differently:
   builds as the yarvis GitHub App, in **Settings → Repositories**. It's off by
   default. [Add your keys](devices.md#security-keys) first. While it is on,
   **Approve** shows the PR and commit and asks for your key, and approving
-  through the assistant is refused. The signature is posted on the PR as a
+  through the assistant is refused. The repo can't be deleted, and no entry
+  that builds as you, or has an unfinished run that could merge without a
+  signature, can be pointed at it. The signature is posted on the PR as a
   comment. Signing needs a browser, on the address the key was added on.
 - After you approve, Yarvis takes the PR out of draft, and merges it through
   the app by squash at least 2 minutes later, never in the same minute, so

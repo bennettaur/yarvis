@@ -11,6 +11,7 @@ use ciborium::Value as Cbor;
 use common::security_key::{BE, FakeKey, Registration, UP, UV, b64, unb64};
 use common::{Harness, ORIGIN};
 use serde_json::{Value, json};
+use yarvis_server::config::Config;
 use yarvis_server::security_keys::webauthn::{
     AttestationRoots, Expected, NewCredential, Refused, verify_assertion, verify_registration,
 };
@@ -302,7 +303,10 @@ fn a_signature_needs_the_pin_and_the_issued_challenge() {
 }
 
 async fn harness_trusting(key: &FakeKey) -> (Harness, String, String) {
-    let mut h = Harness::new().await;
+    harness_on(Harness::new().await, key).await
+}
+
+async fn harness_on(mut h: Harness, key: &FakeKey) -> (Harness, String, String) {
     h.state.security_key_roots = Arc::new(key.roots());
     let laptop = h.setup().await;
     let laptop_id = h.device_id(&laptop).await;
@@ -658,4 +662,27 @@ async fn registering_and_revoking_need_a_fresh_admin_on_one_of_the_servers_pages
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(body.to_string().contains("own pages"), "{body}");
+}
+
+#[tokio::test]
+async fn the_export_keeps_a_key_only_while_its_address_is_listed() {
+    let removed = "https://old.example.ts.net";
+    for (listed, kept) in [(removed, 1), ("https://new.example.ts.net", 0)] {
+        let key = FakeKey::new(1);
+        let mut config = Config::default();
+        config.auth.origins = vec![listed.to_string()];
+        let (h, laptop, _) = harness_on(Harness::with_config(config).await, &key).await;
+        let (status, body) = register_over_http(&h, &laptop, &key).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        sqlx::query("UPDATE security_keys SET origin = $1")
+            .bind(removed)
+            .execute(h.state.store.db().unwrap())
+            .await
+            .unwrap();
+        let (status, body) = h
+            .call("GET", "/api/security-keys/export", Some(&laptop), None)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["keys"].as_array().unwrap().len(), kept, "{listed}");
+    }
 }

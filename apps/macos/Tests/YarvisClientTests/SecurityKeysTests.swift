@@ -349,6 +349,36 @@ private final class RepoServer: @unchecked Sendable {
         #expect(patches(id).last == .object(["name": .string("renamed")]))
     }
 
+    @Test func saysWhenTheRequirementWasTurnedOnElsewhere() async throws {
+        let (c, _) = RepoServer(.refuses).client()
+        var opened = saved
+        opened.requireSignedApproval = false
+        var d = ReposRules.Draft(opened)
+        d.cloneUrl = "v"
+        let error = await #expect(throws: SettingsFormError.self) { try await save(c, d) }
+        #expect(error?.message == "bad clone URL. Require a signed approval was turned on somewhere else after you "
+            + "opened this form. Cancel and edit the repo again to change it.")
+    }
+
+    @Test func showsTheServersErrorAloneWhenTheRequirementDidntChange() async throws {
+        var off = saved
+        off.requireSignedApproval = false
+        let refusal = YarvisError.http(status: 400, error: "bad clone URL", detail: nil)
+        for repo in [saved, off] {
+            let (c, _) = RepoServer(.refuses, repo: repo).client()
+            var d = ReposRules.Draft(repo)
+            d.cloneUrl = "v"
+            await #expect(throws: refusal) { try await save(c, d) }
+        }
+        // A failed save wasn't refused over the requirement.
+        let (c, _) = RepoServer(.breaks).client()
+        var d = ReposRules.Draft(off)
+        d.cloneUrl = "v"
+        await #expect(throws: YarvisError.http(status: 500, error: "it broke", detail: nil)) {
+            try await save(c, d)
+        }
+    }
+
     @Test func sendsTheRequirementWithTheOtherFields() async throws {
         let (c, id) = RepoServer().client()
         var d = ReposRules.Draft(saved)

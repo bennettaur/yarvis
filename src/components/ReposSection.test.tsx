@@ -48,7 +48,6 @@ const updates: { id: string; input: UpdateRepoInput }[] = [];
 let listed: Repo = REPO;
 
 stubReposApi({
-  listRepos: async () => [listed],
   checkEnvTemplate: async (template: string) => {
     if (checkFails) throw new Error("offline");
     return template
@@ -64,8 +63,9 @@ afterAll(resetReposApi);
 let unmount = () => {};
 
 beforeEach(() => {
-  // Some tests replace this one, so each test starts with it back in place.
+  // Some tests replace these, so each test starts with them back in place.
   stubReposApi({
+    listRepos: async () => [listed],
     listBuiltInDecisionChecks: async () => BUILT_IN,
     updateRepo: async (id: string, input: UpdateRepoInput) => {
       updates.push({ id, input });
@@ -400,6 +400,63 @@ describe("ReposSection clone URL", () => {
     button(host, "Save")?.click();
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
     expect(sentUrls()).toEqual(["git@github.com:acme/other.git", REPO.cloneUrl]);
+  });
+
+  /** Has the server refuse a new URL, with the setting at `now` by then. */
+  async function refuseUrl(opened: boolean, now: boolean, status = 400) {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: opened };
+    stubReposApi({
+      updateRepo: async () => {
+        listed = { ...listed, requireSignedApproval: now };
+        throw new SidecarError("update repo failed: turn that off first", status);
+      },
+    });
+    const host = await openForm();
+    await typeUrl(host, "git@github.com:acme/other.git");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("turn that off first") ?? false, "the error");
+    return host;
+  }
+
+  it("says when signed approvals were turned on elsewhere since the form opened", async () => {
+    const host = await refuseUrl(false, true);
+    expect(host.textContent).toContain("was turned on somewhere else after you opened this form");
+    expect(urlField(host)?.value).toBe("git@github.com:acme/other.git");
+  });
+
+  it.each([
+    ["the setting was on when the form opened", true, true, 400],
+    ["the setting is still off", false, false, 400],
+    ["the server failed rather than refused", false, true, 500],
+  ])("shows the error alone when %s", async (_, opened, now, status) => {
+    const host = await refuseUrl(opened, now, status);
+    expect(host.textContent).not.toContain("somewhere else");
+  });
+
+  it.each([
+    [
+      "only another repo requires signing",
+      async () => [{ ...listed, id: "other", requireSignedApproval: true }, listed],
+    ],
+    [
+      "the list can't be read again",
+      async () => {
+        throw new TypeError("Load failed");
+      },
+    ],
+  ])("keeps the refusal as it is when %s", async (_, relist) => {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: false };
+    const host = await openForm();
+    stubReposApi({
+      listRepos: relist,
+      updateRepo: async () => {
+        throw new SidecarError("update repo failed: turn that off first", 400);
+      },
+    });
+    await typeUrl(host, "git@github.com:acme/other.git");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("turn that off first") ?? false, "the refusal");
+    expect(host.textContent).not.toContain("somewhere else");
   });
 });
 

@@ -743,6 +743,16 @@ public enum ReposRules {
         return edited || d.maybeStoredFields.contains("requireSignedApproval") ? required : nil
     }
 
+    /// A refused save, saying so when another device turned the signed-approval
+    /// requirement on since the form opened. The server's refusal says to turn
+    /// off a setting this form shows as off.
+    static func explained(_ error: any Error, _ d: Draft, latest: Repo) -> any Error {
+        guard case YarvisError.http(400, _, _) = error, let opened = d.opened,
+              opened.requireSignedApproval != true, latest.requireSignedApproval == true else { return error }
+        return SettingsFormError("\(error.localizedDescription). Require a signed approval was turned on somewhere "
+            + "else after you opened this form. Cancel and edit the repo again to change it.")
+    }
+
     /// What saving an open repo sends: only what the user changed, so an old
     /// form can't undo a change made elsewhere. `latest` is the repo as the
     /// server has it now. A save replaces every playbook, so the ones the

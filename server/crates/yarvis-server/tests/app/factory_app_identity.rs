@@ -25,8 +25,8 @@ use yarvis_server::features::factory::app_identity::publish::{
     PublishError, Published, publish_build, quarantine_repo, sweep_quarantine,
 };
 use yarvis_server::features::factory::app_identity::{
-    BUILDER_DENIED_READS, BuilderKind, builder_uses_app, workspace_builder_kind,
-    workspace_factory_builder,
+    BUILDER_DENIED_READS, BuilderKind, GithubIdentity, builder_uses_app, snapshot_identity,
+    workspace_builder_kind, workspace_factory_builder,
 };
 use yarvis_server::features::factory::containers::State as Containers;
 use yarvis_server::features::factory::containers::builder::BUILDER_PATH;
@@ -51,9 +51,9 @@ use yarvis_server::pty::{FactoryBuilder, LockedWorkspace, LockedWorktree};
 use yarvis_server::settings::TextField;
 
 use crate::agent_runs::{fake_claude, lines, result_line};
-use crate::common::ORIGIN;
 use crate::common::features::Api;
 use crate::common::security_key::FakeKey;
+use crate::common::{ORIGIN, until};
 use crate::factory::{
     add_repo, add_repo_named, line_json, no_background_ticks, queue, report_refine, run, set_lines,
     tick_to_build, until_run,
@@ -2170,6 +2170,227 @@ async fn moving_onto_a_repo_that_requires_signatures_never_drops_its_requirement
             );
         }
     }
+}
+
+/// Opened as the user, a PR there would merge without a signature.
+#[tokio::test]
+async fn an_entry_that_builds_as_the_user_cant_name_a_repo_that_requires_signatures() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    let login = fresh_login(&build).await;
+    set_requirement(&build, false).await;
+    sqlx::query("UPDATE repos SET github_identity = 'user' WHERE id = $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    register_again(&build, "Acme", "Other", true).await;
+    let before = every_repo(&build).await;
+
+    let url = "https://github.com/acme/other.git";
+    for edit in [
+        json!({ "cloneUrl": url }),
+        json!({ "cloneUrl": "git@github.com:ACME/other.git" }),
+        json!({ "cloneUrl": url, "githubIdentity": "user" }),
+        json!({ "cloneUrl": url, "requireSignedApproval": false }),
+    ] {
+        let (status, body) = build
+            .api
+            .call_as(Some(&login), "PATCH", &repo, Some(edit.clone()))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{edit}: {body}");
+        assert!(body.to_string().contains("signed approvals"), "{body}");
+        assert_eq!(every_repo(&build).await, before, "{edit}");
+    }
+    let again = json!({ "cloneUrl": url });
+    let (status, body) = build.api.call("POST", "/api/repos", Some(again)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("signed approvals"), "{body}");
+    assert_eq!(every_repo(&build).await, before);
+
+    // An edit that leaves the repo where it is isn't a move.
+    register_again(&build, "Acme", "Widget", true).await;
+    let renamed = json!({ "name": "renamed", "cloneUrl": "https://github.com/acme/widget" });
+    // A clone URL is matched to the first repo by name, so the other goes last.
+    sqlx::query("UPDATE repos SET name = 'zz' WHERE repo = 'Widget'")
+        .execute(build.db())
+        .await
+        .unwrap();
+    let (status, body) = build.api.call("PATCH", &repo, Some(renamed)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("DELETE FROM repos WHERE repo = 'Widget'")
+        .execute(build.db())
+        .await
+        .unwrap();
+
+    let as_app = json!({ "cloneUrl": url, "githubIdentity": "app" });
+    let (status, body) = build.api.call("PATCH", &repo, Some(as_app)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// A run keeps the identity it started with, so moving the entry to the app
+/// doesn't make its unfinished runs need a signature.
+#[tokio::test]
+async fn an_unfinished_run_as_the_user_keeps_its_entry_off_a_repo_that_requires_signatures() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    set_requirement(&build, false).await;
+    register_again(&build, "Acme", "Other", true).await;
+    let moved = || Some(json!({ "cloneUrl": "https://github.com/acme/other.git" }));
+    for identity in [Some("user"), None] {
+        for (status, allowed) in [
+            ("build", false),
+            ("pr_review", false),
+            ("pr_open", false),
+            ("waiting", true),
+            ("merged", true),
+        ] {
+            sqlx::query(
+                "UPDATE repos SET owner = 'acme', repo = 'widget',
+                   clone_url = 'https://github.com/acme/widget.git' WHERE id = $1",
+            )
+            .bind(build.repo_id)
+            .execute(build.db())
+            .await
+            .unwrap();
+            sqlx::query(
+                "UPDATE factory_tickets SET github_identity = $2, status = $3 WHERE repo_id = $1",
+            )
+            .bind(build.repo_id)
+            .bind(identity)
+            .bind(status)
+            .execute(build.db())
+            .await
+            .unwrap();
+            let (answer, body) = build.api.call("PATCH", &repo, moved()).await;
+            let expected = if allowed {
+                StatusCode::OK
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            assert_eq!(answer, expected, "{identity:?} {status}: {body}");
+            if !allowed {
+                assert!(
+                    body.to_string().contains("could still merge without one"),
+                    "{body}"
+                );
+                assert_eq!(stored_repo(&build).await["repo"], "widget");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_run_approved_without_a_signature_keeps_its_entry_off_a_repo_that_requires_one() {
+    let build = awaiting_approval().await;
+    let repo = format!("/api/repos/{}", build.repo_id);
+    register_again(&build, "Acme", "Other", true).await;
+    sqlx::query("UPDATE factory_tickets SET approval_review_id = 1 WHERE repo_id = $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    let moved = || Some(json!({ "cloneUrl": "https://github.com/acme/other.git" }));
+    let (status, body) = build.api.call("PATCH", &repo, moved()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body.to_string().contains("could still merge without one"),
+        "{body}"
+    );
+
+    // Once merged, the run has nothing left to merge there.
+    sqlx::query("UPDATE factory_tickets SET status = 'merged' WHERE repo_id = $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    let (status, body) = build.api.call("PATCH", &repo, moved()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// Otherwise a build starting during the save would run as the user on the
+/// repo the save moved to.
+#[tokio::test]
+async fn a_starting_build_takes_the_identity_a_save_under_way_gives_its_repo() {
+    let build = awaiting_approval().await;
+    sqlx::query("UPDATE repos SET github_identity = 'user' WHERE id = $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    let ticket: Uuid = sqlx::query_scalar("SELECT id FROM factory_tickets WHERE repo_id = $1")
+        .bind(build.repo_id)
+        .fetch_one(build.db())
+        .await
+        .unwrap();
+    let mut saving = build.db().begin().await.unwrap();
+    sqlx::query("UPDATE repos SET github_identity = 'app' WHERE id = $1")
+        .bind(build.repo_id)
+        .execute(&mut *saving)
+        .await
+        .unwrap();
+    let finish_saving = async {
+        until_one_waits_on_a_lock(&build).await;
+        saving.commit().await.unwrap();
+    };
+    let (identity, ()) = tokio::join!(snapshot_identity(build.db(), ticket), finish_saving);
+    assert_eq!(identity.unwrap(), GithubIdentity::App);
+}
+
+async fn until_one_waits_on_a_lock(build: &AppBuild) {
+    until("a query to wait on a lock", async || {
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        )
+        .fetch_one(build.db())
+        .await
+        .unwrap();
+        (waiting > 0).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_repo_a_workspace_uses_isnt_deleted() {
+    let build = awaiting_approval().await;
+    let path = format!("/api/repos/{}", build.repo_id);
+    let (status, body) = build.api.call("DELETE", &path, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("in use by a workspace"), "{body}");
+    stored_repo(&build).await;
+}
+
+#[tokio::test]
+async fn a_repo_isnt_deleted_when_the_requirement_goes_on_meanwhile() {
+    let build = awaiting_approval().await;
+    register_again(&build, "acme", "spare", false).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM repos WHERE repo = 'spare'")
+        .fetch_one(build.db())
+        .await
+        .unwrap();
+    let mut saving = build.db().begin().await.unwrap();
+    sqlx::query("LOCK TABLE repos IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *saving)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE repos SET require_signed_approval = true WHERE id = $1")
+        .bind(id)
+        .execute(&mut *saving)
+        .await
+        .unwrap();
+
+    let path = format!("/api/repos/{id}");
+    let delete = build.api.call("DELETE", &path, None);
+    let finish_saving = async {
+        until_one_waits_on_a_lock(&build).await;
+        saving.commit().await.unwrap();
+    };
+    let ((status, body), ()) = tokio::join!(delete, finish_saving);
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body.to_string().contains("signed approvals"), "{body}");
+    let (status, _) = build.api.get(&path).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -315,8 +315,8 @@ async fn list(State(state): State<AppState>, _: Authed<Admin>) -> ApiResult<Json
     Ok(Json(rows))
 }
 
-/// The active keys as a verifier outside this server needs them: which public
-/// key, and the one page address its signatures may come from.
+/// The keys that can sign here, as a verifier outside this server needs them:
+/// which public key, and the one page address its signatures may come from.
 #[derive(Serialize)]
 struct KeyExport {
     version: u32,
@@ -346,7 +346,7 @@ struct ExportRow {
     origin: String,
 }
 
-/// The active keys, for a verifier that doesn't trust this server.
+/// The keys that can sign here, for a verifier that doesn't trust this server.
 async fn export(State(state): State<AppState>, _: Authed<Admin>) -> ApiResult<Json<KeyExport>> {
     let rows: Vec<ExportRow> = sqlx::query_as(
         "SELECT name, vendor, credential_id, public_key, rp_id, origin FROM security_keys
@@ -357,6 +357,8 @@ async fn export(State(state): State<AppState>, _: Authed<Admin>) -> ApiResult<Js
     .map_err(StoreError::from)?;
     let keys = rows
         .into_iter()
+        // A key at an address since taken off `auth.origins` can't sign here.
+        .filter(|row| Page::from_origin(&row.origin, &state.config.auth.origins).is_some())
         .map(|row| {
             Ok(ExportedKey {
                 public_key: jwk(&row.public_key)?,
