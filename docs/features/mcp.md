@@ -77,7 +77,10 @@ redirect is `https://<that origin>/api/oauth/mcp/callback` instead, so you
 can connect from a browser anywhere. The server forwards it to the same
 callback, which accepts only a sign-in Yarvis itself started.
 
-**Sign out** forgets both the tokens and the registration.
+**Sign out** forgets both the tokens and the registration. Changing the
+server's URL does the same, so you authorize again at the new address. If the
+server moves to another authorization server, Yarvis registers with the new one
+the next time you authorize.
 
 The two methods combine. An OAuth server can still carry extra headers, a
 tenant id for example, alongside its bearer token. `Authorization` is reserved

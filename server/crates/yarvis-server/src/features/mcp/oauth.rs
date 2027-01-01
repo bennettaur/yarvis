@@ -133,6 +133,20 @@ impl McpOAuthCredentials {
         *self == Self::default()
     }
 
+    /// Whether the client was registered with another authorization server
+    /// than the one `metadata` describes. Issuers decide where both are known,
+    /// since a server can move its token endpoint. A bundle that names no
+    /// server can't be told apart, so its client is kept.
+    pub fn registered_elsewhere(&self, metadata: &AuthorizationMetadata) -> bool {
+        match (&self.authorization_server_url, &metadata.issuer) {
+            (Some(known), Some(current)) => known != current,
+            _ => self
+                .token_endpoint
+                .as_ref()
+                .is_some_and(|known| *known != metadata.token_endpoint),
+        }
+    }
+
     fn drop_tokens(&mut self) {
         self.tokens = None;
         self.tokens_received_at = None;
@@ -344,9 +358,7 @@ impl McpOAuthProvider {
         let snapshot = {
             let mut state = self.lock();
             let c = &mut state.credentials;
-            if url.is_some() {
-                c.authorization_server_url = url;
-            }
+            c.authorization_server_url = url;
             c.token_endpoint = Some(token_endpoint);
             c.clone()
         };
