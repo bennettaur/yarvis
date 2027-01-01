@@ -578,11 +578,11 @@ Native:
     A security key signs only for the web address it was added on, so Add
     key in browser opens the web UI, where you add it under Settings →
     Devices.
-  - Appearance: the colour theme and the attention animation, shared
-    with the web UI. Here the theme colours the terminals only, since the
-    rest of the app follows macOS's appearance, and the animation bounces
-    the toolbar bell every few seconds rather than drawing the web's
-    amber band.
+  - Appearance: the colour theme, the terminal text size and the
+    attention animation, shared with the web UI. Here the theme colours
+    the terminals only, since the rest of the app follows macOS's
+    appearance, and the animation bounces the toolbar bell every few
+    seconds rather than drawing the web's amber band.
   - Diagnostics: the server's log tail with its filters, Follow, and Copy.
 
   Secret fields are write-only, as on the web: the server reports only

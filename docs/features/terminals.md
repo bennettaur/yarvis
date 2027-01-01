@@ -63,8 +63,9 @@ doesn't bring the split back either.
 - **Cmd+=** and **Cmd+-** make the text larger or smaller, and **Cmd+0**
   resets it. The size is shared by every terminal, including each
   workspace's Claude Code session, and is saved as `terminalFontSize` in
-  `~/.yarvis/settings.json`. These use Cmd only, because Ctrl+- is undo in
-  Claude Code.
+  `~/.yarvis/settings.json`. They work while a terminal is on screen, focused
+  or not. You can also set a number under **Terminal text** in Settings →
+  Appearance. These use Cmd only, because Ctrl+- is undo in Claude Code.
 - App shortcuts like Cmd+1–9 and Cmd+/ still work while a terminal has focus.
   See [Keyboard shortcuts](keyboard-shortcuts.md).
 - In a browser tab, the Cmd shortcuts above except **Cmd+\\** use **Ctrl+Option** instead
@@ -84,8 +85,8 @@ and desktop UI don't.
 - **Rename a tab** from its context menu or a pane's. The name stays on this
   Mac. Leave it blank to go back to the automatic name.
 - **Terminal menu:** New Tab, Split Right, Split Below, Close Tab and the text
-  size. Its shortcuts also work while the terminal is on screen without
-  keyboard focus, except Cmd+W, which then closes the window.
+  size. Its tab and split shortcuts also work while the terminal is on screen
+  without keyboard focus, except Cmd+W, which then closes the window.
 - **Drop files** onto a pane to paste their paths, quoted for the shell. The
   paths are this Mac's, so they don't help if the server is on another machine.
   The quoting is for bash, zsh and fish; a name with control characters needs

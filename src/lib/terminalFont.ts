@@ -6,6 +6,7 @@
  * decides scales its text to fit, and the shared size is its upper limit.
  */
 
+import { useSyncExternalStore } from "react";
 import { type ChordStyle, chordKey, holdsAppModifier } from "./chords";
 import { saveTerminalFontSize } from "./settings";
 
@@ -37,34 +38,46 @@ export function getTerminalFontSize(): number {
 
 /**
  * Takes the stored size at launch, from `settings.json`'s `terminalFontSize`.
- * Clamped here rather than trusted, since the file is hand-editable.
+ * Clamped here rather than trusted, since the file is hand-editable. After a
+ * sign-in it can arrive once terminals are open, so they are told about it.
  */
 export function loadTerminalFontSize(raw: unknown): void {
-  current =
+  apply(
     typeof raw === "number" && Number.isFinite(raw) && raw > 0
       ? clamp(raw)
-      : DEFAULT_TERMINAL_FONT_SIZE;
+      : DEFAULT_TERMINAL_FONT_SIZE,
+  );
 }
 
-/**
- * Applies the size to every terminal and saves it. Nothing waits on the save:
- * it is driven from a key chord with nowhere to show an error, and a failed one
- * only means the size reverts at the next launch.
- */
-export function setTerminalFontSize(size: number): void {
-  const next = clamp(size);
+function apply(next: number): void {
   if (next === current) return;
   current = next;
   for (const listener of listeners) listener(next);
-  saving = saving
-    .then(() => saveTerminalFontSize(next === DEFAULT_TERMINAL_FONT_SIZE ? null : next))
-    .catch((e) => console.error("[terminal] saving the font size failed:", e));
+}
+
+/**
+ * Applies the size to every terminal and saves it. Rejects only when the save
+ * failed, in which case the size still holds until the app restarts.
+ */
+export function setTerminalFontSize(size: number): Promise<void> {
+  const next = clamp(size);
+  if (next === current) return Promise.resolve();
+  apply(next);
+  const save = saving.then(() =>
+    saveTerminalFontSize(next === DEFAULT_TERMINAL_FONT_SIZE ? null : next),
+  );
+  saving = save.catch(() => {});
+  return save.then(() => {});
 }
 
 /** Calls `listener` with each new size; returns the unsubscribe. */
 export function onTerminalFontSize(listener: (size: number) => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+export function useTerminalFontSize(): number {
+  return useSyncExternalStore(onTerminalFontSize, getTerminalFontSize);
 }
 
 /** Below this, text scaled to fit a card can't be read, so the card scrolls instead. */
@@ -112,7 +125,13 @@ export function resolveFontSizeKey(
   return null;
 }
 
+/** Steps the size from a key chord, which has nowhere to show a failed save. */
 export function stepTerminalFontSize(step: FontSizeStep): void {
-  if (step === "reset") setTerminalFontSize(DEFAULT_TERMINAL_FONT_SIZE);
-  else setTerminalFontSize(getTerminalFontSize() + (step === "increase" ? 1 : -1));
+  const next =
+    step === "reset"
+      ? DEFAULT_TERMINAL_FONT_SIZE
+      : getTerminalFontSize() + (step === "increase" ? 1 : -1);
+  setTerminalFontSize(next).catch((e) =>
+    console.error("[terminal] saving the font size failed:", e),
+  );
 }

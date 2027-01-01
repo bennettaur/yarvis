@@ -66,11 +66,13 @@ final class AppearancePrefs {
     }
 }
 
-/// Settings → Appearance: the colour theme and the attention animation, each
-/// saved as it is chosen.
+/// Settings → Appearance: the colour theme, the terminal text size and the
+/// attention animation, each saved as it is chosen.
 struct SettingsAppearanceTab: View {
     let client: YarvisClient
+    @Environment(AppModel.self) private var app
     private var prefs: AppearancePrefs { .shared }
+    private var terminals: TerminalAppearance { .shared }
     @State private var themeError: String?
     @State private var animationError: String?
 
@@ -93,6 +95,19 @@ struct SettingsAppearanceTab: View {
                 .frame(maxWidth: 240)
             }
             VStack(alignment: .leading, spacing: 10) {
+                SettingsSectionHeader(title: "Terminal text", blurb: "Text size in every terminal, from \(TerminalFontSize.range.lowerBound) to \(TerminalFontSize.range.upperBound). While a terminal is on screen, ⌘- and ⌘= change it and ⌘0 resets it.")
+                ErrorLine(text: terminals.saveError)
+                HStack {
+                    Text("Size")
+                    TextField("Size", value: textSize, format: .number)
+                        .labelsHidden()
+                        .frame(width: 56)
+                    Stepper("Size", value: textSize, in: TerminalFontSize.range).labelsHidden()
+                    Button("Reset to \(TerminalFontSize.defaultSize)") { textSize.wrappedValue = TerminalFontSize.defaultSize }
+                        .disabled(terminals.size == TerminalFontSize.defaultSize)
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
                 SettingsSectionHeader(title: "Attention")
                 ErrorLine(text: animationError)
                 Toggle(isOn: Binding(get: { prefs.attentionAnimation }, set: { on in
@@ -113,6 +128,13 @@ struct SettingsAppearanceTab: View {
                 }
             }
         }
-        .onAppear { prefs.load(client: client) }
+        .onAppear {
+            prefs.load(client: client)
+            terminals.load(client: client)
+        }
+    }
+
+    private var textSize: Binding<Int> {
+        Binding(get: { terminals.size }, set: { terminals.set($0, app: app, client: client) })
     }
 }
