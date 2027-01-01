@@ -330,6 +330,19 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(isSettling(ReviewWorkspace(id: "w", name: "n", prs: [setup])))
     }
 
+    @Test func theNavSaysHowSetupWent() {
+        func text(_ status: String?) -> String? {
+            var row = pr()
+            row.setupStatus = status
+            return setupStatusText(row)
+        }
+        #expect(text("running") == "Setup is running")
+        #expect(text("succeeded") == "Setup finished")
+        #expect(text("failed") == "Setup failed")
+        #expect(text("skipped") == nil)
+        #expect(text(nil) == nil)
+    }
+
     @Test func tabOwnerLabelDropsTheRepoWhenThereIsOnlyOne() {
         let a = pr(ref: gh("o", "api", 12))
         let b = pr(ref: gh("o", "api", 13))

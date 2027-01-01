@@ -1060,7 +1060,40 @@ async fn records_skipped_with_no_script_and_failed_with_the_log_tail_on_a_non_ze
             .await
             .unwrap();
     assert_eq!(env.pr_row(&pr).await["setupStatus"], "failed");
-    assert_eq!(log.as_deref(), Some("about to fail\n"));
+    assert_eq!(
+        log.as_deref(),
+        Some("about to fail\nsetup script exited 3\n")
+    );
+}
+
+#[tokio::test]
+async fn hides_a_token_setup_prints_from_the_live_output_and_the_kept_log() {
+    let env = Env::new().await;
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    // Printed in two writes, so neither chunk looks like a token by itself.
+    let rest = "a1B2".repeat(9);
+    let script = format!("printf 'using ghp_'; sleep 0.3; echo '{rest}'; echo installed");
+    env.set_setup_script(Some(&script));
+    env.setup(
+        &ws,
+        &pr,
+        json!({ "grant": true, "script": script, "headSha": head }),
+    )
+    .await;
+    let live: String = env
+        .progress(&ws, &pr)
+        .await
+        .iter()
+        .filter_map(|event| event["text"].as_str())
+        .collect();
+    let row = env.pr_row(&pr).await;
+    let kept = row["setupLog"].as_str().unwrap();
+    for output in [live.as_str(), kept] {
+        assert!(!output.contains(&rest), "{output}");
+        assert!(output.contains("using [redacted"), "{output}");
+        assert!(output.contains("installed"), "{output}");
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -498,6 +498,16 @@ public func needsSetupAnswer(_ pr: ReviewWorkspacePr) -> Bool {
     pr.worktreeStatus == "ready" && pr.setupConsent == nil && pr.setupStatus == nil
 }
 
+/// What the nav says about a PR's setup run; nil when there was no run to show.
+public func setupStatusText(_ pr: ReviewWorkspacePr) -> String? {
+    switch pr.setupStatus {
+    case "running": return "Setup is running"
+    case "succeeded": return "Setup finished"
+    case "failed": return "Setup failed"
+    default: return nil
+    }
+}
+
 /// "3h ago": the short form, for the workspace list.
 public func shortAgo(_ iso: String?, now: Date = Date()) -> String {
     guard let iso, let date = parseISODate(iso) else { return "never opened" }

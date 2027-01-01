@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
-use yarvis_git::exec::run_setup_script;
+use yarvis_git::exec::{SETUP_LOG_CAP, keep_tail, run_setup_script};
+use yarvis_llm::error::LineRedactor;
 
 use super::lifecycle::PR_COLUMNS;
 use super::sync::clone_lock;
@@ -199,18 +200,98 @@ pub async fn answer_review_setup(
     Ok(row)
 }
 
+/// A line this long is sent on without its end: the PR's code decides what is
+/// printed, and could otherwise fill memory with one endless line.
+const MAX_PENDING_LINE: usize = 64 * 1024;
+
+/// The script's output on its way to the progress stream and the row, which
+/// keeps its tail. It is redacted a line at a time, since a secret can arrive
+/// split across two reads.
+struct SetupOutput<'a> {
+    run: &'a RunHandle,
+    redactor: LineRedactor,
+    pending: String,
+    tail: String,
+}
+
+impl<'a> SetupOutput<'a> {
+    fn new(run: &'a RunHandle) -> Self {
+        Self {
+            run,
+            redactor: LineRedactor::default(),
+            pending: String::new(),
+            tail: String::new(),
+        }
+    }
+
+    fn push(&mut self, text: &str) {
+        self.pending.push_str(text);
+        // A carriage return ends a line too, or a progress bar would show
+        // only once it is done.
+        if let Some(end) = self.pending.rfind(['\n', '\r']) {
+            let rest = self.pending.split_off(end + 1);
+            let lines = std::mem::replace(&mut self.pending, rest);
+            let redacted: String = lines
+                .split_inclusive(['\n', '\r'])
+                .map(|line| {
+                    let (body, line_break) = line.split_at(line.len() - 1);
+                    self.redactor.redact(body) + line_break
+                })
+                .collect();
+            self.send(&redacted);
+        }
+        if self.pending.len() >= MAX_PENDING_LINE {
+            self.flush();
+        }
+    }
+
+    /// Adds a line of Yarvis's own.
+    fn note(&mut self, text: &str) {
+        self.flush();
+        if !self.tail.is_empty() && !self.tail.ends_with('\n') {
+            self.send("\n");
+        }
+        self.send(&format!("{text}\n"));
+    }
+
+    fn flush(&mut self) {
+        let line = std::mem::take(&mut self.pending);
+        if !line.is_empty() {
+            let redacted = self.redactor.redact(&line);
+            self.send(&redacted);
+        }
+    }
+
+    fn send(&mut self, text: &str) {
+        // Postgres refuses a NUL, which would leave the run marked running.
+        let text = text.replace('\0', "");
+        self.tail.push_str(&text);
+        keep_tail(&mut self.tail, SETUP_LOG_CAP);
+        self.run.emit(ReviewProgressEvent::Log { text });
+    }
+
+    /// The end of the output, for the row.
+    fn finish(mut self) -> String {
+        self.flush();
+        self.tail
+    }
+}
+
 async fn run_setup(state: &AppState, pr: &ReviewWorkspacePr, script: &str, run: RunHandle) {
     run.emit(ReviewProgressEvent::Start {
         phase: ReviewRunPhase::Setup,
     });
-    // The row keeps the tail `run_setup_script` returns; the progress stream
-    // has the whole output while the run is followable.
-    let outcome = run_script(state, pr, script, &run).await;
-    let (status, error, log_tail) = match outcome {
-        Ok((0, tail)) => ("succeeded", None, tail),
-        Ok((code, tail)) => ("failed", Some(format!("setup script exited {code}")), tail),
-        Err(message) => ("failed", Some(message), String::new()),
+    let mut output = SetupOutput::new(&run);
+    let (status, error) = match run_script(state, pr, script, &mut output).await {
+        Ok(0) => ("succeeded", None),
+        Ok(code) => ("failed", Some(format!("setup script exited {code}"))),
+        Err(message) => ("failed", Some(message)),
     };
+    // The row has nowhere else to keep why it failed.
+    if let Some(reason) = &error {
+        output.note(reason);
+    }
+    let log_tail = output.finish();
     run.emit(ReviewProgressEvent::Done {
         phase: ReviewRunPhase::Setup,
         status: status.into(),
@@ -236,23 +317,19 @@ async fn run_setup(state: &AppState, pr: &ReviewWorkspacePr, script: &str, run: 
 }
 
 /// Runs the script with the clone's git state snapshotted around it, and puts
-/// back what the script changed. Returns the exit code and the log's tail.
+/// back what the script changed. Returns the exit code.
 async fn run_script(
     state: &AppState,
     pr: &ReviewWorkspacePr,
     script: &str,
-    run: &RunHandle,
-) -> Result<(i32, String), String> {
+    output: &mut SetupOutput<'_>,
+) -> Result<i32, String> {
     let root = state.workspaces.root();
     assert_worktree_in_workspace(root, pr).map_err(|e| safe_message(&e))?;
     let clone_path = review_clone_path(root, &pr.pr_ref).map_err(|e| safe_message(&e))?;
     let worktree = PathBuf::from(&pr.worktree_path);
     let snapshot = snapshot_git_state(&clone_path, &worktree).map_err(|e| safe_message(&e))?;
-    let mut on_chunk = |text: &str| {
-        run.emit(ReviewProgressEvent::Log {
-            text: text.to_string(),
-        })
-    };
+    let mut on_chunk = |text: &str| output.push(text);
     // The scrubbed environment minus the SSH agent: no provider secrets, no
     // git credentials, no way to borrow the user's keys.
     let result = run_setup_script(
@@ -269,12 +346,10 @@ async fn run_script(
     match restored {
         Ok(paths) if !paths.is_empty() => {
             let names: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-            run.emit(ReviewProgressEvent::Log {
-                text: format!(
-                    "\nPut back git files the setup script changed: {}\n",
-                    names.join(", ")
-                ),
-            });
+            output.note(&format!(
+                "Put back git files the setup script changed: {}",
+                names.join(", ")
+            ));
         }
         Ok(_) => {}
         Err(e) => {
@@ -283,5 +358,52 @@ async fn run_script(
         }
     }
     let result = result.map_err(|e| safe_message(&e))?;
-    Ok((result.exit_code, result.log_tail))
+    Ok(result.exit_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::review_workspaces::progress::Progress;
+
+    fn kept(feed: impl FnOnce(&mut SetupOutput<'_>)) -> String {
+        let run = Progress::default().claim_run("pr").unwrap();
+        let mut output = SetupOutput::new(&run);
+        feed(&mut output);
+        output.finish()
+    }
+
+    #[tokio::test]
+    async fn redacts_a_private_key_however_its_lines_arrive() {
+        let line = "MIIEvQIBADANBgkq".repeat(4);
+        let text =
+            format!("-----BEGIN PRIVATE KEY-----\n{line}\n{line}\n-----END PRIVATE KEY-----\nok\n");
+        let log = kept(|output| {
+            for piece in text.as_bytes().chunks(7) {
+                output.push(std::str::from_utf8(piece).unwrap());
+            }
+        });
+        assert!(!log.contains("MIIEvQIB"), "{log}");
+        assert!(log.ends_with("ok\n"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn keeps_an_unfinished_last_line_and_puts_a_note_on_its_own() {
+        let log = kept(|output| {
+            output.push("10%\r20%\r\nno newline\0");
+            output.note("setup script exited 1");
+        });
+        assert_eq!(log, "10%\r20%\r\nno newline\nsetup script exited 1\n");
+    }
+
+    #[tokio::test]
+    async fn sends_an_endless_line_on_and_keeps_only_the_end_of_the_output() {
+        let log = kept(|output| {
+            output.push(&"é ".repeat(MAX_PENDING_LINE));
+            assert!(output.pending.is_empty());
+            output.push("end");
+        });
+        assert!(log.len() <= SETUP_LOG_CAP, "{}", log.len());
+        assert!(log.ends_with("é end"));
+    }
 }

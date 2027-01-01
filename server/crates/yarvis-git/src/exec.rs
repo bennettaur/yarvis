@@ -364,7 +364,7 @@ pub async fn run_setup_script(
 
 /// Drops the front of `text` so at most `cap` bytes remain, never splitting a
 /// character.
-fn keep_tail(text: &mut String, cap: usize) {
+pub fn keep_tail(text: &mut String, cap: usize) {
     if text.len() <= cap {
         return;
     }

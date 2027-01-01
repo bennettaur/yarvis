@@ -308,8 +308,8 @@ Native:
   - Tabs: Description, Reviewers, Checks, Comments, Since last review
     with the agent's re-review summary, Guided review with its flow
     graph, Story, Verification with the decision panel, decision checks and Copy as
-    Markdown, Flow diagram, Mutation testing, Ask Claude (one read-only
-    session per workspace), the connected workspace's own agent session
+    Markdown, Flow diagram, Mutation testing, Setup (the setup script's
+    output), Ask Claude (one read-only session per workspace), the connected workspace's own agent session
     (Workspace session in the PR bar), and per-file diffs, files and
     commits.
   - Verification is one page laid out as on the web: the verdict and why it

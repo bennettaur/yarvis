@@ -13,6 +13,7 @@ export type StaticTabKind =
   | "verification"
   | "diagram"
   | "mutation"
+  | "setup"
   | "claude";
 
 export type TabSpec =
