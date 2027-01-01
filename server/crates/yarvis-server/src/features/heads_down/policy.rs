@@ -972,7 +972,7 @@ static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"(?i)\b(commit(s|ted|ting)?|(force[- ]?)?push(es|ed|ing)?|amend(s|ed|ing)?|rebas(e|es|ed|ing)",
         r"|cherry[- ]?pick(s|ed|ing)?|reset(s|ting)?|merg(e|es|ing)|land",
-        r"|get\b[^.?!;]*\b(merged|landed))\b",
+        r"|get\b(?:[^.?!;]|\.\S)*\b(merged|landed))\b",
     ))
 });
 
@@ -1741,9 +1741,9 @@ async fn alert_unannounced_merge(
 }
 
 /// Which PRs a merge call is for: `subjects` to read, and `bare_numbers`, PR
-/// numbers an instruction gives without a repo. Both empty when the call
-/// doesn't say.
-fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>) {
+/// numbers an instruction gives without a full repo, one of which may be another
+/// repo's when the flag is set. Both empty when the call doesn't say.
+fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>, bool) {
     if tool == "send_workspace_instruction" {
         // The session may merge its own PR or any PR the instruction names, so
         // all of them are checked. A named PR is looked up on GitHub only when
@@ -1768,10 +1768,10 @@ fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>) {
             });
         }
         subjects.extend(named);
-        return (subjects, refs.bare_numbers);
+        return (subjects, refs.bare_numbers, refs.partly_named);
     }
     let Some(target) = merge_call_target(tool, args) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), false);
     };
     // `mcp:<server>:<tool>`: only a GitHub server's PR can be looked up on GitHub.
     let server = tool.split(':').nth(1).unwrap_or_default();
@@ -1782,6 +1782,7 @@ fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>) {
             github_only: server.to_lowercase().contains("github"),
         }],
         Vec::new(),
+        false,
     )
 }
 
@@ -1809,12 +1810,19 @@ static BARE_PR: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     ]
 });
 
-/// A number after part of a repo's name: `api#57`, but also `PR#57`, which
-/// [`pr_refs_in`] leaves out.
-static WORD_THEN_NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| regex(r"([A-Za-z0-9_][A-Za-z0-9_.-]*)#\d"));
+/// A number after part of a repo's name, as in `api#57` or `**api**#57`, but
+/// also `PR#57`, which [`pr_refs_in`] leaves out. A comma, slash or dash between
+/// them starts something new, as in `#57,#58`.
+static WORD_THEN_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"((?i:pull\s+)?[A-Za-z0-9_][A-Za-z0-9_.-]*)[^\sA-Za-z0-9#&,;/\u{2013}\u{2014}]*#\d+\b")
+});
 
-static PR_WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^(PRs?|requests?)$"));
+static PR_WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^([PM]Rs?|pull[\s-]+requests?)$"));
+
+/// A link to another host, but not an Azure DevOps one: its numbers are unique
+/// across an organisation, so the workspace's own number is the workspace's PR.
+static OTHER_HOSTS_PR: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)/(pull|pulls|merge_requests)/\d"));
 
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| regex(r"\d+"));
 
@@ -1932,7 +1940,7 @@ fn pr_refs_in(instruction: &str) -> PrRefs {
             push_numbers(caps.get(1).map_or("", |m| m.as_str()));
         }
     }
-    let partly_named = BARE_PR[2].is_match(&text)
+    let partly_named = OTHER_HOSTS_PR.is_match(&text)
         || WORD_THEN_NUMBER
             .captures_iter(&text)
             .any(|caps| !PR_WORD.is_match(&caps[1]));
@@ -1945,15 +1953,15 @@ fn pr_refs_in(instruction: &str) -> PrRefs {
 
 /// The open feedback on everything a merge call may merge. One PR that
 /// couldn't be checked leaves the whole call unchecked, and so does a call
-/// that doesn't say which PR, or a PR number with no repo that isn't the
-/// workspace's own.
+/// that doesn't say which PR, or a PR number with no full repo that may not be
+/// the workspace's own.
 async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> MergeFeedbackResult {
     let unchecked = |reason: String| MergeFeedbackResult {
         prs: Vec::new(),
         unchecked: Some(reason),
         checked: None,
     };
-    let (subjects, bare_numbers) = merge_subjects(tool, args);
+    let (subjects, bare_numbers, partly_named) = merge_subjects(tool, args);
     if subjects.is_empty() && bare_numbers.is_empty() {
         return unchecked("the merge call doesn't say which PR it merges".into());
     }
@@ -1991,6 +1999,9 @@ async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> M
         return unchecked(format!(
             "the instruction names PR #{n} without saying which repo"
         ));
+    }
+    if partly_named {
+        return unchecked("the instruction names a PR without its full repo".into());
     }
     MergeFeedbackResult {
         prs,

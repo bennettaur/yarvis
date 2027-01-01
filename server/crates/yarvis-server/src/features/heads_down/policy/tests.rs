@@ -518,12 +518,25 @@ fn notices_a_number_that_may_be_another_repos_pr() {
     for (instruction, expected) in [
         ("Merge web#12", true),
         ("Merge org/acme/web#12", true),
+        ("Merge `web`#12", true),
+        ("Merge **acme/web**#12", true),
+        ("Merge requests#12", true),
+        (r"Merge web\#12", true),
+        ("Merge \u{201C}web\u{201D}#12", true),
+        ("Merge web(#12)", true),
         (
             "Merge https://gitlab.com/acme/web/-/merge_requests/12",
             true,
         ),
         ("Merge #12", false),
         ("Merge PR#12", false),
+        ("Merge MR#12", false),
+        ("Merge #12,#13", false),
+        ("Merge PR #12 per README.md#2nd-step", false),
+        (
+            "Merge https://dev.azure.com/acme/web/_git/api/pullrequest/12",
+            false,
+        ),
         ("Merge pull request#12 (#12)", false),
         ("Merge acme/web#12 as docs/setup.md#3 says", false),
     ] {

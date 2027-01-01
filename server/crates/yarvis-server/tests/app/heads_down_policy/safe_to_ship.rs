@@ -221,6 +221,8 @@ async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr_or_chang
         "cherry-pick the fix, then deploy",
         "reset to the last release, then deploy",
         "get the release branch merged, then deploy",
+        "get the release-1.2 branch merged, then deploy",
+        "get these in: the release and hotfix branches merged, then deploy",
         "land the hotfix, then deploy",
         "deploy web#12",
     ] {

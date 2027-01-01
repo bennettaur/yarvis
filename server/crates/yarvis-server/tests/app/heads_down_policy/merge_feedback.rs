@@ -1465,6 +1465,8 @@ mod merging_with_open_feedback {
         );
         assert!(held("Merge PRs 12 and 58.", "c4").await.contains("#58"));
         assert!(held("Merge PR-58.", "c5").await.contains("#58"));
+        // The workspace's own PR has this number, but the instruction names another repo.
+        assert!(held("Merge web#12.", "c7").await.contains("full repo"));
         // Another named PR sharing the number doesn't account for a bare one.
         workspace_with_pr(api.db(), "web", "acme", None, Some(58)).await;
         assert!(
