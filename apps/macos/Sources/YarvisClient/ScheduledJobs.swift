@@ -277,6 +277,18 @@ public func keepJobEdits(_ current: ScheduledJobInput, before: ScheduledJobInput
                              prompt: kept(\.prompt), enabled: kept(\.enabled), target: kept(\.target))
 }
 
+/// The list with a just-saved job in it, so opening it before the list is read
+/// again doesn't show its old values. That read fills in a new job's run times.
+public func withSavedJob(_ jobs: [ScheduledJobStatus], _ job: ScheduledJob) -> [ScheduledJobStatus] {
+    var listed = jobs
+    if let index = listed.firstIndex(where: { $0.id == job.id }) {
+        listed[index].job = job
+    } else {
+        listed.append(ScheduledJobStatus(job: job, nextRunAt: nil, cronValid: true, lastRun: nil, running: false))
+    }
+    return listed
+}
+
 /// Running on its schedule, or a Run now from this app still waiting. The
 /// list's `running` only changes when it is read again, after the run.
 public func jobIsRunning(_ status: ScheduledJobStatus, startedHere: Set<String>) -> Bool {

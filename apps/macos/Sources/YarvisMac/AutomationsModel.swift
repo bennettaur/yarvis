@@ -305,6 +305,7 @@ final class AutomationsModel {
             } else {
                 try await client.createScheduledJob(sent)
             }
+            if let listed = jobs.value { jobs.show(withSavedJob(listed, saved)) }
             let stillOpen = generation == editorGeneration
             if stillOpen || saved.id == selectedId {
                 if selectedId != saved.id {

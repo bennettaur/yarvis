@@ -38,6 +38,7 @@ import {
   type ScheduledJobStatus,
   setScheduledJobEnabled,
   updateScheduledJob,
+  withSavedJob,
 } from "../lib/scheduledJobs";
 import { cancelScheduledTask, listScheduledTasks } from "../lib/scheduledTasks";
 import { searchMatches } from "../lib/searchMatch";
@@ -346,6 +347,7 @@ export default function AutomationsPanel() {
       const saved = selectedId
         ? await updateScheduledJob(selectedId, draft)
         : await createScheduledJob(draft);
+      primeCache<ScheduledJobStatus[]>(JOBS_KEY, (listed) => withSavedJob(listed ?? jobs, saved));
       const stillOpen = generation === editorGeneration.current;
       if (stillOpen || saved.id === openId.current) {
         const input = jobInputFrom(saved);
