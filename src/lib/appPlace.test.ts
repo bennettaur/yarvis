@@ -57,6 +57,8 @@ describe("the yarvis-guide specialist's link list", () => {
     expect(links.length).toBeGreaterThan(0);
     const unparsed = links.filter((link) => parseAppPlace(link) === null);
     expect(unparsed).toEqual([]);
+    // It still opens, for old replies, but the page it names is gone.
+    expect(links).not.toContain("yarvis://tab/dashboard");
   });
 
   it("names every Settings tab and every page", () => {
