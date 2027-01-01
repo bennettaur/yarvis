@@ -1,8 +1,10 @@
 [advisories]
-# RUSTSEC-2026-0724 lets another program on the same Linux machine cut the app
-# off from D-Bus, with a message whose header zbus 5 can't read. It exposes no
-# data. Tauri's notification, opener and single-instance plugins need zbus 5,
-# whose first fixed release is 5.19.1 (z-galaxy/zbus#2264). RustSec lists only
-# 6.9 and later as patched. Drop this once Cargo.lock has zbus 5.19.1 or later
-# and RustSec lists it as patched.
-ignore = ["RUSTSEC-2026-0724"]
+# Temporary: drop all three with the update to zbus 5.19.2 and zvariant 5.15.2,
+# which fix them. Those versions clear the 7-day cooldown in .cargo/config.toml
+# on 2027-01-05 at 11:10 UTC.
+#
+# Between them, they let another program on the same Linux machine cut the app
+# off from D-Bus, crash it or make it use a lot of memory. They expose no data,
+# and macOS builds don't compile zbus or zvariant. Both come in through Tauri's
+# notification, opener and single-instance plugins.
+ignore = ["RUSTSEC-2026-0724", "RUSTSEC-2026-0740", "RUSTSEC-2026-0741"]
