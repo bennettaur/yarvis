@@ -814,12 +814,21 @@ async fn test_provider_connection(
 ) -> TestResult {
     let started = Instant::now();
     let (url, headers) = model_list_request(row, secrets);
-    let fail =
-        |error: &LlmError| failure(secrets, &row.name, "connection test", started, error.into());
+    let fail = |error: LlmError| {
+        // Before the error is cut short, which could leave part of a value.
+        let error = secrets.saved_values().scrub_error(error);
+        failure(
+            secrets,
+            &row.name,
+            "connection test",
+            started,
+            (&error).into(),
+        )
+    };
     // Shaped like a provider's error answer, so the usual helpers redact it
     // and keep the body.
     let http_failure = |message: &str, status: StatusCode, body: String| {
-        fail(&LlmError::Api(ProviderError {
+        fail(LlmError::Api(ProviderError {
             message: message.to_string(),
             status: Some(status.as_u16()),
             url: Some(url.clone()),
@@ -830,7 +839,7 @@ async fn test_provider_connection(
     let fetched = match get_same_origin(&default_http_client(), &url, &headers, LIST_TIMEOUT).await
     {
         Ok(fetched) => fetched,
-        Err(e) => return fail(&e),
+        Err(e) => return fail(e),
     };
     // A web `Response.text()` drops a leading byte order mark; `JSON.parse`
     // then reads what is left.

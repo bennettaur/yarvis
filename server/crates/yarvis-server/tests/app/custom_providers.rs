@@ -1238,6 +1238,25 @@ mod connection_tests {
     }
 
     #[tokio::test]
+    async fn keeps_a_saved_header_value_cut_short_out_of_a_refusal() {
+        let env = env().await;
+        // The detail keeps 4000 characters of the body, ending inside the value.
+        let proxy = serve(|_, _| {
+            (
+                StatusCode::UNAUTHORIZED,
+                format!("{}{TENANT}", "x ".repeat(1995)),
+            )
+                .into_response()
+        })
+        .await;
+        let id = openai_provider(&env, &proxy).await;
+        let body = test(&env, &id).await;
+        let detail = body["detail"].as_str().unwrap();
+        assert!(detail.contains("x x"), "{detail}");
+        assert!(!detail.contains(&TENANT[..6]), "{detail}");
+    }
+
+    #[tokio::test]
     async fn scrubs_a_short_saved_value_only_where_it_stands_alone() {
         let env = env().await;
         let proxy = serve(|_, _| {

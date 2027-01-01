@@ -20,7 +20,7 @@ use crate::generate::{GenerateOptions, generate_text};
 use crate::ollama::{OllamaChatRequest, OllamaMessage, OllamaOptions, ollama_chat};
 use crate::registry::{
     ProviderContext, available_providers, gemini_decisions_target_for, resolve_model_with_ollama,
-    system_one_target_for,
+    saved_values_for, system_one_target_for,
 };
 use crate::system_one::{NoulQuestion, SystemOneRequest, system_one_ask};
 use crate::types::{JsonSchemaFormat, Message};
@@ -275,6 +275,10 @@ async fn decide_inner<T: DeserializeOwned>(
         return Ok((decision.to_answer)(&probabilities));
     }
 
+    // A parse error can quote an answer that repeats the saved values.
+    let parse = |text: &str| {
+        parse_answer(text).map_err(|e| saved_values_for(ctx, &selection.provider).scrub_error(e))
+    };
     let resolved =
         resolve_model_with_ollama(ctx, &selection.provider, &selection.model, selection.effort)?;
     // Ollama's native API holds the answer to the schema, where its
@@ -301,7 +305,7 @@ async fn decide_inner<T: DeserializeOwned>(
             },
         )
         .await?;
-        return parse_answer(&reply.content);
+        return parse(&reply.content);
     }
 
     let mut options = GenerateOptions::new(resolved.model);
@@ -316,7 +320,7 @@ async fn decide_inner<T: DeserializeOwned>(
         options.max_retries = max_retries;
     }
     let result = generate_text(options).await?;
-    parse_answer(&result.text)
+    parse(&result.text)
 }
 
 /// The answer as `T`. A model asked for JSON sometimes wraps it in a markdown

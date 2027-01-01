@@ -369,12 +369,14 @@ pub struct DirectTarget {
 impl DirectTarget {
     /// The header values to keep out of an error. The key is among them only as
     /// `Bearer <key>`, which [`SavedValues::new`] also matches without its
-    /// scheme. The content type is ours.
+    /// scheme. The JSON content type is ours.
     pub(crate) fn saved_values(&self) -> SavedValues {
         SavedValues::new(
             self.headers
                 .iter()
-                .filter(|(name, _)| !name.eq_ignore_ascii_case("content-type"))
+                .filter(|(name, value)| {
+                    !(name.eq_ignore_ascii_case("content-type") && value == "application/json")
+                })
                 .map(|(_, value)| value.as_str()),
         )
     }
@@ -404,6 +406,14 @@ fn custom_provider_headers(ctx: &ProviderContext, row: &CustomProvider) -> Vec<(
         }
     }
     headers
+}
+
+/// The values to keep out of what a provider says, none for a built-in one.
+pub(crate) fn saved_values_for(ctx: &ProviderContext, provider_id: &str) -> SavedValues {
+    provider_id
+        .strip_prefix(CUSTOM_PROVIDER_PREFIX)
+        .and_then(|id| ctx.custom_secrets.get(id))
+        .map_or_else(|| SavedValues::new([]), CustomProviderSecrets::saved_values)
 }
 
 /// The saved provider behind a `custom:<id>` provider id.

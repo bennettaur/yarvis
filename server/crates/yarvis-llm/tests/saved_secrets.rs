@@ -39,8 +39,12 @@ fn secrets() -> CustomProviderSecrets {
     }
 }
 
+fn refusal() -> String {
+    format!("refused {KEY} for {TENANT} with pin {PIN}")
+}
+
 fn echo() -> Value {
-    json!({ "error": { "message": format!("refused {KEY} for {TENANT} with pin {PIN}") } })
+    json!({ "error": { "message": refusal(), "type": format!("no-{KEY}") } })
 }
 
 async fn provider(kind: CustomProviderApiKind, reply: Reply) -> (FakeServer, ProviderContext) {
@@ -119,11 +123,15 @@ async fn an_error_inside_an_open_stream_hides_the_saved_values() {
     assert_scrubbed(&error);
 }
 
-/// The error of a decision call that doesn't go through a chat model.
+/// The error of a decision call.
 async fn decision_error(kind: CustomProviderApiKind, reply: Reply) -> LlmError {
     let (_server, ctx) = provider(kind, reply).await;
-    decide::<Value>(
-        &ctx,
+    decide_error(&ctx).await
+}
+
+async fn decide_error(ctx: &ProviderContext) -> LlmError {
+    decide::<bool>(
+        ctx,
         &ModelSelection {
             provider: "custom:p".into(),
             model: "m".into(),
@@ -141,7 +149,7 @@ async fn decision_error(kind: CustomProviderApiKind, reply: Reply) -> LlmError {
                         criteria: None,
                     },
                 )]),
-                to_answer: Box::new(|_| Value::Null),
+                to_answer: Box::new(|_| true),
             }),
             ollama_max_tokens: None,
             max_retries: Some(0),
@@ -199,6 +207,39 @@ async fn an_answer_of_the_wrong_shape_hides_the_saved_values() {
             }
         }
     }
+}
+
+#[tokio::test]
+async fn a_decision_that_doesnt_fit_hides_the_saved_values() {
+    // The parse error quotes the string the model answered with.
+    let message = json!({ "role": "assistant", "content": json!(refusal()).to_string() });
+    for (kind, reply) in [
+        (
+            CustomProviderApiKind::Ollama,
+            json!({ "message": message, "done": true }),
+        ),
+        (
+            CustomProviderApiKind::OpenaiChat,
+            json!({ "choices": [{ "index": 0, "message": message, "finish_reason": "stop" }] }),
+        ),
+    ] {
+        let error = decision_error(kind, Reply::json(reply)).await;
+        assert!(error.to_string().contains("didn't fit"), "{error}");
+        assert_scrubbed(&error);
+    }
+}
+
+#[tokio::test]
+async fn a_decision_error_hides_a_saved_content_type() {
+    let server = FakeServer::start(vec![Reply::text(415, "refused application/plum-otter")]).await;
+    let kind = CustomProviderApiKind::Systemone;
+    let row = custom_provider("p", kind, &server.base, vec![model("m", &[Chat])]);
+    let secrets = CustomProviderSecrets {
+        api_key: None,
+        headers: [("Content-Type".into(), "application/plum-otter".into())].into(),
+    };
+    let error = decide_error(&context(vec![(row, secrets)])).await;
+    assert_eq!(error.message(), "refused [redacted]");
 }
 
 #[tokio::test]

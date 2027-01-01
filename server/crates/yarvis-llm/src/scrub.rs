@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
 use futures_util::{FutureExt, StreamExt};
+use regex::Regex;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{ApiError, LlmError};
@@ -40,10 +41,7 @@ impl SavedValues {
                 }
                 _ => None,
             };
-            for value in std::iter::once(saved).chain(credential) {
-                all.push(value.to_string());
-                all.extend(json_escaped(value));
-            }
+            all.extend(std::iter::once(saved).chain(credential).map(str::to_string));
         }
         all.retain(|value| !value.is_empty());
         // Longest first, so a value inside another can't leave the rest of it
@@ -56,10 +54,12 @@ impl SavedValues {
     /// Replaces the saved values in `text`.
     pub fn scrub(&self, text: &str) -> String {
         self.0.iter().fold(text.to_string(), |out, value| {
-            if value.chars().count() >= MIN_CHARS_TO_MATCH_ANYWHERE {
-                out.replace(value.as_str(), REPLACEMENT)
-            } else {
-                replace_standing_alone(&out, value)
+            match Regex::new(&pattern(value)) {
+                Ok(pattern) => pattern
+                    .replace_all(&out, format!("${{escape}}{REPLACEMENT}"))
+                    .into_owned(),
+                // A value too long to compile, so nothing can be shown safely.
+                Err(_) => REPLACEMENT.to_string(),
             }
         })
     }
@@ -97,53 +97,31 @@ impl SavedValues {
     }
 }
 
-/// How `value` can look inside a JSON error body, which is kept as received.
-/// Encoders differ in what they escape by default.
-fn json_escaped(value: &str) -> [String; 4] {
-    let quoted = serde_json::Value::from(value).to_string();
-    // Without the quotes around the string.
-    let plain = &quoted[1..quoted.len() - 1];
-    [
-        plain.to_string(),
-        // PHP
-        plain.replace('/', r"\/"),
-        // Go
-        plain
-            .replace('&', r"\u0026")
-            .replace('<', r"\u003c")
-            .replace('>', r"\u003e"),
-        // .NET
-        plain
-            .replace(r#"\""#, r"\u0022")
-            .replace('&', r"\u0026")
-            .replace('\'', r"\u0027")
-            .replace('+', r"\u002B")
-            .replace('<', r"\u003C")
-            .replace('>', r"\u003E"),
-    ]
-}
-
-/// Replaces `value` where no letter, digit or underscore touches it.
-fn replace_standing_alone(text: &str, value: &str) -> String {
-    let in_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for (start, _) in text.match_indices(value) {
-        let end = start + value.len();
-        let before = &text[..start];
-        // In a JSON body, the letter before the value can be a line break's.
-        let after_escape = [r"\n", r"\r", r"\t"]
-            .iter()
-            .any(|escape| before.ends_with(escape));
-        if (before.ends_with(in_word) && !after_escape) || text[end..].starts_with(in_word) {
+/// Matches `value` however JSON escapes it. An error body is kept as received,
+/// encoders differ in what they escape, and JSON inside a JSON string is
+/// escaped again.
+fn pattern(value: &str) -> String {
+    let mut escaped = String::new();
+    for c in value.chars() {
+        if c.is_ascii_alphanumeric() {
+            escaped.push(c);
             continue;
         }
-        out.push_str(&text[copied..start]);
-        out.push_str(REPLACEMENT);
-        copied = end;
+        let code: String = c
+            .encode_utf16(&mut [0; 2])
+            .iter()
+            .map(|unit| format!(r"\\+u{unit:04x}"))
+            .collect();
+        let c = regex::escape(&c.to_string());
+        escaped += &format!(r"(?:\\*{c}|(?i:{code}))");
     }
-    out.push_str(&text[copied..]);
-    out
+    if value.chars().count() >= MIN_CHARS_TO_MATCH_ANYWHERE {
+        return escaped;
+    }
+    // An escape before the value can end in a letter or digit, which isn't
+    // part of a word.
+    let escape = r"\\[bfnrt]|\\u[0-9a-fA-F]{4}";
+    format!(r"(?<escape>{escape}|\b{{start-half}}){escaped}\b{{end-half}}")
 }
 
 /// A custom provider's model, with its saved values kept out of its errors.
@@ -195,6 +173,7 @@ impl LanguageModel for ScrubbedModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::TransportKind;
 
     fn scrub(values: &[&str], text: &str) -> String {
         SavedValues::new(values.iter().copied()).scrub(text)
@@ -240,29 +219,36 @@ mod tests {
 
     #[test]
     fn replaces_a_value_however_its_json_escapes_it() {
-        let value = r#"{"k":"plum/a+b&c<d>'e"}"#;
+        let value = r#"{"k":"plum/a+b&c<d>'ë"}"#;
         for body in [
             // serde
-            r#"{\"k\":\"plum/a+b&c<d>'e\"}"#,
+            r#"{\"k\":\"plum/a+b&c<d>'ë\"}"#,
             // PHP
-            r#"{\"k\":\"plum\/a+b&c<d>'e\"}"#,
+            r#"{\"k\":\"plum\/a+b&c<d>'\u00eb\"}"#,
             // Go
-            r#"{\"k\":\"plum/a+b\u0026c\u003cd\u003e'e\"}"#,
+            r#"{\"k\":\"plum/a+b\u0026c\u003cd\u003e'ë\"}"#,
             // .NET
-            r#"{\u0022k\u0022:\u0022plum/a\u002Bb\u0026c\u003Cd\u003E\u0027e\u0022}"#,
+            r#"{\u0022k\u0022:\u0022plum/a\u002Bb\u0026c\u003Cd\u003E\u0027\u00EB\u0022}"#,
+            // JSON inside a JSON string
+            r#"{\\\"k\\\":\\\"plum/a+b&c<d>'\\u00eb\\\"}"#,
         ] {
             assert_eq!(scrub(&[value], &format!("got {body}.")), "got [redacted].");
         }
     }
 
     #[test]
-    fn replaces_a_short_value_after_an_escaped_line_break() {
-        for escape in [r"\n", r"\r", r"\t"] {
+    fn replaces_a_short_value_after_an_escape() {
+        for escape in [r"\n", r"\r", r"\t", r"\u0022", r"\u0027", r"\u003c"] {
             assert_eq!(
-                scrub(&["x7q"], &format!("pin:{escape}x7q")),
-                format!("pin:{escape}[redacted]")
+                scrub(&["x7q"], &format!("pin:{escape}x7q{escape}")),
+                format!("pin:{escape}[redacted]{escape}")
             );
         }
+    }
+
+    #[test]
+    fn replaces_every_short_value_in_a_row() {
+        assert_eq!(scrub(&["x7q"], "x7q x7q"), "[redacted] [redacted]");
     }
 
     #[test]
@@ -271,6 +257,30 @@ mod tests {
             scrub(&["abcde", "uvwxyz"], "1abcde1 1uvwxyz1"),
             "1abcde1 1[redacted]1"
         );
+    }
+
+    #[test]
+    fn scrubs_the_address_of_every_kind_of_error() {
+        let url = || Some("http://gateway.test/plum-otter".to_string());
+        for error in [
+            LlmError::Api(ApiError {
+                url: url(),
+                ..ApiError::default()
+            }),
+            LlmError::Transport {
+                message: String::new(),
+                kind: TransportKind::Timeout,
+                url: url(),
+            },
+            LlmError::InvalidResponse {
+                message: String::new(),
+                url: url(),
+                body: None,
+            },
+        ] {
+            let text = format!("{:?}", SavedValues::new(["plum-otter"]).scrub_error(error));
+            assert!(text.contains("http://gateway.test/[redacted]"), "{text}");
+        }
     }
 
     #[test]
