@@ -1390,13 +1390,15 @@ async fn reads_the_commit_last_pushed_to_a_pr() {
     let branch = json!({ "value": [{ "name": "refs/heads/refunds", "objectId": PUSHED }] });
     let none = json!({ "value": [] });
     for (pr, refs, pushes, expected) in [
-        (raw_pr("active"), &branch, &none, PUSHED),
-        (fork.clone(), &branch, &two_pushes(), "newest"),
-        // With nothing newer to read, the PR's own commit is the best there is.
-        (raw_pr("active"), &none, &none, SHA),
-        (fork, &branch, &none, SHA),
+        (raw_pr("active"), &branch, &two_pushes(), Some(PUSHED)),
+        (fork.clone(), &branch, &two_pushes(), Some("newest")),
+        // The branch was deleted.
+        (raw_pr("active"), &none, &two_pushes(), Some("newest")),
+        // The PR's own commit can trail a push, so it isn't an answer.
+        (raw_pr("active"), &none, &none, None),
+        (fork, &branch, &none, None),
         // A branch reused after the merge isn't part of the PR.
-        (raw_pr("completed"), &branch, &none, SHA),
+        (raw_pr("completed"), &branch, &none, Some(SHA)),
     ] {
         let fake = routes(vec![
             containing("/refs?filter=", refs.clone()),
@@ -1404,7 +1406,7 @@ async fn reads_the_commit_last_pushed_to_a_pr() {
             any(pr),
         ]);
         let head = client(fake).pushed_head(&pr_41()).await.unwrap();
-        assert_eq!(head.as_deref(), Some(expected));
+        assert_eq!(head.as_deref(), expected);
     }
 }
 

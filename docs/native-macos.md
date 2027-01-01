@@ -137,8 +137,8 @@ Native:
   reviews). A new head doesn't replace what is on screen: `PrDiffCommit`
   in `PrsLogic.swift` holds the diff's commit, which reviews, comments and
   merges use, until the user loads the new commits (`loadLatest`). An
-  approval uses the commit its form was opened at, kept in `ApprovalForm`. It
-  comes only from the file list (`{PR}/files`, with `?withHead=true` on
+  approval uses the commit its form was opened at, kept in `ApprovalForm`. The
+  diff's commit comes only from the file list (`{PR}/files`, with `?withHead=true` on
   Azure); without one, reviews and comments are refused. A bare list comes from
   a server too old to name it, and then the refusal says to update it. An open reply's
   text is in `ReviewAnnotationStore.replyDrafts`, by thread, since a

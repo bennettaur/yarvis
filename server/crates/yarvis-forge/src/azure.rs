@@ -852,24 +852,23 @@ impl AzureDevOpsClient {
         Ok(self.commit_pair(r).await?.1)
     }
 
-    /// The newest commit pushed to the PR. An open PR's is read from its branch,
-    /// since the commit on the PR itself is from Azure's last test merge, which
-    /// trails a push. A fork's branch is in another repo, so a fork's PR gets
-    /// its last recorded push, which is also where its diff comes from.
+    /// The newest commit pushed to an open PR, or `None` when Azure names none.
+    /// Read from its branch, or from the last push Azure recorded when the branch
+    /// is gone or in a fork's repo, where it can miss one from the last few
+    /// moments. Never from the PR itself while it is open: that commit is from
+    /// Azure's last test merge, which trails a push.
     pub async fn pushed_head(&self, r: &AzureRef) -> Result<Option<String>, ClientError> {
         let pr = self.pr_raw(r).await?;
-        let ended = matches!(pr.status.as_deref(), Some("completed" | "abandoned"));
-        let tip = match &pr.source_ref_name {
-            _ if ended => None,
-            _ if pr.fork_source.is_some() => self
-                .iterations(r)
-                .await?
-                .pop()
-                .and_then(|push| commit_id(&push.source_ref_commit)),
-            Some(name) => self.branch_tip(r, name).await?,
-            None => None,
-        };
-        Ok(tip.or_else(|| commit_id(&pr.last_merge_source_commit)))
+        if matches!(pr.status.as_deref(), Some("completed" | "abandoned")) {
+            return Ok(commit_id(&pr.last_merge_source_commit));
+        }
+        if let (Some(name), None) = (&pr.source_ref_name, &pr.fork_source)
+            && let Some(tip) = self.branch_tip(r, name).await?
+        {
+            return Ok(Some(tip));
+        }
+        let last = self.iterations(r).await?.pop();
+        Ok(last.and_then(|push| commit_id(&push.source_ref_commit)))
     }
 
     /// The commits the viewer voted on.
