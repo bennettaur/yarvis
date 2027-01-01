@@ -2,7 +2,12 @@ import { afterAll, beforeEach, describe, expect, it } from "bun:test";
 import { createElement, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { PtyGrid, PtyOutput } from "../lib/pty";
-import { DEFAULT_TERMINAL_FONT_SIZE, setTerminalFontSize } from "../lib/terminalFont";
+import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  getTerminalFontSize,
+  loadTerminalFontSize,
+  setTerminalFontSize,
+} from "../lib/terminalFont";
 import { resetPtyApi, stubPtyApi } from "../test/ptyApi";
 import { renderToHtml, waitFor } from "../test/render";
 
@@ -103,6 +108,76 @@ beforeEach(() => {
   ptyGrid = null;
   emitDuringAttach = null;
   holdAttach = null;
+});
+
+describe("TerminalPanel text size", () => {
+  const shrink = (target: EventTarget) => {
+    const event = new KeyboardEvent("keydown", {
+      key: "–",
+      code: "Minus",
+      ctrlKey: true,
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    // happy-dom reports AltGr whenever Alt is held, and AltGr is left to typing.
+    event.getModifierState = () => false;
+    target.dispatchEvent(event);
+  };
+
+  /** Two terminals laid out `width` wide; happy-dom reports 0 for everything. */
+  async function withTwoTerminals(
+    width: number,
+    run: (mounted: { host: HTMLElement; screen: () => string }) => void,
+  ) {
+    const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get: () => width,
+    });
+    const mounted = await mountSettled(
+      createElement(
+        "div",
+        null,
+        createElement(TerminalPanel, { sessionId: "tab:a", takesFocus: false }),
+        createElement(TerminalPanel, { sessionId: "tab:b", takesFocus: false }),
+      ),
+    );
+    try {
+      run(mounted);
+    } finally {
+      mounted.unmount();
+      loadTerminalFontSize(null);
+      if (real) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
+      else Reflect.deleteProperty(HTMLElement.prototype, "clientWidth");
+    }
+  }
+
+  it("draws a stored size that loads after the terminal opened", () =>
+    withTwoTerminals(600, ({ screen }) => {
+      expect(screen()).toContain(`font-size: ${DEFAULT_TERMINAL_FONT_SIZE}px`);
+      loadTerminalFontSize(12);
+      expect(screen()).toContain("font-size: 12px");
+      expect(screen()).not.toContain(`font-size: ${DEFAULT_TERMINAL_FONT_SIZE}px`);
+    }));
+
+  it("steps once per press when no terminal has focus", () =>
+    withTwoTerminals(600, () => {
+      shrink(document.body);
+      expect(getTerminalFontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE - 1);
+    }));
+
+  it("steps once per press from a focused terminal", () =>
+    withTwoTerminals(600, ({ host }) => {
+      shrink(host.querySelector("textarea") as HTMLTextAreaElement);
+      expect(getTerminalFontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE - 1);
+    }));
+
+  it("leaves the chord alone while every terminal is hidden", () =>
+    withTwoTerminals(0, () => {
+      shrink(document.body);
+      expect(getTerminalFontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE);
+    }));
 });
 
 describe("TerminalPanel scrollback replay", () => {

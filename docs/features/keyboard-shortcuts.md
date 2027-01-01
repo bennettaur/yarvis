@@ -28,7 +28,8 @@ tooltips show whichever set applies; holding Cmd still labels the rail with
 each view's number.
 
 Window managers such as Rectangle, and VoiceOver, use Ctrl+Option chords of
-their own. While one of them holds a chord, it never reaches Yarvis.
+their own. While one of them holds a chord, it never reaches Yarvis. The terminal
+text size can also be set in Settings → Appearance.
 
 ## Anywhere, even with Yarvis in the background
 

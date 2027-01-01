@@ -119,6 +119,16 @@ describe("terminal font size", () => {
     expect(getTerminalFontSize()).toBe(DEFAULT_TERMINAL_FONT_SIZE);
   });
 
+  it("tells open terminals about a stored size that loads after them, without saving it", async () => {
+    const seen: number[] = [];
+    const off = onTerminalFontSize((size) => seen.push(size));
+    loadTerminalFontSize(12);
+    off();
+    await settle();
+    expect(seen).toEqual([12]);
+    expect(saved).toEqual([]);
+  });
+
   it("does not notify when the size is unchanged", () => {
     const seen: number[] = [];
     const off = onTerminalFontSize((size) => seen.push(size));

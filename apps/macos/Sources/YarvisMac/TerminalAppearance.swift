@@ -55,8 +55,13 @@ final class TerminalAppearance {
 
     /// Steps the size by `delta`, or back to the default for nil, and saves it.
     func step(_ delta: Int?, app: AppModel, client: YarvisClient) {
-        let next = delta.map { TerminalFontSize.clamp(size + $0) } ?? TerminalFontSize.defaultSize
-        guard next != size else { return }
+        set(delta.map { size + $0 } ?? TerminalFontSize.defaultSize, app: app, client: client)
+    }
+
+    /// Applies `size`, held to the allowed range, and saves it.
+    func set(_ size: Int, app: AppModel, client: YarvisClient) {
+        let next = TerminalFontSize.clamp(size)
+        guard next != self.size else { return }
         apply(next)
         // Saving needs admin, so don't send a write the server will refuse.
         if let scopes = app.device?.scopes, !scopes.contains(.admin) {

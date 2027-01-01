@@ -63,8 +63,9 @@ doesn't bring the split back either.
 - **Cmd+=** and **Cmd+-** make the text larger or smaller, and **Cmd+0**
   resets it. The size is shared by every terminal, including each
   workspace's Claude Code session, and is saved as `terminalFontSize` in
-  `~/.yarvis/settings.json`. These use Cmd only, because Ctrl+- is undo in
-  Claude Code.
+  `~/.yarvis/settings.json`. They work while a terminal is on screen, focused
+  or not. You can also set a number under **Terminal text** in Settings →
+  Appearance. These use Cmd only, because Ctrl+- is undo in Claude Code.
 - App shortcuts like Cmd+1–9 and Cmd+/ still work while a terminal has focus.
   See [Keyboard shortcuts](keyboard-shortcuts.md).
 - In a browser tab, the Cmd shortcuts above except **Cmd+\\** use **Ctrl+Option** instead

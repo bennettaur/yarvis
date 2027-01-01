@@ -153,6 +153,18 @@ export default function TerminalPanel({
       if (action.write) void writePty(id, action.write);
       return false;
     });
+    // The size chords also work while a terminal is on screen without keyboard
+    // focus. `defaultPrevented` keeps it to one step per press, however many
+    // terminals are showing and whether or not one of them has focus.
+    const stepWithoutFocus = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || container.clientWidth === 0) return;
+      const step = resolveFontSizeKey(e, currentChordStyle());
+      if (!step) return;
+      e.preventDefault();
+      stepTerminalFontSize(step);
+    };
+    window.addEventListener("keydown", stepWithoutFocus);
+    cleanups.push(() => window.removeEventListener("keydown", stepWithoutFocus));
     const focusSub = term.textarea
       ? (() => {
           const ta = term.textarea;
