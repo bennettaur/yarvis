@@ -618,6 +618,28 @@ describe("PrFloatingHeader approval commit", () => {
     unmount();
   });
 
+  it("requests changes on the commit on screen", async () => {
+    const sent: unknown[] = [];
+    stubPrApi({
+      applyReviewAction: async (_ref, action, body, at) => {
+        sent.push([action, body, at?.headSha]);
+      },
+    });
+    const { host, rerender, unmount } = await mountForInteraction(header(OLD));
+    const click = (label: string) =>
+      act(async () =>
+        [...host.querySelectorAll("button")].find((b) => b.textContent === label)?.click(),
+      );
+    await click("Request changes");
+    await act(async () => rerender(header(NEW)));
+    const box = host.querySelector("textarea");
+    await act(async () => box && typeInto(box, "Fix it"));
+    await click("Submit");
+    await waitFor(() => sent.length === 1, "the review");
+    expect(sent).toEqual([["request_changes", "Fix it", NEW]]);
+    unmount();
+  });
+
   it("closes the form when another PR of the stack is shown", async () => {
     const { host, rerender, unmount } = await open();
     expect(host.querySelector('[role="dialog"]')).not.toBeNull();

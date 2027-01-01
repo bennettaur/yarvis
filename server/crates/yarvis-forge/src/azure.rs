@@ -852,14 +852,14 @@ impl AzureDevOpsClient {
         Ok(self.commit_pair(r).await?.1)
     }
 
-    /// The newest commit pushed to an open PR, or `None` when Azure names none.
+    /// The newest commit pushed to the PR, or `None` when Azure names none.
     /// Read from its branch, or from the last push Azure recorded when the branch
     /// is gone or in a fork's repo, where it can miss one from the last few
-    /// moments. Never from the PR itself while it is open: that commit is from
-    /// Azure's last test merge, which trails a push.
+    /// moments. Never from the PR itself until it is merged: that commit is
+    /// from Azure's last test merge, which trails a push.
     pub async fn pushed_head(&self, r: &AzureRef) -> Result<Option<String>, ClientError> {
         let pr = self.pr_raw(r).await?;
-        if matches!(pr.status.as_deref(), Some("completed" | "abandoned")) {
+        if pr.status.as_deref() == Some("completed") {
             return Ok(commit_id(&pr.last_merge_source_commit));
         }
         if let (Some(name), None) = (&pr.source_ref_name, &pr.fork_source)

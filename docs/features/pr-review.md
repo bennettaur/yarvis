@@ -173,7 +173,8 @@ approve the older commit, or close the box, load and read the new ones, then
 open it again. An approval on GitHub still counts toward merging after a later
 push, unless the branch's rules dismiss stale approvals. An Azure DevOps vote
 covers the whole PR, so Yarvis refuses to approve there until you have loaded the
-new commits. For a PR from a fork it can miss a push from the last few moments.
+new commits. For a PR from a fork, or one whose branch was deleted, it can
+miss a push from the last few moments.
 
 A comment goes on the commit its lines were picked at. **Load new commits** asks
 you to finish a comment you are writing first.

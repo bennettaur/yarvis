@@ -26,6 +26,6 @@ export function approvalNotice(
     "To approve the latest commits, close this form, bring them in and read them, then open it again.";
   // Azure's own head can trail a push, so a different one may be the older.
   return provider === "azure"
-    ? `Azure DevOps shows the PR at a different commit from ${sha}, which you opened this form at. A vote covers the whole PR, so Yarvis refuses this one unless ${sha} is still the latest. ${steps}`
+    ? `The PR may have moved on from ${sha}, the commit you opened this form at. An Azure DevOps vote covers the whole PR, so Yarvis refuses this one unless ${sha} is still the latest. ${steps}`
     : `The PR has moved on from ${sha}, the commit you opened this form at. Your approval goes on ${sha} only. ${steps}`;
 }

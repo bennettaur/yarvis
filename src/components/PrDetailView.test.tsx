@@ -404,6 +404,10 @@ describe("PrDetailView after a push", () => {
   it("keeps an Azure review on the diff's commit when a newer detail lands", async () => {
     mounted = await mountView(azureRef);
     await waitFor(() => text().includes("first"), "the diff");
+    await clickButton("Approve");
+    await waitFor(() => !!prompt(), "the prompt");
+    expect(text()).not.toContain("moved on from");
+    await clickButton("Cancel");
     head = NEW;
     await approve();
     await waitFor(() => text().includes("New commits were pushed"), "the notice");
