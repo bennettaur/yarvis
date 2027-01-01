@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { getViewedScope } from "../../../lib/attentionScope";
+import { fileKey } from "../../../lib/fileDrafts";
 import { resetPtyApi, stubPtyApi } from "../../../test/ptyApi";
 import { mountForInteraction, waitFor } from "../../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
@@ -314,6 +315,58 @@ describe("tab reordering across changes", () => {
     await settle();
     expect(stripTitles(mounted.host)).toEqual(["Two", "One", "Agent"]);
     expect(savedOrder()).toEqual(["t2", "t1", "pinned:agent"]);
+  });
+});
+
+describe("closing an editor tab", () => {
+  const realConfirm = window.confirm;
+  afterEach(() => {
+    window.confirm = realConfirm;
+  });
+
+  /** Closes the surface's one editor tab and returns the files its owner was told of. */
+  const closeEditor = async (dirty: boolean, confirmed: boolean) => {
+    const asked: string[] = [];
+    window.confirm = (message?: string) => {
+      asked.push(message ?? "");
+      return confirmed;
+    };
+    const closed: string[] = [];
+    localStorage.setItem(
+      storageKeyFor(SURFACE_KEY),
+      JSON.stringify({
+        tabs: [{ id: "e1", title: "notes.md", kind: "editor", repoId: "r1", path: "notes.md" }],
+        activeTabId: "e1",
+        focused: {},
+      }),
+    );
+    const mounted = await mountForInteraction(
+      createElement(TerminalTabs, {
+        storageKey: SURFACE_KEY,
+        initialTab: "none",
+        renderFileEditor: () => createElement("textarea"),
+        dirtyEditorKeys: new Set(dirty ? [fileKey("r1", "notes.md")] : []),
+        onCloseEditor: (file) => closed.push(file.path),
+      }),
+    );
+    unmount = mounted.unmount;
+    const closeButton = () =>
+      mounted.host.querySelector<HTMLButtonElement>('[aria-label="Close notes.md"]');
+    closeButton()?.click();
+    if (confirmed) await waitFor(() => closeButton() === null, "the tab to close");
+    return { asked: asked.length, closed, open: closeButton() !== null };
+  };
+
+  it("tells the owner about a tab with nothing unsaved, without asking", async () => {
+    expect(await closeEditor(false, true)).toEqual({ asked: 0, closed: ["notes.md"], open: false });
+  });
+
+  it("asks before closing one with unsaved edits, and keeps it on a no", async () => {
+    expect(await closeEditor(true, false)).toEqual({ asked: 1, closed: [], open: true });
+  });
+
+  it("tells the owner once the user agrees to lose the edits", async () => {
+    expect(await closeEditor(true, true)).toEqual({ asked: 1, closed: ["notes.md"], open: false });
   });
 });
 

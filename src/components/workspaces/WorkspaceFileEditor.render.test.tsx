@@ -205,20 +205,59 @@ describe("WorkspaceFileEditor", () => {
     expect(host.querySelector("#raw")).toBeNull();
     expect(editorText(host)).toBeUndefined();
 
-    host
-      .querySelector("h1")
-      ?.dispatchEvent(new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true }));
-    await waitFor(() => saved.length === 1, "the save");
-    await waitFor(() => getDraft(key) === null, "the draft to clear");
-
     button(host, "Edit")?.click();
     await waitFor(() => editorText(host)?.startsWith("# Edited") === true, "the source");
+  });
+
+  it("saves from the preview on Cmd+S and no other key", async () => {
+    const key = draftKey("ws-1", "wr-1", "docs/plan.md");
+    // The file moved on after the edit started. The save has to carry the hash
+    // the edit started from, or it would replace the newer version unnoticed.
+    file = fileOf("docs/plan.md", "# Agent\n", HASH_B);
+    setDraft(key, { text: "# Mine\n", baseHash: HASH_A });
+    setEditorPreview(key, true);
+    const mounted = await mountForInteraction(
+      <WorkspaceFileEditor workspaceId="ws-1" repoId="wr-1" path="docs/plan.md" />,
+    );
+    unmount = mounted.unmount;
+    const { host } = mounted;
+    await waitFor(() => host.querySelector("h1")?.textContent === "Mine", "the preview");
+    /** Presses a key in the preview; true when the editor took it. */
+    const press = (init: KeyboardEventInit) => {
+      const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+      host.querySelector("h1")?.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+
+    expect(press({ key: "s" })).toBe(false);
+    expect(press({ key: "a", metaKey: true })).toBe(false);
+    expect(saved).toEqual([]);
+
+    expect(press({ key: "s", metaKey: true })).toBe(true);
+    await waitFor(() => saved.length === 1, "the save");
+    expect(saved).toEqual([{ path: "docs/plan.md", content: "# Mine\n", expectedHash: HASH_A }]);
+    await waitFor(() => getDraft(key) === null, "the draft to clear");
+  });
+
+  it("leaves Cmd+S to the source editor while it is showing", async () => {
+    setDraft(KEY, { text: "const a = 2;\n", baseHash: HASH_A });
+    const host = await mount();
+    await waitFor(() => editorText(host) === "const a = 2;\n", "the source");
+    const event = new KeyboardEvent("keydown", {
+      key: "s",
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    host.querySelector('[data-testid="editor"]')?.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(saved).toEqual([]);
   });
 
   it("offers no preview for a file that isn't markdown", async () => {
     setEditorPreview(KEY, true);
     const host = await mount();
-    expect(editorText(host)).toBe("const a = 1;\n");
+    await waitFor(() => editorText(host) === "const a = 1;\n", "the source");
     expect(button(host, "Preview")).toBeUndefined();
   });
 

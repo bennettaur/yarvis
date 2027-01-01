@@ -225,9 +225,10 @@ devices list, so you can revoke it there.
   reaches a WebView: markdown renders as a reply does, and
   `ui/artifacts/Diagram.kt` keeps only the properties the web keeps, which
   `DiagramView.kt` draws on a Compose canvas. Web links open in the browser, and
-  one from an untrusted artifact shows its full address and asks first.
-  `yarvis://artifact/` links open the artifact and `yarvis://tab/` links open the
-  page, if the app has it. An untrusted artifact's do nothing.
+  one from an untrusted artifact or a previewed markdown file shows its full
+  address and asks first. `yarvis://artifact/` links open the artifact and
+  `yarvis://tab/` links open the page, if the app has it. Those in an untrusted
+  artifact or a previewed file do nothing.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each

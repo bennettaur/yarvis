@@ -5,8 +5,8 @@ import { useCallback, useSyncExternalStore } from "react";
  *
  * Held app-wide for the same reason `fileDrafts` is: a tab switch unmounts the
  * editor, and whatever opens a file can ask for the preview before its tab
- * exists. Keyed by `draftKey`. Like an `editorPlaces` place, the choice outlives
- * the tab. Memory only.
+ * exists. Keyed by `draftKey`, and dropped when the file's tab closes. Memory
+ * only.
  */
 
 let previews: ReadonlySet<string> = new Set();

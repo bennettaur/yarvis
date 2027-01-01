@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { setViewedWorkspace } from "../lib/attentionScope";
 import { useAttentionWorkspaceIds } from "../lib/attentionStore";
+import { setEditorPreview } from "../lib/editorPreviews";
 import { clearDraft, draftKey, fileKey, useWorkspaceDraftKeys } from "../lib/fileDrafts";
 import type { NewWorkspaceRequest, OpenWorkspaceRequest } from "../lib/nav";
 import { useOmniChatContext } from "../lib/omniChatContext";
@@ -1719,9 +1720,11 @@ function WorkspaceDetailView({
                     </Suspense>
                   )}
                   dirtyEditorKeys={dirtyEditorKeys}
-                  onDiscardEditor={({ repoId, path, worktree }) =>
-                    clearDraft(draftKey(detail.id, repoId, path, worktree))
-                  }
+                  onCloseEditor={({ repoId, path, worktree }) => {
+                    const key = draftKey(detail.id, repoId, path, worktree);
+                    clearDraft(key);
+                    setEditorPreview(key, false);
+                  }}
                   openSetupLog={setupLogRequest}
                   onSetupLogOpened={() => setSetupLogRequest(null)}
                   renderSetupLog={({ workspaceRepoId }) => {

@@ -14,6 +14,7 @@ import { mountForInteraction, textOf, typeInto, waitFor } from "../test/render";
 import { resetWorkspacesApi, stubWorkspacesApi } from "../test/workspacesApi";
 
 let files: string[] = [];
+let filesError: string | null = null;
 let changes: ChangedFile[] = [];
 let worktrees: WorkspaceRepoWorktrees[] = [];
 /** The worktree each changes read asked for; undefined is the primary one. */
@@ -24,7 +25,10 @@ let prLookup: () => ReturnType<typeof worktreePr> = async () => ({ branch: null,
 
 // Only the worktree readers are stubbed; the rest of the module stays real.
 stubWorkspacesApi({
-  workspaceRepoFiles: async () => files,
+  workspaceRepoFiles: async () => {
+    if (filesError) throw new Error(filesError);
+    return files;
+  },
   workspaceRepoChanges: async (_workspaceId: string, _repoId: string, worktree?: string) => {
     changesReadFrom.push(worktree);
     return changes;
@@ -121,6 +125,7 @@ beforeEach(() => {
   prLookups = [];
   prLookup = async () => ({ branch: "stack/api", pr: null });
   files = ["src/components/a.tsx", "src/components/b.tsx", "README.md"];
+  filesError = null;
   changes = [
     { path: "src/components/a.tsx", status: "modified", additions: 3, deletions: 1 },
     { path: "README.md", status: "added", additions: 9, deletions: 0 },
@@ -163,12 +168,22 @@ const clickTab = async (host: HTMLElement, label: string) => {
   await settle();
 };
 
-const pastePath = (host: HTMLElement, path: string) => {
+const pathField = (host: HTMLElement) => {
   const input = host.querySelector<HTMLInputElement>('input[aria-label="Open a file by path"]');
   if (!input) throw new Error("no path field");
-  typeInto(input, path);
-  input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  return input;
 };
+
+const pastePath = (host: HTMLElement, path: string) => {
+  const input = pathField(host);
+  typeInto(input, path);
+  const submit = new Event("submit", { bubbles: true, cancelable: true });
+  input.form?.dispatchEvent(submit);
+  // An unhandled submit would reload the whole app.
+  expect(submit.defaultPrevented).toBe(true);
+};
+
+const refusal = (host: HTMLElement) => host.querySelector('[role="alert"]');
 
 /** Mounts the editor tab a request opens, and waits for the file to show rendered. */
 const expectPreview = async (file: OpenFile | undefined) => {
@@ -240,14 +255,22 @@ describe("WorkspaceSidePanel", () => {
     );
     await clickTab(host, "All files");
 
+    pastePath(host, "  ");
+    await settle();
+    expect(refusal(host)).toBeNull();
+
     pastePath(host, "/tmp/elsewhere/plan.md");
-    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the refusal to show");
+    await waitFor(() => refusal(host) !== null, "the refusal to show");
     expect(edited).toEqual([]);
+    // Kept, so a typo can be fixed in place.
+    expect(pathField(host).value).toBe("/tmp/elsewhere/plan.md");
+    typeInto(pathField(host), "/tmp/elsewhere/plan");
+    await waitFor(() => refusal(host) === null, "the refusal to clear on typing");
 
     pastePath(host, "/tmp/ws-1/web/docs/plan.md");
     await waitFor(() => edited.length === 1, "the file to open");
     expect(edited).toEqual([{ repoId: REPO.id, path: "docs/plan.md" }]);
-    await waitFor(() => host.querySelector('[role="alert"]') === null, "the refusal to clear");
+    await waitFor(() => pathField(host).value === "", "the field to empty");
     await expectPreview(edited[0]);
   });
 
@@ -259,10 +282,38 @@ describe("WorkspaceSidePanel", () => {
       (file) => edited.push(file.path),
     );
     await clickTab(host, "All files");
-    expect(host.textContent).toContain("No files.");
+    await waitFor(() => host.textContent?.includes("No files.") === true, "the empty list");
     pastePath(host, "docs/plan.md");
     await waitFor(() => edited.length === 1, "the file to open");
     expect(edited).toEqual(["docs/plan.md"]);
+  });
+
+  it("opens a pasted path when the files can't be listed", async () => {
+    filesError = "git ls-files failed";
+    const edited: string[] = [];
+    const host = await mount(
+      () => {},
+      (file) => edited.push(file.path),
+    );
+    await clickTab(host, "All files");
+    await waitFor(() => host.textContent?.includes("git ls-files failed") === true, "the error");
+    pastePath(host, "docs/plan.md");
+    await waitFor(() => edited.length === 1, "the file to open");
+    expect(edited).toEqual(["docs/plan.md"]);
+  });
+
+  it("opens the listed file when a folder in the repo shares the repo's name", async () => {
+    files = ["web/plan.md"];
+    const edited: string[] = [];
+    const host = await mount(
+      () => {},
+      (file) => edited.push(file.path),
+    );
+    await clickTab(host, "All files");
+    await waitFor(() => host.textContent?.includes("1 file") === true, "the list");
+    pastePath(host, "web/plan.md");
+    await waitFor(() => edited.length === 1, "the file to open");
+    expect(edited).toEqual(["web/plan.md"]);
   });
 
   it("offers an editor beside a changed file's diff", async () => {

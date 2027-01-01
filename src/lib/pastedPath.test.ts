@@ -50,6 +50,12 @@ describe("locatePastedPath", () => {
   it("drops the spaces, quotes and backticks a path was copied with", () => {
     expect(locate(" `docs/my plan.md` ")).toEqual(["/ws/web", "docs/my plan.md"]);
     expect(locate("'/ws/server/a.md'\n")).toEqual(["/ws/server", "a.md"]);
+    expect(locate("` docs/a.md `")).toEqual(["/ws/web", "docs/a.md"]);
+  });
+
+  it("keeps quotes that are part of the name", () => {
+    expect(locate("docs/'draft'")).toEqual(["/ws/web", "docs/'draft'"]);
+    expect(locate("'a'.md")).toEqual(["/ws/web", "'a'.md"]);
   });
 
   it("finds nothing outside the worktrees", () => {
