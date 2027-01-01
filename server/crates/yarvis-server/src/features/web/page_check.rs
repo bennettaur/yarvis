@@ -10,7 +10,9 @@ use super::extract::strip_invisible;
 use crate::AppState;
 use crate::features::agents::decide::{Judged, MAX_INPUT_CHARS, decision_model_config, judge};
 
-const SPECIALIST: &str = "web-page-check";
+pub const SPECIALIST: &str = "web-page-check";
+/// A page can be both, and `malicious` has the warning that covers both.
+pub const FLAGS_WORST_FIRST: &[&str] = &["malicious", "injection"];
 
 /// Page text per question. The rest of the input's room is for the lines that
 /// say where the text came from.

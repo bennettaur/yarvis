@@ -28,6 +28,7 @@ use super::decision_records::RecordedDecision;
 use crate::AppState;
 use crate::features::fencing::{fence, new_nonce};
 use crate::features::llm::provider_context;
+use crate::features::web::page_check;
 
 /// A decision option is also a System One question name, so it keeps to the
 /// characters the System One API accepts.
@@ -86,6 +87,10 @@ pub struct AskDecision<'a> {
     /// What to decide about. Fenced, since callers pass text others wrote.
     pub input: &'a str,
     pub options: &'a [DecisionOption],
+    /// Options that can be true together, worst first. A System One or Gemini
+    /// Decision model that is sure of two or more of them picks the worst.
+    /// Empty when only one option can be right.
+    pub worst_first: &'a [&'a str],
     pub cancel: CancellationToken,
 }
 
@@ -146,7 +151,11 @@ pub async fn ask_decision(
             system: &system,
             prompt: &prompt,
             schema: &schema,
-            system_one: Some(system_one_choice(request.instructions, &values)),
+            system_one: Some(system_one_choice(
+                request.instructions,
+                &values,
+                request.worst_first,
+            )),
             ollama_max_tokens: None,
             max_retries: None,
             timeout: None,
@@ -185,6 +194,15 @@ pub fn specialist_options(
     options: Option<Vec<DecisionOption>>,
 ) -> Vec<DecisionOption> {
     options.unwrap_or_else(|| specialist.choices.iter().map(DecisionOption::new).collect())
+}
+
+/// The named specialist's [`AskDecision::worst_first`].
+pub fn specialist_worst_first(name: &str) -> &'static [&'static str] {
+    if name == page_check::SPECIALIST {
+        page_check::FLAGS_WORST_FIRST
+    } else {
+        &[]
+    }
 }
 
 /// Why these options can't be asked about, or `None` when they can.
@@ -240,9 +258,14 @@ fn build_decision_prompt(input: &str, options: &[DecisionOption], nonce: &str) -
 
 /// The pick as one yes/no question per option, since System One answers only
 /// yes/no questions with the probability of yes. The pick stands only when
-/// one option alone clears the confidence bar; anything else comes back with
-/// an empty choice, which `ask_decision` turns into an error.
-fn system_one_choice(instructions: &str, values: &[String]) -> SystemOneDecision<DecisionAnswer> {
+/// one option alone clears the confidence bar, or two or more of
+/// `worst_first` do; anything else comes back with an empty choice, which
+/// `ask_decision` turns into an error.
+fn system_one_choice(
+    instructions: &str,
+    values: &[String],
+    worst_first: &[&str],
+) -> SystemOneDecision<DecisionAnswer> {
     let questions: BTreeMap<String, NoulQuestion> = values
         .iter()
         .map(|value| {
@@ -264,6 +287,7 @@ fn system_one_choice(instructions: &str, values: &[String]) -> SystemOneDecision
         })
         .collect();
     let values = values.to_vec();
+    let worst_first: Vec<String> = worst_first.iter().map(|v| v.to_string()).collect();
     SystemOneDecision {
         questions,
         to_answer: Box::new(move |probabilities| {
@@ -271,15 +295,24 @@ fn system_one_choice(instructions: &str, values: &[String]) -> SystemOneDecision
                 .iter()
                 .filter(|v| probabilities.get(*v).copied().unwrap_or(0.0) >= SYSTEM_ONE_CONFIDENCE)
                 .collect();
-            match confident[..] {
-                [choice] => {
+            let overlapping: Vec<&String> = worst_first
+                .iter()
+                .filter(|v| confident.contains(v))
+                .collect();
+            let pick = match (&confident[..], &overlapping[..]) {
+                ([only], _) => Some(*only),
+                (_, [worst, _, ..]) => Some(*worst),
+                _ => None,
+            };
+            match pick {
+                Some(choice) => {
                     let percent = (probabilities[choice] * 100.0).round();
                     DecisionAnswer {
                         choice: choice.clone(),
                         reason: format!("The decision model put \"{choice}\" at {percent}%"),
                     }
                 }
-                _ => DecisionAnswer {
+                None => DecisionAnswer {
                     choice: String::new(),
                     reason: format!(
                         "The decision model was sure of {} options, not one",
@@ -370,6 +403,7 @@ async fn ask_specialist(
             instructions: &specialist.prompt,
             input: request.input,
             options: &options,
+            worst_first: specialist_worst_first(name),
             cancel: request.cancel,
         },
     )

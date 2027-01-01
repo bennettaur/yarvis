@@ -21,7 +21,7 @@ use super::catalog::SpecialistKind;
 use super::decide::{
     AskDecision, CHOICE_PATTERN, DecisionOption, MAX_INPUT_CHARS, MAX_INSTRUCTIONS_CHARS,
     MAX_OPTION_DESCRIPTION_CHARS, MAX_OPTIONS, ask_decision, decision_model_config,
-    options_problem, specialist_options,
+    options_problem, specialist_options, specialist_worst_first,
 };
 use crate::AppState;
 use crate::features::llm::provider_context;
@@ -141,7 +141,7 @@ async fn try_decision(State(state): State<AppState>, body: Bytes) -> Reply {
         return error(StatusCode::CONFLICT, "no usable decision model is selected");
     };
 
-    let (instructions, input, options) = match body {
+    let (instructions, input, options, worst_first) = match body {
         TryBody::Specialist(b) => {
             let specialist = super::find_specialist(&state, &b.specialist)
                 .await
@@ -153,9 +153,14 @@ async fn try_decision(State(state): State<AppState>, body: Bytes) -> Reply {
                 );
             };
             let options = specialist_options(&specialist, b.options);
-            (specialist.prompt, b.input, options)
+            (
+                specialist.prompt,
+                b.input,
+                options,
+                specialist_worst_first(&b.specialist),
+            )
         }
-        TryBody::Instructions(b) => (b.instructions, b.input, b.options),
+        TryBody::Instructions(b) => (b.instructions, b.input, b.options, &[][..]),
     };
     // A specialist with no `choices` asked without options, or options
     // listed twice.
@@ -174,6 +179,7 @@ async fn try_decision(State(state): State<AppState>, body: Bytes) -> Reply {
             instructions: &instructions,
             input: &input,
             options: &options,
+            worst_first,
             cancel,
         },
     )
