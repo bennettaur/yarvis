@@ -461,6 +461,25 @@ mod mcp_oauth_routes {
     }
 
     #[tokio::test]
+    async fn a_stdio_server_forgets_the_bundle_only_when_it_becomes_remote() {
+        let env = env().await;
+        let recorder = Arc::new(Recorder::default());
+        env.api.state.mcp.set_oauth_writer(recorder.clone());
+        let server = create_mcp_server(&env.api.state, stdio_input("local"))
+            .await
+            .unwrap();
+        let path = format!("/api/mcp/servers/{}", server.id);
+        let patch = async |body: Value| {
+            let (status, _) = env.api.call("PATCH", &path, Some(body)).await;
+            assert_eq!(status, StatusCode::OK);
+        };
+        patch(json!({ "args": ["elsewhere"] })).await;
+        assert!(recorder.0.lock().unwrap().is_empty());
+        patch(json!({ "transport": "http", "url": "https://mcp.example.com/mcp" })).await;
+        assert_eq!(*recorder.0.lock().unwrap(), [(server.id, None)]);
+    }
+
+    #[tokio::test]
     async fn a_server_whose_bundle_cant_be_forgotten_keeps_its_url() {
         struct Broken;
         impl OAuthWriter for Broken {

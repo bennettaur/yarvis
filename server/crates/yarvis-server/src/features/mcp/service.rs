@@ -199,7 +199,7 @@ pub async fn update_mcp_server(
         // the old one's trust or sign-in.
         forget_server_trust(state.db.pool()?, id).await?;
     }
-    if moved && before.transport == Transport::Http {
+    if moved && [before.transport, after.transport].contains(&Transport::Http) {
         // Even with OAuth off, since turning it on again reads what is stored.
         state
             .mcp
@@ -240,6 +240,8 @@ pub async fn update_mcp_server(
         .await?;
     if moved {
         state.mcp.disconnect(id).await;
+        // Again, for a sign-in started at the old address in between.
+        state.mcp.oauth().forget(id);
     }
     Ok(updated)
 }
