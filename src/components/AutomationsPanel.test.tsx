@@ -493,6 +493,7 @@ describe("the job list's search, menu and unsaved edits", () => {
     button(host, "Keep editing").click();
     await waitFor(() => host.querySelector('[role="alertdialog"]') === null, "the prompt to go");
     expect(field(host, "What this job is for")?.value).toBe("edited");
+    await waitFor(() => document.activeElement === row(host, "Repo audit"), "focus on the row");
 
     button(host, "New").click();
     await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
@@ -857,6 +858,22 @@ describe("the job list's search, menu and unsaved edits", () => {
       "the list to be read again",
     );
     expect(requested).toContain(`DELETE /api/jobs/agent-jobs/${PAUSED_JOB.id}`);
+  });
+
+  it("returns focus to what asked when a delete is cancelled", async () => {
+    const cancel = async () => {
+      await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the confirm");
+      button(host.querySelector('[role="alertdialog"]') as HTMLElement, "Cancel").click();
+      await waitFor(() => host.querySelector('[role="alertdialog"]') === null, "it to go");
+    };
+    const cross = host.querySelector<HTMLButtonElement>('[aria-label="Delete Repo audit"]');
+    cross?.click();
+    await cancel();
+    await waitFor(() => document.activeElement === cross, "focus on the ✕");
+
+    button(await openMenu(host, "Morning sweep"), "Delete…").click();
+    await cancel();
+    await waitFor(() => document.activeElement === row(host, "Morning sweep"), "focus on the row");
   });
 
   /** Deletes a job from its row's menu, through the confirm. */

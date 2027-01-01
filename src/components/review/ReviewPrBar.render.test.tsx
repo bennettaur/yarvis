@@ -121,6 +121,8 @@ describe("ReviewPrBar", () => {
     button(host, "Remove from workspace")?.click();
     await waitFor(() => document.activeElement === button(host, "Cancel"), "the dialog's focus");
     expect(returned).toBe(2);
+    button(host, "Cancel")?.click();
+    await waitFor(() => document.activeElement === more, "focus back on the menu's button");
   });
 
   it("offers the session of the workspace the PR is connected to", async () => {

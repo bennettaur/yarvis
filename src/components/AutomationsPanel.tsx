@@ -156,6 +156,8 @@ export default function AutomationsPanel() {
   // A switch held while the user decides whether to drop their edits.
   const [pendingSwitch, setPendingSwitch] = useState<EditorTarget | null>(null);
   const [pendingCancel, setPendingCancel] = useState<Row | null>(null);
+  // What asked for either of those, which gets focus back from the confirm dialog.
+  const asker = useRef<HTMLElement | null>(null);
   // The row open in the pane when it isn't a job, and the kind of a blank form.
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [newKind, setNewKind] = useState<NewKind | null>(null);
@@ -328,8 +330,11 @@ export default function AutomationsPanel() {
     if (to.kind === "row" && to.key === openKey) return;
     if (to.kind === "new" && to.what === newKind) return;
     if (from) opener.current = from;
-    if (formTouched.current || jobDraftIsDirty(draft, baseline.current)) setPendingSwitch(to);
-    else switchTo(to);
+    if (formTouched.current || jobDraftIsDirty(draft, baseline.current)) {
+      // The radios pass nothing: they are focused when a key changes them.
+      asker.current = from ?? (document.activeElement as HTMLElement | null);
+      setPendingSwitch(to);
+    } else switchTo(to);
   };
 
   const save = async () => {
@@ -529,7 +534,10 @@ export default function AutomationsPanel() {
               )
             }
             onToggle={row.source.kind === "task" ? undefined : () => void toggleRow(row)}
-            onCancel={() => setPendingCancel(row)}
+            onCancel={(e) => {
+              asker.current = e.currentTarget;
+              setPendingCancel(row);
+            }}
             onContextMenu={
               jobId
                 ? (e) => {
@@ -779,12 +787,13 @@ export default function AutomationsPanel() {
           canRun={canRunNow(menu.id)}
           onRun={() => void runNow(menu.id)}
           onEdit={() => requestSwitch({ kind: "job", id: menu.id }, menu.opener)}
-          onDelete={() =>
+          onDelete={() => {
+            asker.current = menu.opener;
             setPendingCancel(
               rows.find((r) => r.source.kind === "job" && r.source.status.job.id === menu.id) ??
                 null,
-            )
-          }
+            );
+          }}
           onClose={() => setMenu(null)}
         />
       ) : null}
@@ -794,6 +803,7 @@ export default function AutomationsPanel() {
           confirmLabel="Discard changes"
           busyLabel="Discard changes"
           cancelLabel="Keep editing"
+          opener={asker.current}
           onConfirm={async () => {
             setPendingSwitch(null);
             switchTo(pendingSwitch);
@@ -809,6 +819,7 @@ export default function AutomationsPanel() {
           confirmLabel={cancelAction.label}
           busyLabel={cancelAction.busy}
           cancelLabel={cancelAction.keep}
+          opener={asker.current}
           onConfirm={() => cancelRow(pendingCancel)}
           onClose={() => setPendingCancel(null)}
         >

@@ -34,7 +34,7 @@ export default function AutomationRow({
   onOpen: (e: MouseEvent<HTMLButtonElement>) => void;
   /** Absent when it can't be turned off, only cancelled. */
   onToggle?: () => void;
-  onCancel: () => void;
+  onCancel: (e: MouseEvent<HTMLButtonElement>) => void;
   onContextMenu?: (e: MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (

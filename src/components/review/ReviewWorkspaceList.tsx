@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   archiveReviewWorkspace,
   type ReviewWorkspaceSummary,
@@ -40,6 +40,7 @@ export default function ReviewWorkspaceList({ onSelect }: { onSelect: (id: strin
   const { data, error, refreshing } = useReviewWorkspaces(showArchived);
   const [actionError, setActionError] = useState<string | null>(null);
   const [archiving, setArchiving] = useState<ReviewWorkspaceSummary | null>(null);
+  const archiveButton = useRef<HTMLElement | null>(null);
   const all = sortReviewWorkspaces(data ?? []);
   const shown = showArchived ? all : all.filter((w) => w.status !== "archived");
 
@@ -115,7 +116,10 @@ export default function ReviewWorkspaceList({ onSelect }: { onSelect: (id: strin
                 {w.status === "active" && (
                   <button
                     type="button"
-                    onClick={() => setArchiving(w)}
+                    onClick={(e) => {
+                      archiveButton.current = e.currentTarget;
+                      setArchiving(w);
+                    }}
                     title="Remove the checkouts and put this workspace away"
                     className="shrink-0 rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-400 opacity-0 hover:bg-zinc-800 hover:text-zinc-200 focus-visible:opacity-100 group-hover:opacity-100"
                   >
@@ -139,6 +143,7 @@ export default function ReviewWorkspaceList({ onSelect }: { onSelect: (id: strin
           title={`Archive “${archiving.name}”?`}
           confirmLabel="Archive"
           busyLabel="Archiving…"
+          opener={archiveButton.current}
           onConfirm={async () => {
             await archiveReviewWorkspace(archiving.id);
             invalidateReviewWorkspace(archiving.id);

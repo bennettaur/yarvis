@@ -82,6 +82,7 @@ export default function ChatTabs({
   const [historyOpen, setHistoryOpen] = useState(loadHistoryOpen);
   const [olderOpen, setOlderOpen] = useState(false);
   const [deleting, setDeleting] = useState<ChatSession | null>(null);
+  const deleteButton = useRef<HTMLElement | null>(null);
 
   useEffect(() => saveChatTabs(state), [state]);
   useEffect(() => saveHistoryOpen(historyOpen), [historyOpen]);
@@ -197,7 +198,10 @@ export default function ChatTabs({
         </button>
         <button
           type="button"
-          onClick={() => setDeleting(s)}
+          onClick={(e) => {
+            deleteButton.current = e.currentTarget;
+            setDeleting(s);
+          }}
           aria-label={`Delete ${title}`}
           title="Delete chat"
           className="absolute top-1/2 right-1 -translate-y-1/2 rounded p-1 text-zinc-500 opacity-0 hover:bg-zinc-700 hover:text-zinc-100 focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
@@ -368,6 +372,7 @@ export default function ChatTabs({
           title={`Delete “${deleting.title ?? UNTITLED}”?`}
           confirmLabel="Delete"
           busyLabel="Deleting…"
+          opener={deleteButton.current}
           onConfirm={() => deleteChat(deleting.id)}
           onClose={() => setDeleting(null)}
         >

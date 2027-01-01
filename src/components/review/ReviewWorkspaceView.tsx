@@ -170,6 +170,7 @@ export default function ReviewWorkspaceView({
   const [error, setError] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
+  const archiveButton = useRef<HTMLButtonElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const readOnly = ws ? ws.status !== "active" : false;
 
@@ -507,6 +508,7 @@ export default function ReviewWorkspaceView({
           {!readOnly && (
             <button
               type="button"
+              ref={archiveButton}
               onClick={() => setConfirmingArchive(true)}
               title="Remove the checkouts and put this workspace away"
               className="rounded-md border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
@@ -535,6 +537,7 @@ export default function ReviewWorkspaceView({
           title={`Archive “${ws.name}”?`}
           confirmLabel="Archive"
           busyLabel="Archiving…"
+          opener={archiveButton.current}
           onConfirm={archive}
           onClose={() => setConfirmingArchive(false)}
         >

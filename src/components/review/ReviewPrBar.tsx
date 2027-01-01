@@ -64,7 +64,8 @@ function MoreMenu({
   canMark: boolean;
   onUpdate: () => void;
   onMark: () => void;
-  onRemove: () => void;
+  /** Given the menu's button, since the item pressed goes with the menu. */
+  onRemove: (opener: HTMLElement | null) => void;
   onMutation: () => void;
   onGuide: () => void;
 }) {
@@ -139,7 +140,7 @@ function MoreMenu({
                 onClick={() => {
                   // Not `close`: the dialog this opens takes the focus.
                   setOpen(false);
-                  onRemove();
+                  onRemove(trigger.current);
                 }}
                 title="Remove this PR and its checkout from the workspace"
                 className={item}
@@ -211,6 +212,7 @@ export default function ReviewPrBar({
   const linked = useLinkedWorkspace(pr.ref);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const removeOpener = useRef<HTMLElement | null>(null);
   const [marked, setMarked] = useState<string | null>(null);
   const summary = summaryFor(pr, detail);
   const status = derivePrUiStatus(detail, summary);
@@ -300,7 +302,10 @@ export default function ReviewPrBar({
           canMark={pr.status === "ready" && !!pr.headSha}
           onUpdate={() => void runCheckout(() => refreshReviewPr(workspaceId, pr.id))}
           onMark={() => void markHere()}
-          onRemove={() => setConfirmingRemove(true)}
+          onRemove={(opener) => {
+            removeOpener.current = opener;
+            setConfirmingRemove(true);
+          }}
           onMutation={() => openTab("mutation")}
           onGuide={() => openTab("guide")}
         />
@@ -327,6 +332,7 @@ export default function ReviewPrBar({
           title={`Remove ${prLabel(pr)} from the workspace?`}
           confirmLabel="Remove"
           busyLabel="Removing…"
+          opener={removeOpener.current}
           onConfirm={remove}
           onClose={() => setConfirmingRemove(false)}
         >

@@ -1330,7 +1330,8 @@ describe("HeadsDownPanel pausing", () => {
     streamsAnswer = [{ ...STREAM, ship: SHIP }];
     const host = await mount();
     await waitForText(host, "Mark safe to ship");
-    buttonNamed(host, "Mark safe to ship").click();
+    const mark = buttonNamed(host, "Mark safe to ship");
+    mark.click();
     const dialog = await markDialog(host);
     const openUrl = spyOn(opener, "openUrl");
     try {
@@ -1341,6 +1342,7 @@ describe("HeadsDownPanel pausing", () => {
     }
     buttonNamed(dialog, "Cancel").click();
     await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    await waitFor(() => document.activeElement === mark, "focus back on Mark safe to ship");
     expect(writes).toEqual([]);
   });
 

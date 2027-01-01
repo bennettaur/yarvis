@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   getSafeToShipHead,
   type ListedWorkStream,
@@ -124,11 +124,13 @@ export function linkLabel(link: LinkLabelInput, workspaceNames: WorkspaceNames):
 function SafeToShipDialog({
   ship,
   headSha,
+  opener,
   onConfirm,
   onClose,
 }: {
   ship: WorkStreamShip;
   headSha: string;
+  opener: HTMLElement | null;
   onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -140,6 +142,7 @@ function SafeToShipDialog({
       confirmLabel="Mark safe to ship"
       busyLabel="Marking…"
       armed={armed}
+      opener={opener}
       onConfirm={onConfirm}
       onClose={onClose}
     >
@@ -234,6 +237,7 @@ function StreamCard({
       await write();
       onChanged();
     });
+  const markButton = useRef<HTMLElement | null>(null);
   /** Reads the PR's head and asks about it. Marks nothing yet. */
   const askToMark = () =>
     run(async () => {
@@ -317,7 +321,11 @@ function StreamCard({
             <button
               type="button"
               disabled={disabled}
-              onClick={() => void askToMark()}
+              onClick={(e) => {
+                // Taken now: the button is disabled while the head is read.
+                markButton.current = e.currentTarget;
+                void askToMark();
+              }}
               aria-label={`Mark ${stream.title} safe to ship, ${prName}`}
               title="Lets heads-down mode merge and deploy the PR's current commit without asking"
               className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
@@ -331,6 +339,7 @@ function StreamCard({
         <SafeToShipDialog
           ship={stream.ship}
           headSha={headToMark}
+          opener={markButton.current}
           onConfirm={async () => {
             await runWrite(() => markSafeToShip(stream.id, headToMark));
             // Closed on a refusal too: the card says why, and the next press reads the head afresh.
