@@ -12,7 +12,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
-use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -24,7 +23,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -39,6 +37,7 @@ use super::mutant_copy::{
     AGENT_FILES, CopiedPr, create_mutant_copy, mutant_copy_path, remove_any, remove_mutant_copy,
 };
 use super::mutants::{PlannedTestCommand, is_test_path};
+use super::mutation_executor::caught;
 use super::mutation_report::BaselineResult;
 use super::mutation_testing::{GatedPr, mutation_testing_gate};
 use super::progress::RunHandle;
@@ -997,14 +996,6 @@ async fn begin(state: AppState, context: ProofContext, claim: RunHandle) -> Revi
     }
     tokio::spawn(run_proof(state, context, claim));
     Ok(())
-}
-
-/// `work`, with a panic as an error, so a run always gets to save how it ended.
-pub(super) async fn caught<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
-    AssertUnwindSafe(work)
-        .catch_unwind()
-        .await
-        .unwrap_or_else(|_| Err("Yarvis hit an error; see Settings → Diagnostics".into()))
 }
 
 /// Copies the checkout for the head, then for the base.

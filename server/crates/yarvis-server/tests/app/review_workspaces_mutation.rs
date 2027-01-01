@@ -1102,6 +1102,85 @@ mod a_pass {
     }
 
     #[tokio::test]
+    async fn frees_the_pr_when_the_pass_cant_be_prepared() {
+        let env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let set_merge_base = async |sha: Option<String>| {
+            let (old,): (Option<String>,) = sqlx::query_as(
+                "UPDATE review_workspace_prs r SET merge_base_sha = $2 \
+                 FROM review_workspace_prs o WHERE r.id = $1::uuid AND o.id = r.id \
+                 RETURNING o.merge_base_sha",
+            )
+            .bind(&p.pr)
+            .bind(sha)
+            .fetch_one(env.api.db())
+            .await
+            .unwrap();
+            old
+        };
+        let merge_base = set_merge_base(None).await;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert_eq!(env.pass_count().await, 0);
+
+        set_merge_base(merge_base).await;
+        let (status, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        env.finished(&run_id(&body)).await;
+    }
+
+    #[tokio::test]
+    async fn fails_the_pass_and_ends_its_processes_when_running_the_tests_panics() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        let panicked = Arc::new(Mutex::new(false));
+        let killed_after = Arc::new(Mutex::new(false));
+        let exec = &mut env.mutation_deps().exec;
+        exec.runner = Some(Arc::new({
+            let panicked = panicked.clone();
+            move |_| {
+                *panicked.lock().unwrap() = true;
+                Box::pin(async { panic!("a fake runner's panic") })
+            }
+        }));
+        exec.kill_strays = Some(Arc::new({
+            let killed_after = killed_after.clone();
+            move |_, _| {
+                if *panicked.lock().unwrap() {
+                    *killed_after.lock().unwrap() = true;
+                }
+                Box::pin(async { Vec::new() })
+            }
+        }));
+        let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "failed");
+        assert!(
+            row["error"]
+                .as_str()
+                .unwrap()
+                .contains("Yarvis hit an error"),
+            "{row}"
+        );
+        assert!(*killed_after.lock().unwrap());
+        assert!(env.copies_in(&p.ws).is_empty());
+    }
+
+    #[tokio::test]
+    async fn fails_the_pass_when_a_step_outside_the_tests_panics() {
+        let mut env = Env::new().await;
+        let p = env.ready_pr().await;
+        env.consent(&p).await;
+        env.mutation_deps().exec.make_temp_dir = Some(Arc::new(|| panic!("a fake panic")));
+        let (_, body) = env.start(&p.base, &p.head_sha, json!({})).await;
+        let row = env.finished(&run_id(&body)).await;
+        assert_eq!(row["status"], "failed");
+        assert!(env.copies_in(&p.ws).is_empty());
+    }
+
+    #[tokio::test]
     async fn fails_on_a_plan_that_doesnt_match_the_schema_and_removes_the_copy() {
         let env = Env::new().await;
         env.write_answers(&json!({ "mutants": "lots" }), &findings());

@@ -36,7 +36,6 @@ use yarvis_agent_cli::{AgentRunEvent, AgentRunFinalStatus};
 use yarvis_db::Timestamp;
 use yarvis_llm::error::redact_secrets;
 
-use super::claim_proof::caught;
 use super::git::{ChangeStatus, ReviewGitOptions};
 use super::mutant_copy::{
     CopiedPr, MutantCopyDeps, create_mutant_copy, mutant_copy_path, remove_mutant_copy,
@@ -44,7 +43,7 @@ use super::mutant_copy::{
 use super::mutants::{LineRange, MutationPlan, parse_plan};
 use super::mutation_config::{MutationTestingConfig, get_mutation_testing_config};
 use super::mutation_executor::{
-    ExecutionEvent, ExecutionInput, ExecutorDeps, OnEvent, OnUpdate, execute_mutation_plan,
+    ExecutionEvent, ExecutionInput, ExecutorDeps, OnEvent, OnUpdate, caught, execute_mutation_plan,
 };
 use super::mutation_prompts::{
     EXPLANATION_INSTRUCTIONS, Explanation, PLANNING_INSTRUCTIONS, PlanningPromptInput,
@@ -472,7 +471,11 @@ async fn begin(
     review_deps: Arc<dyn ReviewDeps>,
     claim: RunHandle,
 ) -> ReviewResult<Uuid> {
-    let prepared = prepare_pass(&state, &pr, &head_sha, review_deps.as_ref()).await;
+    // A panic must release the claim too, or the PR stays locked.
+    let prepared =
+        caught(async { Ok(prepare_pass(&state, &pr, &head_sha, review_deps.as_ref()).await) })
+            .await
+            .unwrap_or_else(|panicked| Err(ReviewWorkspaceError::internal(panicked)));
     let ctx = match prepared {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -703,7 +706,8 @@ async fn run_pass(state: AppState, ctx: PassContext, claim: RunHandle) {
     let ended = match copied {
         Ok(_) => caught(async { Ok(plan_and_run(&state, &ctx, &cost, &latest).await) })
             .await
-            .unwrap_or_else(|e| Err((e, Vec::new()))),
+            // The outer error is a panic; the pass's own is inside.
+            .unwrap_or_else(|panicked| Err((panicked, Vec::new()))),
         Err(e) => Err((e, Vec::new())),
     };
     let end = match ended {

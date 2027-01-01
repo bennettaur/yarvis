@@ -6,10 +6,12 @@
 //! keeps what it found.
 
 use std::collections::{HashMap, HashSet};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 use yarvis_llm::error::redact_secrets;
@@ -687,6 +689,14 @@ impl Executor {
     }
 }
 
+/// `work`, with a panic as an error, so a run always gets to save how it ended.
+pub(super) async fn caught<T>(work: impl Future<Output = Result<T, String>>) -> Result<T, String> {
+    AssertUnwindSafe(work)
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err("Yarvis hit an error; see Settings → Diagnostics".into()))
+}
+
 pub async fn execute_mutation_plan(
     input: ExecutionInput,
     deps: ExecutorDeps,
@@ -719,10 +729,15 @@ pub async fn execute_mutation_plan(
         resolved: HashMap::new(),
         proven: Vec::new(),
     };
-    let result = match executor.open(&deps).await {
-        Ok(()) => executor.run_all().await,
-        Err(e) => Err(e),
-    };
+    // A panic must not skip the close, or what the tests started keeps running.
+    let result = caught(async {
+        Ok(match executor.open(&deps).await {
+            Ok(()) => executor.run_all().await,
+            Err(e) => Err(e),
+        })
+    })
+    .await
+    .unwrap_or_else(|panicked| Err(ExecutorError::Other(panicked)));
     let closed = executor.close().await;
     if let Err(e) = remove_locked(&temp_dir).await {
         tracing::warn!("[mutation-testing] could not remove a run's temp folder: {e}");
