@@ -1244,11 +1244,10 @@ async fn racing_spawns_for_one_id_leave_one_shell() {
     .await;
 }
 
-/// Prints where `gh` resolved, so a test can tell the factory's read-only
-/// wrapper from the user's own, the gh socket a locked builder is given and
-/// the agent's arguments, all inside one `gh-is=[...]`. Then it waits, since
-/// a locked session ends with its agent, and attaching to an ended session
-/// opens a plain shell in its place.
+/// Prints where `gh` resolved (the factory's read-only wrapper or the user's
+/// own), the gh socket a locked builder is given and the agent's arguments,
+/// all inside one `gh-is=[...]`. Then it waits: a locked session ends with its
+/// agent, and attaching to an ended session opens a plain shell in its place.
 const REPORT_GH: &str = "#!/bin/sh\nprintf 'gh-is=[%s|%s|%s]\\n' \"$(command -v gh)\" \"${YARVIS_GH_SOCKET-}\" \"$*\"\nsleep 60\n";
 
 fn reported_gh(output: &str) -> Option<String> {

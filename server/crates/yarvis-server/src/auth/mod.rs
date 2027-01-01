@@ -137,7 +137,8 @@ impl Auth {
     /// token, since every one reads the row. It compares the set of revoked
     /// ids rather than timestamps, which two processes' clocks write and a
     /// clock step could leave behind the poll. In-process revocations are
-    /// seen again here, which is harmless.
+    /// seen again here, which is harmless. Start it once the store is ready,
+    /// or it announces every device ever revoked.
     pub fn watch_outside_revocations(&self) -> tokio::task::JoinHandle<()> {
         let auth = self.clone();
         tokio::spawn(async move {
@@ -478,11 +479,7 @@ mod tests {
         let (id, token) = create_device(&store, "phone", "token", &Scope::ALL, None)
             .await
             .unwrap();
-        sqlx::query("UPDATE devices SET revoked_at = 1 WHERE id = $1")
-            .bind(id)
-            .execute(store.db().unwrap())
-            .await
-            .unwrap();
+        revoke(&store, &id).await;
         assert!(auth.authenticate(&token).await.unwrap().is_none());
     }
 
@@ -511,9 +508,9 @@ mod tests {
             .unwrap();
     }
 
-    /// Only the device revoked once the store was ready can have a socket
-    /// open. Announcing the older ones too could overflow the channel, which
-    /// closes every socket.
+    /// Of the revoked devices, only those revoked once the store was ready can
+    /// have a socket open. Announcing the older ones too could overflow the
+    /// channel, which closes every socket.
     #[tokio::test]
     async fn the_watcher_announces_a_device_revoked_before_its_first_check_but_not_before_start() {
         use crate::store::testing::{new_schema, test_database_url};

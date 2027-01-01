@@ -212,8 +212,8 @@ impl Store {
         // app schema's own.
         migrator.dangerous_set_table_name(format!("\"{}\"._sqlx_migrations", self.schema));
         migrator.run(&self.pool).await?;
-        // Read before any token can be checked, so a device missing from this
-        // set may have a socket open and one in it can't.
+        // Read before `ready` lets any token be checked, so no device in this
+        // set has a socket open here.
         let revoked = revoked_devices(&self.pool).await?;
         let _ = self.revoked_at_start.set(revoked);
         self.ready.store(true, Ordering::Release);
@@ -242,7 +242,7 @@ impl Store {
     }
 
     /// The devices revoked before this store could authenticate anyone, so
-    /// none of them has a socket open here.
+    /// none of them has a socket open here. Empty until the store is ready.
     pub(crate) fn revoked_at_start(&self) -> HashSet<String> {
         self.revoked_at_start.get().cloned().unwrap_or_default()
     }
