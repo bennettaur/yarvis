@@ -5,7 +5,7 @@ import type { PrDetail, PrRef } from "../../lib/pr/types";
 import { primeCache } from "../../lib/resourceCache";
 import type { ReviewWorkspacePr } from "../../lib/reviewWorkspaces/api";
 import { resetPtyApi, stubPtyApi } from "../../test/ptyApi";
-import { mountForInteraction, textOf } from "../../test/render";
+import { mountForInteraction, textOf, waitFor } from "../../test/render";
 import ReviewTabGroups, { tabPanelId } from "./ReviewTabGroups";
 import {
   closeTab,
@@ -100,7 +100,10 @@ describe("ReviewTabGroups", () => {
     const mounted = await mountForInteraction(createElement(Harness, { initial }));
     unmount = mounted.unmount;
     const panel = (id: string) => mounted.host.querySelector(`#${tabPanelId(id)}`);
-    expect(textOf(panel("terminal:a")?.innerHTML ?? "")).toContain("Open terminal");
+    await waitFor(
+      () => textOf(panel("terminal:a")?.innerHTML ?? "").includes("Open terminal"),
+      "the warning",
+    );
     await act(async () => change((l) => focusTab(l, "reviewers:b")));
     expect(panel("reviewers:b")?.firstChild).toBeTruthy();
     expect(panel("terminal:a")?.firstChild).toBeNull();

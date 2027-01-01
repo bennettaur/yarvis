@@ -315,6 +315,8 @@ async fn doesnt_archive_under_a_terminal_opened_while_it_checks_the_checkouts() 
     let (result, opened) = tokio::join!(upkeep(&env), open);
     assert_eq!(opened, StatusCode::NO_CONTENT);
     assert!(result.archived.is_empty());
+    // Asking would mean the first check saw it, not the one before archiving.
+    assert!(result.asked.is_empty());
     assert_eq!(status_of(&env, ws).await, "active");
     let id = format!("review-shell:{}", prs[0]);
     assert!(env.api.state.pty.exists(&id));
