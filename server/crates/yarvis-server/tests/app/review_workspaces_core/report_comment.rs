@@ -210,7 +210,7 @@ async fn a_report_comments_text_cant_reach_past_its_own_place() {
                 "evidence": "", "path": "a.ts",
             }],
             "gaps": [],
-            "unclaimed": [{ "behaviour": "Tells @octocat", "path": "a.ts" }],
+            "unclaimed": [{ "behaviour": "Tells @octocat in o/r#9", "path": "a.ts" }],
         },
         "repoVerify": {
             "status": "pass",
@@ -234,6 +234,7 @@ async fn a_report_comments_text_cant_reach_past_its_own_place() {
     let body = shown["body"].as_str().unwrap();
     for live in [
         "ghijklmnop",
+        "r#9",
         "](http",
         "@octocat",
         "&#64;",
@@ -332,7 +333,8 @@ async fn the_claim_ledger_says_what_it_left_out_and_which_tickets_it_quotes() {
     claims["items"][0]["proof"] = proof(true, "It fails without the loop.");
     claims["items"][1]["proof"] = proof(false, "Ran on an old commit.");
     claims["claimsNotMatched"] = json!(3);
-    claims["ticketNotes"] = json!(["ABC-13 couldn't be read."]);
+    claims["tickets"] = json!([{ "key": "ABC-12", "title": "Retry" }]);
+    claims["ticketNotes"] = json!(["Didn't read other/private#9."]);
     claims["blindNotes"] = json!(["The PR makes 3 claims more than the 12 checked."]);
     add_run(&env.api, &key, HEAD_A, &["summary", "claims"], partial).await;
     at_provider(&env, HEAD_A);
@@ -344,15 +346,18 @@ async fn the_claim_ledger_says_what_it_left_out_and_which_tickets_it_quotes() {
         "| 1 of 2 claims verified, 3 not checked |",
         "Its test's run: proven. It fails without the loop.",
         "No listed claim covers this:\n\n",
-        "Not covered:\n\n- ABC-13 couldn't be read.\n\
-         - The PR makes 3 claims more than the 12 checked.",
+        "Not covered:\n\n- The PR makes 3 claims more than the 12 checked.\n\
+         - Some linked tickets weren't read.",
     ] {
         assert!(body.contains(part), "no {part} in {body}");
     }
-    assert!(!body.contains("old commit"), "{body}");
+    assert!(
+        !body.contains("old commit") && !body.contains("private"),
+        "{body}"
+    );
     assert_eq!(
         shown["notice"],
-        "The claim ledger quotes tickets that the PR's readers may not be able to see: ABC-12."
+        "The claim ledger may quote tickets that the PR's readers can't see: ABC-12."
     );
     let shown = preview(&env, &path, "summary,runs").await;
     assert_eq!(shown.get("notice"), None);
@@ -386,7 +391,9 @@ async fn a_result_that_still_holds_covers_the_new_head_and_an_unread_head_is_sai
     let shown = preview(&env, &path, "summary").await;
     let body = shown["body"].as_str().unwrap();
     assert!(
-        body.contains("It covers commit `ddddddd`. AI wrote"),
+        body.contains(
+            "It covers commit `ddddddd`. It couldn't be checked against newer commits. AI wrote"
+        ),
         "{body}"
     );
 }
@@ -399,6 +406,10 @@ async fn posts_the_report_comment_only_as_it_was_shown() {
     let post = json!({ "parts": ["summary"], "shown": shown["body"] });
 
     at_provider(&env, MOVED);
+    let (status, _) = env.call("POST", &path, Some(post.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    // A head it can't read now may have moved too.
+    *env.knobs.mark_provider.lock().unwrap() = Some(Arc::new(FakeMarks::default()));
     let (status, _) = env.call("POST", &path, Some(post.clone())).await;
     assert_eq!(status, StatusCode::CONFLICT);
     let none = json!({ "parts": [], "shown": "" });
@@ -455,19 +466,43 @@ async fn a_report_comment_on_github_is_one_comment_on_the_conversation() {
     let mut env = Env::new().await;
     let path = reported(&env, HEAD_A).await;
     let (github_api, fake) = setup(Some("ghp_test")).await;
-    fake.answer(|_| json_reply(201, &json!({})));
     env.api.state.review_workspaces.draft_poster = None;
     env.api.state.forge = github_api.state.forge.clone();
     env.api.state.secrets = github_api.state.secrets.clone();
     let shown = preview(&env, &path, "summary").await;
     let post = json!({ "parts": ["summary"], "shown": shown["body"] });
-    let (status, body) = env.call("POST", &path, Some(post)).await;
-    assert_eq!(status, StatusCode::CREATED, "{body}");
+    for (github_says, answers) in [
+        // GitHub may have taken it before failing.
+        (502, StatusCode::BAD_GATEWAY),
+        (403, StatusCode::UNPROCESSABLE_ENTITY),
+        (201, StatusCode::CREATED),
+    ] {
+        fake.answer(move |_| json_reply(github_says, &json!({ "message": "says" })));
+        let before = fake.seen().len();
+        let (status, body) = env.call("POST", &path, Some(post.clone())).await;
+        assert_eq!(status, answers, "{body}");
+        let seen = fake.seen();
+        assert_eq!(seen.len(), before + 1);
+        assert_eq!(seen[before].method, "POST");
+        assert!(seen[before].path.ends_with("/repos/o/r/issues/1/comments"));
+        assert_eq!(seen[before].body["body"], shown["body"]);
+    }
+}
+
+#[tokio::test]
+async fn the_prs_head_is_read_each_time_on_github() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    let provider = review_mark_provider(&api.state, &github(1)).await.unwrap();
+    for tip in [HEAD_A, MOVED] {
+        fake.answer(move |_| {
+            let pr = json!({ "head": { "sha": tip }, "base": { "sha": HEAD_B, "ref": "main" } });
+            json_reply(200, &pr)
+        });
+        let head = provider.head_sha(&github(1)).await.unwrap();
+        assert_eq!(head.as_deref(), Some(tip));
+    }
     let seen = fake.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].method, "POST");
-    assert!(seen[0].path.ends_with("/repos/o/r/issues/1/comments"));
-    assert_eq!(seen[0].body["body"], shown["body"]);
+    assert!(seen.iter().all(|s| s.path.ends_with("/repos/o/r/pulls/1")));
 }
 
 /// A PR in `org`, with Azure set up for `acme`, whose report summary is `summary`.
@@ -542,5 +577,25 @@ async fn the_prs_head_is_read_from_its_branch_each_time_on_azure() {
         *azure.tip.lock().unwrap() = Some(tip);
         let head = provider.head_sha(&pr_ref).await.unwrap();
         assert_eq!(head.as_deref(), Some(tip));
+    }
+    // A fork's branch can't be read, so its head is the last merge's.
+    *azure.fork.lock().unwrap() = true;
+    let head = provider.head_sha(&pr_ref).await.unwrap();
+    assert_eq!(head.as_deref(), Some(HEAD_A));
+}
+
+#[tokio::test]
+async fn a_failed_report_comment_on_azure_says_whether_it_may_be_up() {
+    let (env, azure, path) = reported_on_azure("acme", "Fine.").await;
+    let shown = preview(&env, &path, "summary").await;
+    let post = json!({ "parts": ["summary"], "shown": shown["body"] });
+    for (azure_says, answers) in [
+        (Some(500), StatusCode::BAD_GATEWAY),
+        (Some(403), StatusCode::UNPROCESSABLE_ENTITY),
+        (None, StatusCode::BAD_GATEWAY),
+    ] {
+        *azure.comment_fails.lock().unwrap() = Some(azure_says);
+        let (status, body) = env.call("POST", &path, Some(post.clone())).await;
+        assert_eq!(status, answers, "{body}");
     }
 }

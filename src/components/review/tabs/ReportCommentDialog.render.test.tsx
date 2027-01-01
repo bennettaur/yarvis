@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
+import { prDetailKey } from "../../../lib/pr/cache";
 import type { PrRef } from "../../../lib/pr/types";
+import { clearResourceCache, primeCache, resourceCacheSize } from "../../../lib/resourceCache";
 import type { ReportCommentPreview } from "../../../lib/reviewWorkspaces/reportComment";
 import { mountForInteraction, waitFor } from "../../../test/render";
 import { resetSidecarApi, stubSidecarApi } from "../../../test/sidecarApi";
@@ -39,7 +41,10 @@ beforeEach(() => {
     },
   });
 });
-afterEach(() => unmount());
+afterEach(() => {
+  unmount();
+  clearResourceCache();
+});
 afterAll(resetSidecarApi);
 
 async function mount() {
@@ -79,9 +84,11 @@ describe("ReportCommentDialog", () => {
     await waitFor(() => button("Post comment")?.disabled === false, "the preview");
     expect(host.querySelector("pre")?.textContent).toBe("text of summary,claims");
     expect(sent).toEqual([]);
+    primeCache(prDetailKey(prRef), "the PR without the comment");
     button("Post comment")?.click();
     await waitFor(() => host.querySelector('[role="status"]') !== null, "the post");
     expect(sent).toEqual([{ parts: ["summary", "claims"], shown: "text of summary,claims" }]);
+    expect(resourceCacheSize()).toBe(0);
     expect(button("Post comment")).toBeUndefined();
     button("Close")?.click();
     expect(closed).toBe(1);
@@ -106,11 +113,13 @@ describe("ReportCommentDialog", () => {
     boxes()[0]?.click();
     await waitFor(() => button("Post comment")?.disabled === false, "the preview");
     answer = () => Response.json({ error: "timed out" }, { status: 502 });
+    primeCache(prDetailKey(prRef), "the PR without the comment");
     button("Post comment")?.click();
     await waitFor(() => host.querySelector('[role="alert"]') !== null, "the failure");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain(
       "The comment may have been posted. Check the pull request before posting again",
     );
+    await waitFor(() => resourceCacheSize() === 0, "the PR to be read again");
   });
 
   it("can't post the last text while the newly picked parts are being read", async () => {

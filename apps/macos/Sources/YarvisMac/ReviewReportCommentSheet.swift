@@ -14,7 +14,7 @@ struct ReviewReportCommentSheet: View {
     @State private var shownParts: [String]?
     /// Raised to read the same parts again.
     @State private var reads = 0
-    @State private var unread = false
+    @State private var readFailed = false
     @State private var error: String?
     @State private var busy = false
     @State private var posted = false
@@ -31,7 +31,7 @@ struct ReviewReportCommentSheet: View {
             if posted { Text("Posted to PR").font(.caption).foregroundStyle(.green) }
             HStack {
                 Spacer()
-                if unread { Button("Try again") { error = nil; reads += 1 } }
+                if readFailed { Button("Try again") { error = nil; reads += 1 } }
                 Button(posted ? "Close" : "Cancel") { dismiss() }.disabled(busy).keyboardShortcut(.cancelAction)
                 if !posted {
                     Button(busy ? "Posting…" : "Post comment") { post() }
@@ -58,7 +58,7 @@ struct ReviewReportCommentSheet: View {
             .disabled(busy || posted)
         }
         if let notice = preview.notice { warning(notice) }
-        if !preview.body.isEmpty, !picked.isEmpty, !unread {
+        if !preview.body.isEmpty, !picked.isEmpty, !readFailed {
             Text("THE COMMENT, EXACTLY AS IT WILL POST").font(.caption2).foregroundStyle(.secondary)
             ScrollView {
                 // Verbatim, so its Markdown shows as it is sent.
@@ -86,7 +86,7 @@ struct ReviewReportCommentSheet: View {
 
     private func load() async {
         shownParts = nil
-        unread = false
+        readFailed = false
         let parts = picked
         do {
             let next = try await client.previewReportComment(workspaceId: pr.workspaceId, prId: pr.prId, parts: parts)
@@ -96,7 +96,7 @@ struct ReviewReportCommentSheet: View {
         } catch {
             guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
-            unread = true
+            readFailed = true
         }
     }
 

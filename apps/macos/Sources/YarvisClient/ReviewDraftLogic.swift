@@ -70,7 +70,8 @@ public struct ReportCommentPreview: Codable, Sendable, Equatable {
     public var available: [Part]
     /// The comment as it would post; empty until a part is picked.
     public var body: String
-    /// What to know about the PR's newer commits.
+    /// What to know before posting: the PR's newer commits, and tickets the
+    /// comment may quote.
     public var notice: String?
     /// Why it can't be posted as it is.
     public var problem: String?

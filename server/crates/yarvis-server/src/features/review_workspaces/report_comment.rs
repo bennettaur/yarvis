@@ -68,7 +68,7 @@ pub struct ReportCommentPreview {
     /// The comment exactly as it would post; empty until a part is picked.
     pub body: String,
     /// What to know before posting: the PR's newer commits, and tickets the
-    /// comment quotes.
+    /// comment may quote.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     /// Why the comment can't be posted as it is.
@@ -123,8 +123,9 @@ fn cleaned(value: &Value) -> Value {
 /// Breaks what the model's text could do to the rest of the comment or to
 /// other people: mentions (Azure writes one as `@<id>`, and `&#64;` renders as
 /// an `@`), HTML, which still works inside a quote and could hide or forge the
-/// parts after it, link definitions, which apply to the whole comment, and
-/// images and links, which can load or disguise an address the PR's author chose.
+/// parts after it, link definitions, which apply to the whole comment, images
+/// and links, which can load or disguise an address the PR's author chose, and
+/// `#12`, which adds a note to that issue under the user's name.
 fn defused(body: &str) -> String {
     let body = unmention(body)
         .replace("@<", "@\u{200b}<")
@@ -137,6 +138,7 @@ fn defused(body: &str) -> String {
         let opens = chars.peek().is_some_and(|next| match c {
             '<' => next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'),
             '&' => next.is_ascii_alphabetic() || *next == '#',
+            '#' => next.is_ascii_digit(),
             _ => false,
         });
         if opens {
@@ -218,12 +220,12 @@ fn claims_not_checked(claims: &Value) -> u64 {
         .unwrap_or(0)
 }
 
-/// The linked tickets whose text the claim ledger quotes.
-fn quoted_tickets(claims: &Value) -> BTreeSet<&str> {
-    list(claims, "items")
+/// The linked tickets the claims check read. Any of its text may quote one,
+/// whatever source it names.
+fn tickets_read(claims: &Value) -> Vec<&str> {
+    list(claims, "tickets")
         .iter()
-        .map(|c| text(c, "source"))
-        .filter(|source| !matches!(*source, "" | "title" | "description"))
+        .map(|t| text(t, "key"))
         .collect()
 }
 
@@ -282,12 +284,15 @@ fn claims_section(report: &Value) -> Option<String> {
         };
         parts.push(format!("{heading}:\n\n{}", unclaimed.join("\n")));
     }
-    let notes: Vec<String> = ["ticketNotes", "blindNotes"]
+    let mut notes: Vec<String> = list(claims, "blindNotes")
         .iter()
-        .flat_map(|key| list(claims, key))
         .filter_map(Value::as_str)
         .map(|note| format!("- {}", title(note)))
         .collect();
+    // Its notes can name private tickets and repos.
+    if !list(claims, "ticketNotes").is_empty() {
+        notes.push("- Some linked tickets weren't read.".into());
+    }
     if !notes.is_empty() {
         parts.push(format!("Not covered:\n\n{}", notes.join("\n")));
     }
@@ -480,7 +485,8 @@ fn sections(report: &Report, items: &[ChecklistItem], head: &str) -> Vec<Section
 
 /// The comment with the picked sections. It opens with where it came from and
 /// which commit it covers, so nothing in the model's text comes before that.
-fn comment_body(picked: &[&Section], pr_head: &str) -> String {
+fn comment_body(picked: &[&Section], pr_head: Option<&str>, workspace_head: &str) -> String {
+    let newest = pr_head.unwrap_or(workspace_head);
     let labels: Vec<String> = picked
         .iter()
         .map(|s| s.part.label().to_lowercase())
@@ -492,13 +498,17 @@ fn comment_body(picked: &[&Section], pr_head: &str) -> String {
         Some(_) if several => "Its parts cover different commits, named with each.".to_string(),
         Some(sha) => format!("It covers commit {}.", code(short(sha))),
     };
-    if commits.iter().any(|sha| *sha != pr_head) {
-        let shown_head = code(short(pr_head));
+    if commits.iter().any(|sha| *sha != newest) {
+        let shown_head = code(short(newest));
         intro.push_str(&if several {
             format!(" The pull request's head is now {shown_head}, and results from other commits don't cover what changed since.")
         } else {
             format!(" The pull request has changed since: its head is now {shown_head}, which this doesn't cover.")
         });
+    }
+    // In the text, so a head that can't be read on posting isn't what was shown.
+    if pr_head.is_none() {
+        intro.push_str(" It couldn't be checked against newer commits.");
     }
     let mut out = vec![format!(
         "**Checked with Yarvis** (verification report: {})\n\n{intro} AI wrote it from the pull request's code, so check it before relying on it.",
@@ -540,8 +550,7 @@ fn preview(
     let body = if picked.is_empty() {
         String::new()
     } else {
-        // The workspace's head is the newest known when the PR's can't be read.
-        comment_body(&picked, pr_head.unwrap_or(head))
+        comment_body(&picked, pr_head, head)
     };
     let moved_on = match pr_head {
         None => Some("Couldn't check whether the PR has newer commits.".to_string()),
@@ -555,12 +564,12 @@ fn preview(
     let claims = checklist.report.as_ref().and_then(|r| r.get("claims"));
     let tickets = claims
         .filter(|_| picked.iter().any(|s| s.part == CommentPart::Claims))
-        .map(quoted_tickets)
+        .map(tickets_read)
         .filter(|tickets| !tickets.is_empty())
         .map(|tickets| {
             format!(
-                "The claim ledger quotes tickets that the PR's readers may not be able to see: {}.",
-                Vec::from_iter(tickets).join(", ")
+                "The claim ledger may quote tickets that the PR's readers can't see: {}.",
+                tickets.join(", ")
             )
         });
     let notice: Vec<String> = [moved_on, tickets].into_iter().flatten().collect();

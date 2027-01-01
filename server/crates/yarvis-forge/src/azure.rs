@@ -848,8 +848,9 @@ impl AzureDevOpsClient {
     }
 
     /// The PR's head commit as Azure last merged it, or None before it has one.
+    /// Never from the cache, but it can trail a push.
     pub async fn head_sha(&self, r: &AzureRef) -> Result<Option<String>, ClientError> {
-        Ok(self.commit_pair(r).await?.1)
+        Ok(commit_id(&self.pr_raw(r).await?.last_merge_source_commit))
     }
 
     /// The commits the viewer voted on.

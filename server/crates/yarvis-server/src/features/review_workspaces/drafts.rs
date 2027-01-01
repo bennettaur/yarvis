@@ -12,9 +12,7 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
-use yarvis_forge::azure::{
-    AzureDevOpsClient, AzureRef, ClientError, is_allowed_azure_org_url, org_from_org_url,
-};
+use yarvis_forge::azure::{AzureDevOpsClient, ClientError};
 use yarvis_forge::github::{CommentReview, GithubClient, ReviewLineComment, review_external_id};
 
 use super::checklist::{checklist_entry, report_at_head};
@@ -25,7 +23,7 @@ use super::service::{
 use super::verification::report::{is_folded, is_unmet_claim};
 use super::verification::{CHECK_SECTIONS, ReportSection};
 use crate::AppState;
-use crate::features::azure::azure_credentials;
+use crate::features::azure::azure_client;
 use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::github::github_client;
 use crate::features::pr::review_marks::{
@@ -786,20 +784,13 @@ impl DefaultDraftPoster {
 
     /// The configured client, when it is for the PR's own organization.
     async fn azure(&self, org: &str) -> Result<AzureDevOpsClient, String> {
-        let not_configured = || "Azure DevOps isn't configured.".to_string();
-        let Ok((Some(_), Some(org_url))) = azure_credentials(&self.state).await else {
-            return Err(not_configured());
+        let Ok(Ok(client)) = azure_client(&self.state).await else {
+            return Err("Azure DevOps isn't configured.".into());
         };
-        if !is_allowed_azure_org_url(&org_url) {
-            return Err(not_configured());
-        }
-        if org_from_org_url(&org_url) != org {
+        if !client.org().eq_ignore_ascii_case(org) {
             return Err("The pull request belongs to a different Azure organization.".into());
         }
-        match crate::features::azure::azure_client(&self.state).await {
-            Ok(Ok(client)) => Ok(client),
-            _ => Err(not_configured()),
-        }
+        Ok(client)
     }
 }
 
@@ -871,20 +862,10 @@ impl DraftPoster for DefaultDraftPoster {
                     Err(e) => failed(&e.to_string()),
                 }
             }
-            PrRef::Azure {
-                org,
-                project,
-                repo,
-                pr_id,
-            } => {
-                let client = match self.azure(org).await {
-                    Ok(client) => client,
-                    Err(e) => return failed(&e),
-                };
-                let azure_ref = AzureRef {
-                    project: project.clone(),
-                    repo: repo.clone(),
-                    pr_id: *pr_id,
+            PrRef::Azure { org, .. } => {
+                let (target, client) = match (azure_ref(pr_ref), self.azure(org).await) {
+                    (Ok(target), Ok(client)) => (target, client),
+                    (Err(e), _) | (_, Err(e)) => return failed(&e),
                 };
                 let mut posted = Vec::new();
                 let mut refused = None;
@@ -898,7 +879,7 @@ impl DraftPoster for DefaultDraftPoster {
                         start_side: None,
                     };
                     match client
-                        .post_comment(&azure_ref, &comment, Some(&review.head_sha))
+                        .post_comment(&target, &comment, Some(&review.head_sha))
                         .await
                     {
                         Ok(()) => posted.push(d.id),

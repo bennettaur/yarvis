@@ -403,7 +403,8 @@ impl ReviewMarkProvider for AzureMarks {
         let at = azure_ref(pr_ref)?;
         match self.0.pr_head(&at).await {
             Ok(head) => Ok(Some(head.head_sha)),
-            // It doesn't read a fork's branch, so that head is the last merge's.
+            // `pr_head` refuses a fork's PR, so this is the commit Azure last
+            // merged, which can trail a push.
             Err(yarvis_forge::azure::ClientError::Response(_)) => {
                 self.0.head_sha(&at).await.map_err(|e| e.to_string())
             }

@@ -43,7 +43,7 @@ export default function ReportCommentDialog({
   // False while the preview on screen isn't the picked parts' current one.
   const [fresh, setFresh] = useState(false);
   const [reads, setReads] = useState(0);
-  const [unread, setUnread] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const [state, setState] = useState<"idle" | "posting" | "posted">("idle");
   const [error, setError] = useState<string | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
@@ -65,7 +65,7 @@ export default function ReportCommentDialog({
   useEffect(() => {
     let live = true;
     setFresh(false);
-    setUnread(false);
+    setReadFailed(false);
     previewReportComment(workspaceId, prId, picked)
       .then((next) => {
         if (!live) return;
@@ -75,7 +75,7 @@ export default function ReportCommentDialog({
       .catch((e) => {
         if (!live) return;
         setError(messageOf(e));
-        setUnread(true);
+        setReadFailed(true);
       });
     return () => {
       live = false;
@@ -147,7 +147,7 @@ export default function ReportCommentDialog({
         )}
         {preview?.notice && <p className="text-xs text-amber-300">{preview.notice}</p>}
 
-        {preview?.body && picked.length > 0 && !unread && (
+        {preview?.body && picked.length > 0 && !readFailed && (
           <div className="min-h-0">
             <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">
               The comment, exactly as it will post
@@ -170,7 +170,7 @@ export default function ReportCommentDialog({
         )}
 
         <div className="flex justify-end gap-2">
-          {unread && (
+          {readFailed && (
             <button
               type="button"
               onClick={() => {

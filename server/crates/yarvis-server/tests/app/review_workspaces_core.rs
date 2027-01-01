@@ -2671,6 +2671,10 @@ struct AzureThreads {
     sent_to: Mutex<Vec<String>>,
     /// The commit the PR's branch is at.
     tip: Mutex<Option<&'static str>>,
+    /// Whether the PR comes from a fork.
+    fork: Mutex<bool>,
+    /// The status a comment on no file fails with, `None` inside for a lost answer.
+    comment_fails: Mutex<Option<Option<u16>>>,
     /// The file whose comment Azure fails on, with a 500.
     broken: Mutex<Option<&'static str>>,
 }
@@ -2697,6 +2701,17 @@ impl Transport for AzureThreads {
                 .as_str()
                 .unwrap_or_default();
             let broken = *self.broken.lock().unwrap();
+            let comment_fails = *self.comment_fails.lock().unwrap();
+            if let (true, Some(fails)) = (file.is_empty(), comment_fails) {
+                let answer = match fails {
+                    Some(status) => Ok(AzureResponse {
+                        status,
+                        body: b"{}".to_vec(),
+                    }),
+                    None => Err(AzureClientError::Transport("connection reset".into())),
+                };
+                return Box::pin(async move { answer });
+            }
             let status = if broken.is_some_and(|b| file.ends_with(b)) {
                 500
             } else {
@@ -2707,8 +2722,13 @@ impl Transport for AzureThreads {
             (status, json!({}))
         } else if path.ends_with("/pullRequests/4") {
             let merged = |sha: &str| json!({ "commitId": sha });
+            let fork = self
+                .fork
+                .lock()
+                .unwrap()
+                .then(|| json!({ "repository": {} }));
             let pr = json!({
-                "pullRequestId": 4, "status": "active", "sourceRefName": "refs/heads/fix",
+                "forkSource": fork, "pullRequestId": 4, "status": "active", "sourceRefName": "refs/heads/fix",
                 "lastMergeSourceCommit": merged(HEAD_A), "lastMergeTargetCommit": merged(HEAD_B),
             });
             (200, pr)

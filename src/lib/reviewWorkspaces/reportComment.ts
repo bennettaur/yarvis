@@ -14,7 +14,7 @@ export interface ReportCommentPreview {
   available: { part: ReportCommentPart; label: string }[];
   /** The comment as it would post; empty until a part is picked. */
   body: string;
-  /** What to know about the PR's newer commits. */
+  /** What to know before posting: the PR's newer commits, and tickets the comment may quote. */
   notice?: string;
   /** Why it can't be posted as it is. */
   problem?: string;
