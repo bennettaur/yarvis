@@ -211,6 +211,12 @@ public func pendingLineComments(_ posted: [PostedLineComment], threads: [PrThrea
     }
 }
 
+/// The ones posted on the commit on screen. A comment on an older commit has
+/// no line to wait under in the newer one.
+public func commentsOnScreen(_ posted: [PostedLineComment], shownHead: String?) -> [PostedLineComment] {
+    posted.filter { $0.target.seen?.headSha == shownHead }
+}
+
 /// A file's placed threads by the side and line they hang below.
 public func threadsByAnchor(_ threads: [PrThread]) -> [ZoneAnchor: [PrThread]] {
     var map: [ZoneAnchor: [PrThread]] = [:]
@@ -318,7 +324,7 @@ public func postLineComment(client: YarvisClient, ref: PrRef, path: String, targ
     // Without the commit, the line could mean something else on the newest one.
     guard let seen = target.seen, seen.headSha != nil else {
         throw ReviewRefused(errorDescription: "The commit of this diff isn't known, so the comment could land on "
-            + "the wrong line. Copy it, reload the diff, then post it.")
+            + "the wrong line. Copy it, close this box, reload the diff, then comment on the lines again.")
     }
     let comment = NewPrComment(path: path, line: target.line, body: body, side: target.side,
                                startLine: target.startLine)

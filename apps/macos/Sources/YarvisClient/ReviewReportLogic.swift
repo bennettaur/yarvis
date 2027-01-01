@@ -49,7 +49,8 @@ public func findingCommentBody(title: String, detail: String, severity: String?,
 }
 
 /// A finding as a comment for a coding workspace. It opens with the PR it was
-/// raised on, since a workspace can have several PRs and its agent sees only this text.
+/// raised on, since a workspace can have several PRs and nothing else its agent
+/// reads says which.
 public func workspaceFindingBody(_ commentBody: String, pr: PrRef) -> String {
     "Raised on PR \(pr.displayRepo)#\(pr.number)\n\n\(commentBody)"
 }

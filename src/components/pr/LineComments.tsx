@@ -143,7 +143,7 @@ export function useLineComments(
   const threadActions = useThreadActions(prRef, threads);
   const [composer, setComposer] = useState<CommentTarget | null>(null);
   const [movedToFile, setMovedToFile] = useState<CommentTarget | null>(null);
-  // Every comment posted this session; `pending` below narrows it to the ones
+  // Every comment posted this session; `unechoed` below narrows it to the ones
   // the server hasn't echoed back yet.
   const [posted, setPosted] = useState<PostedComment[]>([]);
   const nextId = useRef(0);
@@ -152,7 +152,7 @@ export function useLineComments(
   // carry it. Matching on the body rather than clearing the whole list on any
   // thread change keeps the comment on screen when the provider hasn't caught
   // up yet — a read-after-write that misses it would otherwise blink it away.
-  const pending = useMemo(
+  const unechoed = useMemo(
     () =>
       posted.filter(
         (p) =>
@@ -170,18 +170,20 @@ export function useLineComments(
   // thread later stopped carrying the body — an outdated thread loses its line,
   // and `threadsByAnchor` skips it.
   useEffect(() => {
-    if (pending.length !== posted.length) setPosted(pending);
-  }, [pending, posted.length]);
+    if (unechoed.length !== posted.length) setPosted(unechoed);
+  }, [unechoed, posted.length]);
 
   /** Whether the target's line numbers still count in the commit being shown. */
   const isOnScreen = (target: CommentTarget) => target.seen?.headSha === seen?.headSha;
+  // A comment on an older commit has no line to wait under in the newer one.
+  const pending = unechoed.filter(isOnScreen);
 
   const submit = async (target: CommentTarget, body: string) => {
     // Without the commit, the line could mean something else on the newest one.
     if (target.seen && !target.seen.headSha) {
       if (outdatedServer) throw new Error(OUTDATED_SERVER);
       throw new Error(
-        "The commit of this diff isn't known, so the comment could land on the wrong line. Copy it, reload the diff, then post it.",
+        "The commit of this diff isn't known, so the comment could land on the wrong line. Copy it, close this box, reload the diff, then comment on the lines again.",
       );
     }
     const { placement } = await postPrComment(
@@ -201,7 +203,7 @@ export function useLineComments(
     // line, so an optimistic copy here would never be cleared.
     if (placement === "file") {
       setMovedToFile(target);
-    } else if (isOnScreen(target)) {
+    } else {
       // Read the counter outside the updater, which React may call more than once.
       const id = nextId.current++;
       setPosted((p) => [...p, { ...target, id, body }]);

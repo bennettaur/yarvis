@@ -410,7 +410,7 @@ private struct PrsFileCode: View {
 
     private var slots: [CodeAnnotationSlot] {
         let inline = splitThreads(detail.detail.value?.reviewThreads ?? [], path: path).inline
-        let pending = store.pendingComments(path: path, threads: inline).map(\.target.anchor)
+        let pending = store.pendingComments(path: path, threads: inline, shown: seen).map(\.target.anchor)
             + (store.movedToFile[path].map { [$0.anchor] } ?? [])
         return commentAnchors(threads: inline, pending: pending, composer: store.composers[path]?.anchor)
             .map { CodeAnnotationSlot(kind: .comment, side: $0.side, line: $0.line) }

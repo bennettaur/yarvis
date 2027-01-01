@@ -27,7 +27,7 @@ struct ReviewFileAnnotations {
     /// Every line with something below it, for the code view to place.
     var slots: [CodeAnnotationSlot] {
         let inline = split.inline
-        var pending = store.pendingComments(path: path, threads: inline).map(\.target.anchor)
+        var pending = store.pendingComments(path: path, threads: inline, shown: seen).map(\.target.anchor)
         if let moved = store.movedToFile[path] { pending.append(moved.anchor) }
         let comments = commentAnchors(threads: inline, pending: pending, composer: store.composers[path]?.anchor)
             .map { CodeAnnotationSlot(kind: .comment, side: $0.side, line: $0.line) }
@@ -161,7 +161,7 @@ struct ReviewLineCommentBlock: View {
     var body: some View {
         let inline = splitThreads(pr.detail.value?.reviewThreads ?? [], path: path).inline
         let threads = threadsByAnchor(inline)[anchor] ?? []
-        let pending = store.pendingComments(path: path, threads: inline).filter { $0.target.anchor == anchor }
+        let pending = store.pendingComments(path: path, threads: inline, shown: shown).filter { $0.target.anchor == anchor }
         let moved = store.movedToFile[path].flatMap { $0.anchor == anchor ? $0 : nil }
         let composer = store.composers[path].flatMap { $0.anchor == anchor ? $0 : nil }
         VStack(alignment: .leading, spacing: 8) {

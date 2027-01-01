@@ -323,6 +323,15 @@ describe("useLineComments", () => {
       expect((await view.render([])).pending).toEqual([]);
     });
 
+    it("takes a posted comment off the line once the diff moves on", async () => {
+      shown = old;
+      const comments = await view.render([]);
+      await comments.submit({ ...right(4), seen: old }, "looks off");
+      expect((await view.render([])).pending.map((p) => p.body)).toEqual(["looks off"]);
+      shown = newer;
+      expect((await view.render([])).pending).toEqual([]);
+    });
+
     it("offers no suggested change, which would quote the newer file", async () => {
       const comments = await openAtOldThenMove();
       expect(comments.composer && comments.suggestionFor(comments.composer)).toBeNull();

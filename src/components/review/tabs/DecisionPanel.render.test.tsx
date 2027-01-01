@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
 import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
 import type { ReviewDraft, ReviewDrafts } from "../../../lib/reviewWorkspaces/drafts";
 import {
@@ -135,10 +135,10 @@ async function mount(
     reviewDrafts?: { data: ReviewDrafts | null; error: string | null };
   } = {},
 ) {
-  const mounted = await mountForInteraction(
+  const panel = (at: SeenCommits) =>
     createElement(DecisionPanel, {
       prRef,
-      seen: over.seen ?? seen,
+      seen: at,
       reportSeen: over.reportSeen ?? over.seen ?? seen,
       page: pageOf(over.report ?? report, {
         evidence: over.evidence ?? green,
@@ -156,10 +156,10 @@ async function mount(
           recorded.push(input);
         },
       },
-    }),
-  );
+    });
+  const mounted = await mountForInteraction(panel(over.seen ?? seen));
   unmount = mounted.unmount;
-  return { host: mounted.host };
+  return { host: mounted.host, moveTo: (at: SeenCommits) => mounted.rerender(panel(at)) };
 }
 
 const button = (host: Element, label: string) =>
@@ -368,6 +368,20 @@ describe("DecisionPanel", () => {
     expect(textOf(host.innerHTML)).toContain("posted");
 
     stubReview();
+    button(host, "Request changes (2)").click();
+    await waitFor(() => reviews.length > 0, "the verdict");
+    expect(comments.map((c) => c.path)).toEqual(["src/users.ts", "src/http.ts"]);
+  });
+
+  it("doesn't repeat posted comments when the page moves to a newer commit before a retry", async () => {
+    stubReview({ failComment: "src/http.ts" });
+    const { host, moveTo } = await mount();
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("line outside the diff"), "the error");
+
+    stubReview();
+    await act(async () => moveTo({ headSha: "b".repeat(40) }));
     button(host, "Request changes (2)").click();
     await waitFor(() => reviews.length > 0, "the verdict");
     expect(comments.map((c) => c.path)).toEqual(["src/users.ts", "src/http.ts"]);

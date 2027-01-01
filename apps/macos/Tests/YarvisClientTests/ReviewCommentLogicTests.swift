@@ -215,6 +215,13 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         #expect(pending.map(\.id) == [1])
     }
 
+    @Test func postedCommentsShowOnlyOnTheCommitTheyWerePostedOn() {
+        let target = CommentTarget(side: .right, line: 5, seen: SeenCommits(headSha: "old"))
+        let posted = [PostedLineComment(id: 0, target: target, body: "nice")]
+        #expect(commentsOnScreen(posted, shownHead: "old") == posted)
+        #expect(commentsOnScreen(posted, shownHead: "new").isEmpty)
+    }
+
     @Test func splitsInlineFromOutdated() {
         let threads = [thread("a"), thread("b", outdated: true), thread("c", line: nil), thread("d", path: "b.ts")]
         let split = splitThreads(threads, path: "a.ts")

@@ -223,6 +223,7 @@ private struct ReviewChangedFileDiff: View {
             invisibleNote = built.pairs.contains(where: \.changed) ? nil : invisibleChangeNote(old: old, new: new)
             document = built
         } catch {
+            if Task.isCancelled { return }
             loadError = error.localizedDescription
         }
     }
@@ -325,6 +326,7 @@ struct ReviewFileTab: View {
             show()
             document = built
         } catch {
+            if Task.isCancelled { return }
             loadError = error.localizedDescription
         }
     }

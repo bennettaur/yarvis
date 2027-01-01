@@ -107,9 +107,9 @@ final class ReviewAnnotationStore {
 
     func dismissMoved(path: String) { movedToFile[path] = nil }
 
-    /// This session's comments on `path` that no thread carries yet.
-    func pendingComments(path: String, threads: [PrThread]) -> [PostedLineComment] {
-        pendingLineComments(posted[path] ?? [], threads: threads)
+    /// This session's comments on the lines of `path` on screen that no thread carries yet.
+    func pendingComments(path: String, threads: [PrThread], shown: SeenCommits) -> [PostedLineComment] {
+        commentsOnScreen(pendingLineComments(posted[path] ?? [], threads: threads), shownHead: shown.headSha)
     }
 
     func settleComments(path: String, threads: [PrThread]) {
@@ -124,8 +124,7 @@ final class ReviewAnnotationStore {
         pr.invalidateLastReview()
         if result.placement == .file {
             movedToFile[path] = target
-        } else if target.seen?.headSha == pr.seen.headSha {
-            // A comment on an older commit has no line to wait under in the newer one.
+        } else {
             posted[path, default: []].append(PostedLineComment(id: nextId, target: target, body: body))
             nextId += 1
         }
