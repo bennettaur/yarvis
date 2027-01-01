@@ -1,10 +1,11 @@
 [advisories]
-# Temporary: drop all three with the update to zbus 5.19.2 and zvariant 5.15.2,
-# which fix them. Those versions clear the 7-day cooldown in .cargo/config.toml
-# on 2027-01-05 at 11:10 UTC.
+# Temporary: drop all four with the update to zbus 5.19.3 and zvariant 5.15.2,
+# which fix them. zbus 5.19.3 clears the 7-day cooldown in .cargo/config.toml
+# on 2027-01-07 at 23:03 UTC; zvariant 5.15.2 clears it before that.
 #
 # Between them, they let another program on the same Linux machine cut the app
-# off from D-Bus, crash it or make it use a lot of memory. They expose no data,
-# and macOS builds don't compile zbus or zvariant. Both come in through Tauri's
+# off from D-Bus, crash it or make it use a lot of memory, and a deadlock can
+# stop a D-Bus service from answering calls. They expose no data, and macOS
+# builds don't compile zbus or zvariant. Both come in through Tauri's
 # notification, opener and single-instance plugins.
-ignore = ["RUSTSEC-2026-0724", "RUSTSEC-2026-0740", "RUSTSEC-2026-0741"]
+ignore = ["RUSTSEC-2026-0724", "RUSTSEC-2026-0740", "RUSTSEC-2026-0741", "RUSTSEC-2026-0752"]
