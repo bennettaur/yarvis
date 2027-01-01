@@ -62,7 +62,7 @@ private let notesReport: VerificationReport = {
     @Test func aWorkspaceFindingOpensWithThePrItWasRaisedOn() {
         #expect(workspaceFindingBody("**t**", pr: .github(owner: "octo", repo: "repo", number: 7))
             == "Raised on PR octo/repo#7\n\n**t**")
-        #expect(workspaceFindingBody("**t**", pr: .azure(org: "acme", project: "Shop", repo: "web", id: 9))
+        #expect(workspaceFindingBody("**t**", pr: .azure(org: "acme", project: "Shop", repo: "web", prId: 9))
             == "Raised on PR Shop/web#9\n\n**t**")
     }
 
