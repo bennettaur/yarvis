@@ -1470,7 +1470,9 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   and a sync puts an accepted draft whose text or line changed back to
   undecided. A client must send the drafts it showed as `shown`, and an accept
   or a post is refused when they changed. Without `shown`, the server acts on
-  the drafts as they are now.
+  the drafts as they are now. The other way report text reaches a PR is
+  `post_report_comment` (`report_comment.rs`), also only from the reviewer's
+  click: the server writes the comment, and `shown` is required.
 - Delegation is files, not rows. A specialist (`features/agents/`) is a
   markdown file: frontmatter for its tools, model (or complexity tier — see
   `yarvis-llm`'s `complexity.rs`), optional effort and step budget, body as its system prompt.

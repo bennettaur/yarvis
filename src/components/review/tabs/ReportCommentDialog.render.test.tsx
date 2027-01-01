@@ -91,9 +91,22 @@ describe("ReportCommentDialog", () => {
     preview = () => ({ body: "newer text", notice: "The PR has changed." });
     button("Post comment")?.click();
     await waitFor(() => host.querySelector("pre")?.textContent === "newer text", "the new text");
+    // A refusal posted nothing, so there is no need to check the PR.
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("It changed.");
     expect(host.textContent).toContain("The PR has changed.");
     expect(sent).toHaveLength(1);
+  });
+
+  it("says to check the PR when a failed post may have gone up", async () => {
+    const { host, boxes, button } = await mount();
+    boxes()[0]?.click();
+    await waitFor(() => button("Post comment")?.disabled === false, "the preview");
+    answer = () => Response.json({ error: "timed out" }, { status: 502 });
+    button("Post comment")?.click();
+    await waitFor(() => host.querySelector('[role="alert"]') !== null, "the failure");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "Check the PR before posting again, in case the comment went up.",
+    );
   });
 
   it("won't post a comment the server says is a problem", async () => {

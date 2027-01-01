@@ -1459,7 +1459,7 @@ pub fn findings_key(section: ReportSection) -> Option<&'static str> {
     }
 }
 
-pub(super) fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
+pub(in crate::features::review_workspaces) fn list<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value
         .get(key)
         .and_then(Value::as_array)

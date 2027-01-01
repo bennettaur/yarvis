@@ -192,6 +192,144 @@ async fn a_report_comment_says_when_the_pr_moved_on_and_which_commit_each_part_c
 }
 
 #[tokio::test]
+async fn a_report_comments_text_cant_reach_past_its_own_place() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let hostile = json!({
+        "summary": "Fine.\n[missing]: https://evil.example\n</blockquote><h3>Forged</h3>\n<!--",
+        "mustRead": [{ "path": "a.ts", "reason": "Ask @octocat or &#64;octocat" }],
+        "claims": {
+            "items": [{
+                "claim": "Ping @octocat `now", "source": "title", "status": "missing",
+                "evidence": "", "path": "a.ts",
+            }],
+            "gaps": [],
+            "unclaimed": [{ "behaviour": "Tells @octocat", "path": "a.ts" }],
+        },
+        "repoVerify": {
+            "status": "pass",
+            "findings": [],
+            "commands": [{
+                "argv": ["login", "--password", "hunter2hunter2"], "why": "asked", "status": "failed",
+                "exitCode": 1, "reason": "@octocat", "output": "",
+            }],
+        },
+    });
+    add_run(
+        &env.api,
+        &key,
+        HEAD_A,
+        &["summary", "claims", "repoVerify"],
+        hostile,
+    )
+    .await;
+    let path = format!("/{ws}/prs/{pr}/report-comment");
+    let shown = preview(&env, &path, "summary,runs,claims").await;
+    let body = shown["body"].as_str().unwrap();
+    for live in [
+        "@octocat", "&#64;", "]: http", "</", "<h3", "<!--", "hunter2", "`now",
+    ] {
+        assert!(!body.contains(live), "{live} in {body}");
+    }
+    assert!(
+        body.contains("- `login --password [redacted]`: failed."),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_report_comment_leaves_out_what_was_dismissed_and_says_what_wasnt_covered() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let mut partial = report();
+    partial["claims"]["gaps"] = json!([
+        { "title": "No rollback", "detail": "None.", "severity": "high" },
+        { "title": "Dismissed gap", "detail": "No.", "severity": "low" },
+    ]);
+    partial["tests"]["findings"] = json!([
+        { "title": "Untested", "detail": "No test.", "severity": "high" },
+        { "title": "Dismissed", "detail": "No.", "severity": "low" },
+    ]);
+    partial["unread"] = json!(["src/c.ts"]);
+    add_run(&env.api, &key, HEAD_A, &["claims", "tests"], partial).await;
+    sqlx::query("UPDATE agent_runs SET meta = meta || '{\"storyOutdated\": true}'")
+        .execute(env.api.db())
+        .await
+        .unwrap();
+    let (run,): (Uuid,) = sqlx::query_as("SELECT id FROM agent_runs")
+        .fetch_one(env.api.db())
+        .await
+        .unwrap();
+    for (section, kind, title) in [
+        ("claims", "gap", "Dismissed gap"),
+        ("tests", "finding", "Dismissed"),
+    ] {
+        let rejection = json!({
+            "section": section, "kind": kind, "itemKey": title, "runId": run, "verdict": "rejected",
+            "item": { "title": title, "detail": "No." },
+        });
+        let feedback = format!("/{ws}/prs/{pr}/verification/feedback");
+        let (status, body) = env.call("PUT", &feedback, Some(rejection)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let path = format!("/{ws}/prs/{pr}/report-comment");
+    let shown = preview(&env, &path, "runs,claims").await;
+    let body = shown["body"].as_str().unwrap();
+    assert!(
+        body.contains("Unfinished work:\n\n- **[high] No rollback**"),
+        "{body}"
+    );
+    assert!(!body.contains("Dismissed"), "{body}");
+    assert!(
+        body.contains(
+            "| 1 finding (1 high), 1 set aside, covering only part of the change, \
+             for an older description |"
+        ),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "### Claim ledger\n\nThis was checked against an older description of the pull \
+             request.\n\nThis covers only part of the change.\n\n"
+        ),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn a_result_that_still_holds_covers_the_new_head_and_an_unread_head_is_said() {
+    let env = Env::new().await;
+    let path = reported(&env, MOVED).await;
+    sqlx::query("UPDATE review_workspace_prs SET head_sha = $1")
+        .bind(MOVED)
+        .execute(env.api.db())
+        .await
+        .unwrap();
+    *env.knobs.mark_provider.lock().unwrap() = Some(Arc::new(FakeMarks::default()));
+    let shown = preview(&env, &path, "summary").await;
+    assert_eq!(
+        shown["notice"],
+        "Couldn't check whether the PR has newer commits."
+    );
+    // The workspace still knows the newer head.
+    let body = shown["body"].as_str().unwrap();
+    assert!(body.contains("its head is now `ddddddd`"), "{body}");
+
+    let holds = json!({ "holdsAt": [{ "head": MOVED, "at": "2026-12-01T00:00:00Z" }] });
+    sqlx::query("UPDATE agent_runs SET meta = meta || $1")
+        .bind(holds)
+        .execute(env.api.db())
+        .await
+        .unwrap();
+    let shown = preview(&env, &path, "summary").await;
+    let body = shown["body"].as_str().unwrap();
+    assert!(
+        body.contains("It covers commit `ddddddd`. AI wrote"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn posts_the_report_comment_only_as_it_was_shown() {
     let env = Env::new().await;
     let path = reported(&env, HEAD_A).await;
@@ -207,10 +345,11 @@ async fn posts_the_report_comment_only_as_it_was_shown() {
     assert!(env.poster.comments.lock().unwrap().is_empty());
 
     at_provider(&env, HEAD_A);
-    *env.poster.comment_error.lock().unwrap() = Some("rate limited".into());
+    *env.poster.comment_error.lock().unwrap() =
+        Some("rate limited, token=ghp_abcdefghijklmnopqrstuvwxyz0123".into());
     let (status, body) = env.call("POST", &path, Some(post.clone())).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(body["error"], "rate limited");
+    assert_eq!(body["error"], "rate limited, token=[redacted]");
 
     *env.poster.comment_error.lock().unwrap() = None;
     let (status, body) = env.call("POST", &path, Some(post)).await;
@@ -219,6 +358,12 @@ async fn posts_the_report_comment_only_as_it_was_shown() {
         *env.poster.comments.lock().unwrap(),
         [(github(1), shown["body"].as_str().unwrap().to_string())]
     );
+    let logged: Vec<(Value,)> =
+        sqlx::query_as("SELECT payload FROM events WHERE type = 'pr.commented'")
+            .fetch_all(env.api.db())
+            .await
+            .unwrap();
+    assert_eq!(logged, [(json!({ "ref": "gh:o/r/1" }),)]);
 }
 
 #[tokio::test]

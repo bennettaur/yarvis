@@ -78,6 +78,16 @@ public struct ReportCommentPreview: Codable, Sendable, Equatable {
     public var postable: Bool { !body.isEmpty && problem == nil }
 }
 
+/// Whether a comment may be on the PR although posting it failed, so a retry
+/// would double it. Only the server's own refusal says nothing was posted.
+public func failedPostMayBeUp(_ error: any Error) -> Bool {
+    switch error {
+    case YarvisError.http(let status, _, _): status >= 500
+    case YarvisError.unauthorized, YarvisError.reauthRequired, YarvisError.invalidURL: false
+    default: true
+    }
+}
+
 /// Drafts shown on their line in a file's diff: undecided or accepted, and
 /// made at the head on screen, since a line from another commit may point at
 /// different code.

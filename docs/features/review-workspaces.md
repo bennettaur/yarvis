@@ -438,11 +438,12 @@ comment's exact text, and nothing is posted until you press **Post comment**.
 If the report or the PR changed since the text was shown, nothing is posted
 and the dialog shows the new text.
 
-The comment says that AI wrote it and which commit it covers. When the PR has
-newer commits, the dialog and the comment both say so. What the agents wrote
-is quoted, text that looks like a secret is removed, `@` mentions are broken,
-and the commands' output is left out. Read it before you post, since
-anyone who can see the PR can read it. On GitHub it is a comment on the
+The comment says that AI wrote it and which commit it covers, and whether the
+PR has newer commits. It also says when a result covers only part of the
+change or an older description. Known kinds of secret are removed, `@`
+mentions and HTML are broken, and the commands' output is left out. That can
+miss a secret, so read the text before you post: anyone who can see the PR can
+read it. On GitHub it is a comment on the
 conversation, and on Azure DevOps a comment thread on the PR. The assistant
 can't post one.
 

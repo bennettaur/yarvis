@@ -11,13 +11,12 @@ use yarvis_llm::error::redact_secrets;
 
 use super::checklist::{ChecklistItem, VerificationChecklist, verification_checklist};
 use super::drafts::{
-    DraftPoster, MAX_DRAFT_BODY_CHARS, REPORT_COMMENT_MARK, collapse_whitespace, quote_unmentioned,
-    unmention,
+    DraftPoster, MAX_DRAFT_BODY_CHARS, collapse_whitespace, quote_unmentioned, unmention,
 };
 use super::kickoff::KickoffDeps;
 use super::repo_commands::{CommandStatus, RepoCommandResult};
 use super::service::{ReviewResult, ReviewWorkspaceError, get_review_pr};
-use super::verification::report::{Report, is_folded};
+use super::verification::report::{Report, is_folded, list};
 use super::verification::{CHECK_SECTIONS, ReportSection};
 use crate::AppState;
 use crate::features::events::{EventType, NewEvent, emit_event};
@@ -79,14 +78,16 @@ fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-fn one_line(text: &str) -> String {
-    collapse_whitespace(text)
+/// A title on one line. Its backticks go, since an unmatched one would pair
+/// with the next code span's and let a file name out of it.
+fn title(text: &str) -> String {
+    collapse_whitespace(text).replace('`', "'")
 }
 
 /// Inline code wrapped in more backticks than any run inside it, so a backtick
 /// in a path or command can't close it.
 fn code(text: &str) -> String {
-    let value = one_line(text);
+    let value = collapse_whitespace(text);
     let longest = value.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let ticks = "`".repeat(longest + 1);
     let pad = if value.starts_with('`') || value.ends_with('`') {
@@ -99,13 +100,6 @@ fn code(text: &str) -> String {
 
 fn text<'a>(item: &'a Value, key: &str) -> &'a str {
     item.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-fn list<'a>(item: &'a Value, key: &str) -> &'a [Value] {
-    item.get(key)
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or_default()
 }
 
 /// Every string in the report without invisible characters or secrets. Done
@@ -124,9 +118,28 @@ fn cleaned(value: &Value) -> Value {
     }
 }
 
-/// No one is notified, and no bot reads a command. Azure writes a mention as `@<id>`.
-fn without_mentions(body: &str) -> String {
-    unmention(body).replace("@<", "@\u{200b}<")
+/// Breaks what the model's text could do to the rest of the comment or to
+/// other people: mentions (Azure writes one as `@<id>`, and `&#64;` renders as
+/// an `@`), HTML, which a quote doesn't contain and which could hide or forge
+/// the parts after it, and link definitions, which apply to the whole comment.
+fn defused(body: &str) -> String {
+    let body = unmention(body)
+        .replace("@<", "@\u{200b}<")
+        .replace("]:", "]\u{200b}:");
+    let mut out = String::with_capacity(body.len());
+    let mut chars = body.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        let opens = chars.peek().is_some_and(|next| match c {
+            '<' => next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'),
+            '&' => next.is_ascii_alphabetic() || *next == '#',
+            _ => false,
+        });
+        if opens {
+            out.push('\u{200b}');
+        }
+    }
+    out
 }
 
 /// The commit an item's result speaks for: the workspace's head when nothing it
@@ -152,8 +165,8 @@ fn place(item: &Value) -> String {
 }
 
 /// A bullet with a bold title and, quoted under it, what the report says.
-fn entry(title: &str, suffix: &str, details: &[&str]) -> String {
-    let mut out = format!("- **{}**{suffix}", one_line(title));
+fn entry(heading: &str, suffix: &str, details: &[&str]) -> String {
+    let mut out = format!("- **{}**{suffix}", title(heading));
     for detail in details.iter().filter(|d| !d.trim().is_empty()) {
         for line in quote_unmentioned(detail.trim()).lines() {
             out.push_str("\n  ");
@@ -183,7 +196,7 @@ fn summary_section(report: &Value) -> Option<String> {
             format!(
                 "- {}: {}",
                 code(&format!("{}{lines}", text(m, "path"))),
-                one_line(text(m, "reason"))
+                title(text(m, "reason"))
             )
         })
         .collect();
@@ -213,7 +226,7 @@ fn claims_section(report: &Value) -> Option<String> {
             };
             entry(
                 &format!("[{tag}] {}", text(c, "claim")),
-                &format!(" (from {}){}", one_line(text(c, "source")), place(c)),
+                &format!(" (from {}){}", title(text(c, "source")), place(c)),
                 &[text(c, "evidence"), &proof],
             )
         })
@@ -225,8 +238,8 @@ fn claims_section(report: &Value) -> Option<String> {
         .iter()
         .filter(|g| !is_folded(g))
         .map(|g| {
-            let title = format!("[{}] {}", text(g, "severity"), text(g, "title"));
-            entry(&title, &place(g), &[text(g, "detail")])
+            let heading = format!("[{}] {}", text(g, "severity"), text(g, "title"));
+            entry(&heading, &place(g), &[text(g, "detail")])
         })
         .collect();
     if !gaps.is_empty() {
@@ -266,6 +279,9 @@ fn outcome(report: &Value, item: &ChecklistItem) -> String {
     };
     if item.result.as_ref().is_some_and(|r| r.incomplete.is_some()) {
         out.push_str(", covering only part of the change");
+    }
+    if item.result.as_ref().is_some_and(|r| r.story_outdated) {
+        out.push_str(", for an older description");
     }
     out
 }
@@ -337,19 +353,62 @@ fn command_line(command: &RepoCommandResult) -> String {
         CommandStatus::NotRun => "not run",
         CommandStatus::CouldntRun => "couldn't run",
     };
-    // Redacted again: a flag and its value are separate arguments.
-    let argv = code(&redact_secrets(&command.argv.join(" ")));
+    let argv = code(&shown_argv(&command.argv));
     match command.reason.as_deref().filter(|r| !r.trim().is_empty()) {
-        Some(reason) => format!("- {argv}: {status}. {}", one_line(reason)),
+        Some(reason) => format!("- {argv}: {status}. {}", title(reason)),
         None => format!("- {argv}: {status}"),
     }
 }
 
-/// A part's heading and text, with the commits its results speak for.
+/// A command without secrets. Redaction reads `--password=x`, but not a flag
+/// and its value as separate arguments, so each pair is also tried joined.
+fn shown_argv(argv: &[String]) -> String {
+    let mut shown: Vec<&str> = Vec::with_capacity(argv.len());
+    for (i, arg) in argv.iter().enumerate() {
+        let flag = i.checked_sub(1).map(|i| &argv[i]);
+        let is_secret = flag.filter(|f| f.starts_with('-')).is_some_and(|flag| {
+            let joined = format!("{flag}={arg}");
+            redact_secrets(&joined) != joined
+        });
+        shown.push(if is_secret {
+            "[redacted]"
+        } else {
+            arg.as_str()
+        });
+    }
+    redact_secrets(&shown.join(" "))
+}
+
+/// A part's text, with the commits its results speak for.
 struct Section {
     part: CommentPart,
     text: String,
     commits: BTreeSet<String>,
+    /// What its result doesn't cover, beyond the commit.
+    caveats: Vec<&'static str>,
+}
+
+fn caveats(section: ReportSection, items: &[ChecklistItem]) -> Vec<&'static str> {
+    let run = items
+        .iter()
+        .find(|i| i.section == section)
+        .and_then(|i| i.result.as_ref());
+    let Some(run) = run else {
+        return Vec::new();
+    };
+    [
+        (
+            run.story_outdated,
+            "This was checked against an older description of the pull request.",
+        ),
+        (
+            run.incomplete.is_some(),
+            "This covers only part of the change.",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(applies, caveat)| applies.then_some(caveat))
+    .collect()
 }
 
 fn sections(report: &Report, items: &[ChecklistItem], head: &str) -> Vec<Section> {
@@ -375,10 +434,17 @@ fn sections(report: &Report, items: &[ChecklistItem], head: &str) -> Vec<Section
                     commits(Some(ReportSection::Claims)),
                 ),
             };
+            let caveats = match part {
+                CommentPart::Summary => caveats(ReportSection::Summary, items),
+                CommentPart::Claims => caveats(ReportSection::Claims, items),
+                // Said on each row.
+                CommentPart::Runs => Vec::new(),
+            };
             Some(Section {
                 part,
                 text,
                 commits,
+                caveats,
             })
         })
         .collect()
@@ -386,7 +452,7 @@ fn sections(report: &Report, items: &[ChecklistItem], head: &str) -> Vec<Section
 
 /// The comment with the picked sections. It opens with where it came from and
 /// which commit it covers, so nothing in the model's text comes before that.
-fn comment_body(picked: &[&Section], pr_head: Option<&str>) -> String {
+fn comment_body(picked: &[&Section], now: &str) -> String {
     let labels: Vec<String> = picked
         .iter()
         .map(|s| s.part.label().to_lowercase())
@@ -394,11 +460,11 @@ fn comment_body(picked: &[&Section], pr_head: Option<&str>) -> String {
     let commits: BTreeSet<&String> = picked.iter().flat_map(|s| &s.commits).collect();
     let several = commits.len() > 1;
     let mut intro = match commits.first() {
-        _ if several => "Its parts cover different commits, named with each.".to_string(),
-        Some(sha) => format!("It covers commit {}.", code(short(sha))),
         None => "The commit it covers wasn't recorded.".to_string(),
+        Some(_) if several => "Its parts cover different commits, named with each.".to_string(),
+        Some(sha) => format!("It covers commit {}.", code(short(sha))),
     };
-    if let Some(now) = pr_head.filter(|now| commits.iter().any(|sha| sha != now)) {
+    if commits.iter().any(|sha| *sha != now) {
         let now = code(short(now));
         intro.push_str(&if several {
             format!(" The pull request's head is now {now}, and results from other commits don't cover what changed since.")
@@ -407,7 +473,7 @@ fn comment_body(picked: &[&Section], pr_head: Option<&str>) -> String {
         });
     }
     let mut out = vec![format!(
-        "**Checked with Yarvis** {REPORT_COMMENT_MARK}{})\n\n{intro} AI wrote it from the pull request's code, so check it before relying on it.",
+        "**Checked with Yarvis** (verification report: {})\n\n{intro} AI wrote it from the pull request's code, so check it before relying on it.",
         labels.join(", ")
     )];
     for section in picked {
@@ -418,13 +484,11 @@ fn comment_body(picked: &[&Section], pr_head: Option<&str>) -> String {
             }
             _ => String::new(),
         };
-        out.push(format!(
-            "### {}{at}\n\n{}",
-            section.part.label(),
-            section.text
-        ));
+        out.push(format!("### {}{at}", section.part.label()));
+        out.extend(section.caveats.iter().map(|c| c.to_string()));
+        out.push(section.text.clone());
     }
-    without_mentions(&out.join("\n\n"))
+    defused(&out.join("\n\n"))
 }
 
 fn preview(
@@ -448,7 +512,8 @@ fn preview(
     let body = if picked.is_empty() {
         String::new()
     } else {
-        comment_body(&picked, pr_head)
+        // The workspace's head is the newest known when the PR's can't be read.
+        comment_body(&picked, pr_head.unwrap_or(head))
     };
     let notice = match pr_head {
         None => Some("Couldn't check whether the PR has newer commits.".to_string()),
@@ -475,7 +540,7 @@ fn preview(
 }
 
 /// The comment the picked parts make, and the PR it is for.
-async fn build(
+async fn build_preview(
     state: &AppState,
     workspace_id: Uuid,
     pr_id: Uuid,
@@ -513,7 +578,9 @@ pub async fn preview_report_comment(
     deps: &KickoffDeps,
     parts: &[CommentPart],
 ) -> ReviewResult<ReportCommentPreview> {
-    Ok(build(state, workspace_id, pr_id, deps, parts).await?.1)
+    Ok(build_preview(state, workspace_id, pr_id, deps, parts)
+        .await?
+        .1)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -533,7 +600,7 @@ pub async fn post_report_comment(
     poster: &dyn DraftPoster,
     request: &PostReportComment,
 ) -> ReviewResult<Result<(), String>> {
-    let (pr_ref, preview) = build(state, workspace_id, pr_id, deps, &request.parts).await?;
+    let (pr_ref, preview) = build_preview(state, workspace_id, pr_id, deps, &request.parts).await?;
     if preview.body.is_empty() {
         return Err(ReviewWorkspaceError::bad_request(
             "Pick a part of the report to post.",

@@ -260,6 +260,13 @@ private let draftJSON = #"""
         #expect(!ReportCommentPreview(available: [], body: "text", problem: "Too long.").postable)
     }
 
+    @Test func onlyARefusedPostIsSurelyNotUp() {
+        #expect(!failedPostMayBeUp(YarvisError.http(status: 409, error: "changed", detail: nil)))
+        #expect(!failedPostMayBeUp(YarvisError.unauthorized))
+        #expect(failedPostMayBeUp(YarvisError.http(status: 502, error: "timed out", detail: nil)))
+        #expect(failedPostMayBeUp(URLError(.timedOut)))
+    }
+
     @Test func aPartialPostSaysHowManyWentUp() async throws {
         let (c, _) = client(502, #"{"posted":1,"error":"Azure said no"}"#)
         let result = try await c.postReviewDrafts(workspaceId: "w", prId: "p", shown: [], summary: "", seen: SeenCommits())
