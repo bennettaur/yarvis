@@ -204,6 +204,7 @@ function RequestChangesForm({
 export default function DecisionPanel({
   prRef,
   seen,
+  reportSeen,
   page,
   report,
   evidence,
@@ -213,8 +214,10 @@ export default function DecisionPanel({
   feedback,
 }: {
   prRef: PrRef;
-  /** The head the review is of, recorded with each comment and the verdict. */
+  /** The head the review is of, recorded with the verdict. */
   seen: SeenCommits;
+  /** The head the report's line numbers count in, which its comments go on. */
+  reportSeen: SeenCommits;
   /** What the page above shows, for what approving would pass over. */
   page: ReviewPage;
   report: VerificationReport | null;
@@ -246,7 +249,7 @@ export default function DecisionPanel({
     head: "",
     ids: new Set(),
   });
-  const posted = postedAt.head === seen.headSha ? postedAt.ids : new Set<string>();
+  const posted = postedAt.head === reportSeen.headSha ? postedAt.ids : new Set<string>();
 
   // Refetch so the PR's threads, its vote in a stack, and the "last reviewed"
   // mark show what was just sent.
@@ -293,7 +296,7 @@ export default function DecisionPanel({
       requireCommit(seen);
       for (const d of chosen) {
         if (!d.path || !d.line || nowPosted.has(d.id)) continue;
-        await postPrComment(prRef, { path: d.path, line: d.line, body: d.body }, seen);
+        await postPrComment(prRef, { path: d.path, line: d.line, body: d.body }, reportSeen);
         nowPosted.add(d.id);
         recordPosted(d);
       }
@@ -311,7 +314,7 @@ export default function DecisionPanel({
     } finally {
       // Whatever went up shows on the PR, even when the rest didn't.
       refreshPr();
-      setPostedAt({ head: seen.headSha ?? "", ids: nowPosted });
+      setPostedAt({ head: reportSeen.headSha ?? "", ids: nowPosted });
       setBusy(false);
     }
   };

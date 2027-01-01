@@ -129,6 +129,7 @@ async function mount(
     items?: ChecklistItem[];
     evidence?: EvidenceItem[];
     seen?: SeenCommits;
+    reportSeen?: SeenCommits;
     currentSections?: string[];
     failRecording?: boolean;
     reviewDrafts?: { data: ReviewDrafts | null; error: string | null };
@@ -138,6 +139,7 @@ async function mount(
     createElement(DecisionPanel, {
       prRef,
       seen: over.seen ?? seen,
+      reportSeen: over.reportSeen ?? over.seen ?? seen,
       page: pageOf(over.report ?? report, {
         evidence: over.evidence ?? green,
         items: over.items ?? ranAll,
@@ -196,6 +198,29 @@ describe("DecisionPanel", () => {
       },
     ]);
     await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+  });
+
+  it("posts comments at the report's commit and the verdict at the one on screen", async () => {
+    const sent: [string, string | null | undefined][] = [];
+    stubPrApi({
+      postPrComment: async (_ref, _comment, at) => {
+        sent.push(["comment", at?.headSha]);
+        return { ok: true };
+      },
+      applyReviewAction: async (_ref, _action, _body, at) => {
+        sent.push(["verdict", at?.headSha]);
+      },
+    });
+    const read = "a".repeat(40);
+    const { host } = await mount({ reportSeen: { headSha: read } });
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => sent.length === 3, "the verdict");
+    expect(sent).toEqual([
+      ["comment", read],
+      ["comment", read],
+      ["verdict", seen.headSha],
+    ]);
   });
 
   const kept = () => recorded.map((r) => [r.runId, r.kind, r.item.title, r.action]);
@@ -418,6 +443,7 @@ describe("DecisionPanel", () => {
       createElement(DecisionPanel, {
         prRef,
         seen,
+        reportSeen: seen,
         page: pageOf(r),
         report: r,
         evidence: green,

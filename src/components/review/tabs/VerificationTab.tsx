@@ -24,7 +24,11 @@ import {
   mutationTarget,
   reviewPage,
 } from "../../../lib/reviewWorkspaces/reviewPage";
-import { invalidateLastReview, requireCommit } from "../../../lib/reviewWorkspaces/sinceReview";
+import {
+  invalidateLastReview,
+  requireCommit,
+  seenAtHead,
+} from "../../../lib/reviewWorkspaces/sinceReview";
 import {
   type ChecklistItem,
   DEFAULT_SECTIONS,
@@ -37,6 +41,7 @@ import {
   startPreventionSession,
   startVerification,
   type VerificationReport,
+  workspaceFindingBody,
   wrongProof,
 } from "../../../lib/reviewWorkspaces/verification";
 import { BUILTIN_HARNESS_ID } from "../../../lib/settings";
@@ -110,7 +115,7 @@ export function findingPoster(
             path: f.path,
             startLine: f.line,
             endLine: f.line,
-            body: findingCommentBody(f, section),
+            body: workspaceFindingBody(f, section, prRef),
             source: "verification",
           });
         },
@@ -648,14 +653,15 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const size = checklist.data?.size ?? null;
   const viewed = useReviewViewed(ctx.prRef);
   const linked = useLinkedWorkspace(ctx.prRef);
+  // The commits the report's line numbers count in. After a refresh the old
+  // report stays on screen until the new one is read.
+  const reportSeen = useMemo(
+    () => seenAtHead(pr, checklist.data?.headSha),
+    [pr, checklist.data?.headSha],
+  );
   const poster = useMemo(
-    () =>
-      findingPoster(
-        ctx.prRef,
-        { headSha: ctx.pr.headSha, mergeBaseSha: ctx.pr.mergeBaseSha },
-        linked,
-      ),
-    [ctx.prRef, ctx.pr.headSha, ctx.pr.mergeBaseSha, linked],
+    () => findingPoster(ctx.prRef, reportSeen, linked),
+    [ctx.prRef, reportSeen, linked],
   );
   const { feedback, save: saveFeedback } = useVerificationFeedback(workspaceId, pr.id);
   const reportActions = useMemo((): ReportActions => {
@@ -681,15 +687,15 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
           ...target,
           selection: "",
           question,
-          // Only a current result's items can be asked about, so their lines are at this head.
-          headSha: ctx.pr.headSha ?? undefined,
+          // Only a current result's items can be asked about, so their lines are at the report's head.
+          headSha: reportSeen.headSha ?? undefined,
         });
         // So the diff tabs show it beside the code.
         invalidate(reviewInsightsKey(ctx.prRef));
         return insight.answer;
       },
     };
-  }, [poster, items, feedback, saveFeedback, refresh, pr.id, ctx.prRef, ctx.pr.headSha]);
+  }, [poster, items, feedback, saveFeedback, refresh, pr.id, ctx.prRef, reportSeen]);
   // An older head's line numbers may point at different code now, so only a
   // section whose result is for the current head can post.
   const currentSections = useMemo(
@@ -1091,6 +1097,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         <DecisionPanel
           prRef={ctx.prRef}
           seen={{ headSha: ctx.pr.headSha, mergeBaseSha: ctx.pr.mergeBaseSha }}
+          reportSeen={reportSeen}
           page={page}
           report={report}
           evidence={currentEvidence}

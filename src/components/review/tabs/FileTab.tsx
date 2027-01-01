@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
+import { seenAtHead } from "../../../lib/reviewWorkspaces/sinceReview";
 import LoadingIndicator from "../../LoadingIndicator";
 import { MonacoFileView } from "../editor";
 import { useReviewNavigation } from "../navigation";
@@ -31,13 +31,15 @@ export default memo(function FileTab({
   const changed = useReviewChangedFiles(ctx.workspaceId, ctx.pr);
   const changedFile = changed.data?.files.find((f) => f.path === path);
   const content = head.data?.content ?? "";
+  // The commit the text was read at: the checkout can move while a read runs.
+  const seen = seenAtHead(ctx.pr, head.data?.sha);
   const annotations = useFileAnnotations({
     prRef: ctx.prRef,
     path,
     headContent: content,
-    headSha: ctx.pr.headSha ?? "",
+    headSha: seen.headSha ?? "",
     canComment: changedFile !== undefined && changedFile.status !== "deleted",
-    seen: seenAt(ctx.pr),
+    seen,
   });
 
   let body: React.ReactNode;

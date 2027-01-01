@@ -3,7 +3,7 @@ import { buildFileTree, flattenFileTree } from "../../../lib/fileTree";
 import { isMarkdownPath } from "../../../lib/markdownFile";
 import type { ReviewChangedFile } from "../../../lib/reviewWorkspaces/api";
 import { draftsByLine, inlineDrafts } from "../../../lib/reviewWorkspaces/drafts";
-import { seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
+import { seenAtHead } from "../../../lib/reviewWorkspaces/sinceReview";
 import type { VerificationMustRead } from "../../../lib/reviewWorkspaces/verification";
 import { DiffPreviewToggle, MarkdownPreview } from "../../diff/MarkdownPreview";
 import LoadingIndicator from "../../LoadingIndicator";
@@ -145,13 +145,15 @@ function ChangedFileDiff({
   const { onOpenLocation } = useReviewNavigation(ctx);
 
   const headContent = head.data?.content ?? "";
+  // The commit the text was read at: the checkout can move while a read runs.
+  const seen = seenAtHead(ctx.pr, head.data?.sha);
   const annotations = useFileAnnotations({
     prRef: ctx.prRef,
     path,
     headContent,
-    headSha: ctx.pr.headSha ?? "",
+    headSha: seen.headSha ?? "",
     canComment: true,
-    seen: seenAt(ctx.pr),
+    seen,
   });
 
   const draftKey = draftsKey(ctx.pr.id, ctx.pr.headSha, checklist.data);

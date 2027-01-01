@@ -45,7 +45,7 @@ export function useFileAnnotations({
   headSha: string;
   /** Providers take line comments only on files the PR changes. */
   canComment: boolean;
-  /** The checkout's commits, recorded as where the user reviewed when they comment. */
+  /** The commits `headContent` was read at, recorded as where the user reviewed when they comment. */
   seen?: SeenCommits;
 }): FileAnnotations {
   const detail = usePrDetail(prRef);

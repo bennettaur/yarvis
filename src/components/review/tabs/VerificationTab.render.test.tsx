@@ -228,14 +228,16 @@ async function mount(
   state: VerificationChecklist,
   evidence: VerificationEvidence = NO_EVIDENCE,
   drafts: Partial<ReviewDraft>[] = [],
+  shown: TabContext = ctx,
 ) {
+  const { pr } = shown;
   // Every read the tab makes comes from the cache, so none reaches a client.
   primeCache(verificationKey(pr.id), state);
   primeCache(evidenceKey(pr.id), evidence);
   primeCache(draftsKey(pr.id, pr.headSha, state), { drafts });
   primeCache(changedFilesKey(pr) ?? "", { headSha: "", mergeBaseSha: "", files: [] });
   primeCache(treeKey(pr) ?? "", { headSha: "", paths: [] });
-  const mounted = await mountForInteraction(createElement(VerificationTab, { ctx }));
+  const mounted = await mountForInteraction(createElement(VerificationTab, { ctx: shown }));
   unmount = mounted.unmount;
   return mounted.host;
 }
@@ -911,7 +913,10 @@ describe("VerificationTab", () => {
         ],
       },
     };
-    const host = await mount(checklist({ items: answered(report), report }));
+    // The workspace has moved on, and the older head's report is still on screen.
+    const moved = { ...ctx, pr: { ...pr, headSha: "f".repeat(40) } };
+    const state = checklist({ items: answered(report), report });
+    const host = await mount(state, NO_EVIDENCE, [], moved);
     button(host, "Ask a follow-up")?.click();
     const box = () => host.querySelector<HTMLInputElement>('[aria-label="Follow-up question"]');
     await waitFor(() => box() !== null, "the question box");
@@ -1409,7 +1414,7 @@ describe("findingPoster", () => {
 
   // A finding is model-written from the PR's code, so the workspace's agent
   // must read it fenced rather than as the user's own request.
-  it("adds the finding to the linked workspace marked as a report finding", async () => {
+  it("adds the finding to the linked workspace, naming its PR and marked as a report finding", async () => {
     const added: { workspaceId: string; input: CreateReviewCommentInput }[] = [];
     stubReviewComments({
       createReviewComment: async (workspaceId, input) => {
@@ -1428,7 +1433,7 @@ describe("findingPoster", () => {
           path: "src/cache.ts",
           startLine: 12,
           endLine: 12,
-          body: quoted,
+          body: `Raised on PR octo/repo#7\n\n${quoted}`,
           source: "verification",
         },
       },

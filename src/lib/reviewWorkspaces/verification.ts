@@ -2,6 +2,7 @@ import type { AgentRunStatus } from "../agentRuns";
 import { ensureOk, sidecarFetch } from "../api";
 import type { PrGuideGraph } from "../pr/flowDiagram";
 import type { RunChoice } from "../pr/models";
+import { refDisplayRepo, refNumber } from "../pr/ref";
 import type { PrRef } from "../pr/types";
 import type { RejectedBefore } from "./feedback";
 
@@ -646,6 +647,18 @@ export function findingCommentBody(
     .join("\n");
   const title = unmention(finding.title).replace(/\s+/g, " ").trim();
   return `**${title}** (verification report: ${tag})\n\n${quoted}`;
+}
+
+/**
+ * A finding as a comment for a coding workspace. It opens with the PR it was
+ * raised on, since the workspace can have several and its agent sees only this text.
+ */
+export function workspaceFindingBody(
+  finding: { title: string; detail: string; severity?: Severity },
+  section: string,
+  pr: PrRef,
+): string {
+  return `Raised on PR ${refDisplayRepo(pr)}#${refNumber(pr)}\n\n${findingCommentBody(finding, section)}`;
 }
 
 /** Mirrors the server's `ChecklistRun`: a run's state, without its answer. */
