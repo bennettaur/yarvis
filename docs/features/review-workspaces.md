@@ -73,6 +73,8 @@ title:
 - **Verification** opens the verification checklist (see
   [Verification report](#verification-report)), and **Flow diagram** opens
   the diagram its flow check drew (see [Flow diagram](#flow-diagram)).
+- **Terminal** opens your own shell in the PR's checkout, after a warning (see
+  [Terminal](#terminal)).
 - **Changed files** is a tree of what the PR changes, with how many you've
   viewed. Each file has a viewed checkbox, its comment count (amber while a
   thread is open), and a **must read** marker when the
@@ -1549,11 +1551,13 @@ Only do that for an author you trust.
   server restarts, the tab shows the warning again.
 - Removing the PR or archiving the workspace ends it, since its folder is going
   away.
-- **Update checkout** moves the checkout to the PR's latest commit and throws
-  away changes you made to files git tracks there. Commit and push anything you
-  want to keep.
-- Setup doesn't know what you did here. To record a run of the script, use
-  [Running the setup script](#running-the-setup-script).
+- **Update checkout** and **Refresh** move the checkout to the PR's latest
+  commit and throw away changes you made to files git tracks there. Commit and
+  push anything you want to keep. Yarvis doesn't refresh by itself while the
+  terminal is open, but may once it has ended (see
+  [PR updated since your review](#pr-updated-since-your-review)).
+- Fixing setup by hand doesn't change the PR's setup status. Only
+  [running the setup script](#running-the-setup-script) does.
 
 ### Workspace session
 
@@ -1746,7 +1750,9 @@ job waits until it has seen the same head on checks at least 10 minutes
 apart, so a burst of pushes gives one alert, about 10 to 15 minutes after the
 last push. Then it:
 
-1. Fetches the new commits and moves the checkout, as **Refresh** does.
+1. Fetches the new commits and moves the checkout, as **Refresh** does. While
+   you have a [terminal](#terminal) open there, it leaves the checkout alone
+   and the item asks you to refresh the PR yourself.
 2. Works out what changed since your review, as the
    [Since last review](#since-last-review) tab shows it.
 3. Runs [What's changed](#whats-changed) over the new commits, whether or not

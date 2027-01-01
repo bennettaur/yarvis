@@ -33,6 +33,7 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, raised_session_key,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::core::Core;
 use crate::features::github::github_client;
 use crate::features::jobs::schedule::JobSchedule;
 use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
@@ -433,7 +434,10 @@ async fn alert_update(
     let mut notes = Vec::new();
 
     let mut pr = get_review_pr(db, workspace_id, pr_id).await?;
-    if pr.head_sha.as_deref() != Some(head) {
+    // A refresh checks out by force, which would throw away what the user is
+    // doing in a terminal there, so that one is left for them to start.
+    let in_use = Core::new(state).review_shell_is_running(pr.id);
+    if pr.head_sha.as_deref() != Some(head) && !in_use {
         pr = refresh_to(state, &pr, deps).await?;
     }
     // A push during the refresh can leave the checkout past `head`, which is fine.

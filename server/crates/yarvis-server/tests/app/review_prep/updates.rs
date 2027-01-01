@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -25,6 +26,7 @@ use yarvis_server::features::review_workspaces::service::{
 };
 
 use super::{PrepEnv, github};
+use crate::common::pty::{open_review_terminal, use_plain_shell};
 use crate::review_workspaces_core::kickoff::fake_claude;
 
 fn thread(id: &str, path: &str, resolved: bool, author: &str) -> ReviewThread {
@@ -362,6 +364,28 @@ async fn waits_for_pushes_to_settle_then_fetches_them_and_raises_one_item_on_the
     t.later(30);
     assert_eq!(t.watch().await, result(&[], 0));
     assert_eq!(t.items().await.len(), 1);
+}
+
+#[tokio::test]
+async fn leaves_the_checkout_alone_while_the_user_has_a_terminal_open_in_it() {
+    let mut t = UpdatesEnv::new().await;
+    use_plain_shell(&mut t.env.api.state);
+    let (ws, pr, reviewed) = t.reviewed_workspace().await;
+    let args = json!({ "workspaceId": ws, "prId": pr });
+    assert_eq!(
+        open_review_terminal(&t.env.api.state, &t.env.api.token, args).await,
+        StatusCode::NO_CONTENT
+    );
+
+    t.push_and_alert().await;
+    let row = get_review_pr(t.env.db(), ws, pr).await.unwrap();
+    assert_eq!(row.head_sha, Some(reviewed));
+    assert!(
+        t.latest_body()
+            .await
+            .contains("The new commits haven't been fetched yet. Refresh the PR in its workspace.")
+    );
+    t.env.api.state.pty.kill_all();
 }
 
 #[tokio::test]

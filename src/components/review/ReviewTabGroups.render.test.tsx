@@ -87,4 +87,18 @@ describe("ReviewTabGroups", () => {
     await act(async () => change((l) => focusTab(l, "reviewers:a")));
     expect(body()).toBe(before);
   });
+
+  it("lets go of a hidden terminal tab's shell", async () => {
+    primeCache(prDetailKey(ref(2)), { reviewers: [] } as unknown as PrDetail);
+    const initial = [
+      { kind: "terminal" as const, prId: "a" },
+      { kind: "reviewers" as const, prId: "b" },
+    ].reduce((l, spec) => openTab(l, spec), emptyLayout());
+    const mounted = await mountForInteraction(createElement(Harness, { initial }));
+    unmount = mounted.unmount;
+    const panel = (id: string) => mounted.host.querySelector(`#${tabPanelId(id)}`);
+    expect(panel("reviewers:b")?.firstChild).toBeTruthy();
+    expect(panel("terminal:a")).toBeTruthy();
+    expect(panel("terminal:a")?.firstChild).toBeNull();
+  });
 });

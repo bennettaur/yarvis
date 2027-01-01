@@ -1439,7 +1439,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     between the kill and the removal. A refresh, and a clone resumed after a
     restart, start under that lock too, and a removal reads the PR and checks
     it isn't being updated under it, so neither starts on a PR being removed.
-    `spawn_review_session` and `kill_review_session` time out after 5s
+    `spawn_review_session`, `kill_review_session` and `kill_review_shell` time out after 5s
     (`REVIEW_SESSION_TIMEOUT`), since
     removals wait on them; a spawn that timed out is ended, since it may
     still land, but one the core refused isn't, so a running session
@@ -1456,8 +1456,12 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   route or agent tool that starts it or types into it. The folder comes from
   the PR's row (`review_workspaces/shell.rs`), never the request. An attach
   never starts one, so a reconnect can't skip the warning. Its id isn't
-  attention addressable, so it gets no session tokens. Removal and archive
-  end it under `workspace_lock`, as they do Ask Claude.
+  attention addressable, so it gets no session tokens. A removal ends it under
+  `workspace_lock`. An archive ends it once the workspace is marked archiving,
+  which a start checks under that lock. Both, and the background jobs that
+  leave a checkout alone while one is open, see only this server's terminals,
+  not those of another instance sharing the database.
+
   The assistant's `start_claude_code_task` (`claude_tasks/`) is the one caller
   not pointed at a checkout: it runs in a fresh empty folder under
   `<workspacesRoot>/.claude-tasks/`, on a task the chat model wrote. Its

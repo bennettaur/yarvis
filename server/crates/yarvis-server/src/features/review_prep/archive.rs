@@ -314,13 +314,16 @@ async fn archive_one(
         return Ok(Some(false));
     }
     // Re-read under the prep lock: a stack layer prepared since the list was
-    // read joins this workspace, and isn't done.
+    // read joins this workspace, and isn't done. So might a terminal opened
+    // since, which the next run asks about.
+    let core = Core::new(state);
     let archived_now = while_no_prep_places(state, async {
         let fresh = get_review_workspace(db, id).await?;
         let same = fresh.as_ref().is_some_and(|f| {
             f.workspace.status == WORKSPACE_ACTIVE
                 && f.prs.len() == keys.len()
                 && f.prs.iter().all(|pr| keys.contains(&pr.ref_key))
+                && !f.prs.iter().any(|pr| core.review_shell_is_running(pr.id))
         });
         if !same {
             return Ok::<_, crate::features::review_workspaces::service::ReviewWorkspaceError>(

@@ -42,7 +42,7 @@ pub(crate) fn is_review_session(id: &str) -> bool {
 
 /// Refuses to start a shell with no launch line under a review session's id,
 /// as reattaching to an ended session would.
-pub(crate) fn refuse_plain_review_shell(
+pub(crate) fn refuse_plain_review_session(
     id: &str,
     initial_command: Option<&str>,
 ) -> Result<(), String> {
@@ -555,10 +555,10 @@ mod tests {
     #[test]
     fn refuses_a_plain_shell_under_a_review_id() {
         let review = review_session_id("ws1");
-        assert!(refuse_plain_review_shell(&review, None).is_err());
-        assert!(refuse_plain_review_shell(&review, Some("exec claude")).is_ok());
-        assert!(refuse_plain_review_shell("terminal-1", None).is_ok());
-        assert!(refuse_plain_review_shell("ws-claude:ws1", None).is_ok());
+        assert!(refuse_plain_review_session(&review, None).is_err());
+        assert!(refuse_plain_review_session(&review, Some("exec claude")).is_ok());
+        assert!(refuse_plain_review_session("terminal-1", None).is_ok());
+        assert!(refuse_plain_review_session("ws-claude:ws1", None).is_ok());
     }
 
     #[test]

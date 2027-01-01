@@ -52,9 +52,9 @@ use yarvis_server::features::review_workspaces::service::{
 };
 use yarvis_server::features::workspaces::State as WorkspacesState;
 use yarvis_server::pty::session::Size;
-use yarvis_server::pty::{PtyManager, PtyOptions};
 
 use crate::common::features::Api;
+use crate::common::pty::{open_review_terminal, use_plain_shell};
 use fixture::{TestRemote, sh, write};
 
 /// Apart from the rest, since the suites that include the fixture file on their own don't use them.
@@ -1240,42 +1240,10 @@ async fn removes_a_prs_worktree_and_keeps_the_clone() {
     assert!(env.root().join(".review-repos/github/o/r/.git").exists());
 }
 
-/// Runs terminals on `/bin/sh`, so no test reads the developer's own shell setup.
-fn use_plain_shell(env: &mut Env) {
-    let state = &mut env.api.state;
-    state.pty = PtyManager::new(
-        state.settings.clone(),
-        state.secrets.clone(),
-        state.events.clone(),
-        state.config.ssh_agent.clone(),
-        state.pty.session_access().clone(),
-        PtyOptions {
-            shell: Some("/bin/sh".into()),
-            ..PtyOptions::default()
-        },
-    );
-}
-
-async fn open_terminal(env: &Env, token: &str, args: Value) -> StatusCode {
-    let request = Request::builder()
-        .method("POST")
-        .uri("/api/core/pty_start_review_shell")
-        .header("host", "localhost")
-        .header("authorization", format!("Bearer {token}"))
-        .header("content-type", "application/json")
-        .body(Body::from(args.to_string()))
-        .unwrap();
-    yarvis_server::app(env.api.state.clone())
-        .oneshot(request)
-        .await
-        .unwrap()
-        .status()
-}
-
 #[tokio::test]
 async fn opens_the_users_terminal_in_the_recorded_checkout_before_setup_is_answered() {
     let mut env = Env::new().await;
-    use_plain_shell(&mut env);
+    use_plain_shell(&mut env.api.state);
     env.set_setup_script(Some("true"));
     let (ws, pr, worktree) = env.ready_workspace(github_json(1)).await;
     let id = format!("review-shell:{pr}");
@@ -1283,14 +1251,14 @@ async fn opens_the_users_terminal_in_the_recorded_checkout_before_setup_is_answe
 
     let chat = env.api.token_with(&[Scope::Read, Scope::Chat]).await;
     assert_eq!(
-        open_terminal(&env, &chat, args.clone()).await,
+        open_review_terminal(&env.api.state, &chat, args.clone()).await,
         StatusCode::FORBIDDEN
     );
     assert!(!env.api.state.pty.exists(&id));
 
     let terminal = env.api.token_with(&[Scope::Terminal]).await;
     assert_eq!(
-        open_terminal(&env, &terminal, args.clone()).await,
+        open_review_terminal(&env.api.state, &terminal, args.clone()).await,
         StatusCode::NO_CONTENT
     );
     let real = std::fs::canonicalize(&worktree).unwrap();
@@ -1316,28 +1284,43 @@ async fn opens_the_users_terminal_in_the_recorded_checkout_before_setup_is_answe
 
     // Opening it again keeps the shell that is running.
     assert_eq!(
-        open_terminal(&env, &terminal, args).await,
+        open_review_terminal(&env.api.state, &terminal, args.clone()).await,
         StatusCode::NO_CONTENT
     );
     let again = env.api.state.pty.attach_or_spawn(&id, size, None).unwrap();
     assert!(Arc::ptr_eq(&shell, &again));
+
+    // Once it has ended, only opening it starts another.
+    shell.write(None, b"exit\n".to_vec()).await.unwrap();
+    env.until("the shell to end", || async {
+        !env.api.state.pty.exists(&id)
+    })
+    .await;
+    assert!(env.api.state.pty.attach_or_spawn(&id, size, None).is_err());
+    assert_eq!(
+        open_review_terminal(&env.api.state, &terminal, args).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(env.api.state.pty.exists(&id));
     env.api.state.pty.kill_all();
 }
 
 #[tokio::test]
 async fn refuses_a_terminal_without_a_checkout_of_this_workspaces_own() {
     let mut env = Env::new().await;
-    use_plain_shell(&mut env);
+    use_plain_shell(&mut env.api.state);
     let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
     let open = async |ws: &str| {
         let args = json!({ "workspaceId": ws, "prId": pr });
-        open_terminal(&env, &env.api.token, args).await
+        open_review_terminal(&env.api.state, &env.api.token, args).await
     };
 
     assert_eq!(
         open(&Uuid::new_v4().to_string()).await,
         StatusCode::NOT_FOUND
     );
+    let (other_ws, _) = env.start_workspace(vec![github_json(2)]).await;
+    assert_eq!(open(&other_ws).await, StatusCode::NOT_FOUND);
     env.sql(
         "UPDATE review_workspace_prs SET worktree_status = 'checking-out' WHERE id = $1",
         &pr,
@@ -1357,7 +1340,7 @@ async fn refuses_a_terminal_without_a_checkout_of_this_workspaces_own() {
 #[tokio::test]
 async fn removing_a_pr_or_archiving_ends_the_terminal_in_its_checkout() {
     let mut env = Env::new().await;
-    use_plain_shell(&mut env);
+    use_plain_shell(&mut env.api.state);
     let (ws, ids) = env
         .start_workspace(vec![github_json(1), github_json(2)])
         .await;
@@ -1367,7 +1350,7 @@ async fn removing_a_pr_or_archiving_ends_the_terminal_in_its_checkout() {
     let args = |pr: &str| json!({ "workspaceId": ws, "prId": pr });
     for pr in &ids {
         assert_eq!(
-            open_terminal(&env, &env.api.token, args(pr)).await,
+            open_review_terminal(&env.api.state, &env.api.token, args(pr)).await,
             StatusCode::NO_CONTENT
         );
     }
@@ -1387,7 +1370,7 @@ async fn removing_a_pr_or_archiving_ends_the_terminal_in_its_checkout() {
     .await;
     assert!(!runs(&ids[1]));
     assert_eq!(
-        open_terminal(&env, &env.api.token, args(&ids[1])).await,
+        open_review_terminal(&env.api.state, &env.api.token, args(&ids[1])).await,
         StatusCode::CONFLICT
     );
 }
@@ -2042,6 +2025,36 @@ async fn doesnt_start_a_session_while_a_prs_removal_is_under_way() {
     assert_eq!(started.0, StatusCode::CONFLICT);
     assert!(env.spawned().is_empty());
     assert!(!worktree.exists());
+}
+
+#[tokio::test]
+async fn doesnt_open_a_terminal_while_a_prs_removal_is_under_way() {
+    let mut env = Env::new().await;
+    use_plain_shell(&mut env.api.state);
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    let gate = Gate::new();
+    *env.knobs.end_gate.lock().unwrap() = Some(gate.clone());
+    let pr_path = format!("/{ws}/prs/{pr}");
+    let removal = env.call("DELETE", &pr_path, None);
+    let rest = async {
+        env.until("the removal to end the session", || async {
+            env.ended().len() == 1
+        })
+        .await;
+        // Without the lock this would read the PR, not yet deleted, and open.
+        let args = json!({ "workspaceId": ws, "prId": pr });
+        let opening = open_review_terminal(&env.api.state, &env.api.token, args);
+        let open = async {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            gate.open();
+        };
+        let (opened, ()) = tokio::join!(opening, open);
+        opened
+    };
+    let ((removed, _), opened) = tokio::join!(removal, rest);
+    assert_eq!(removed, StatusCode::OK);
+    assert_eq!(opened, StatusCode::NOT_FOUND);
+    assert!(env.api.state.pty.list().is_empty());
 }
 
 #[tokio::test]

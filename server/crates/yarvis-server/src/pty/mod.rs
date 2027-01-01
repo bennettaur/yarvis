@@ -56,7 +56,7 @@ pub use review::review_session_id;
 pub(crate) use review::review_shell_id;
 use review::{
     REVIEW_PROMPT_FILE, REVIEW_SESSION_GUARDRAIL, REVIEW_SESSION_REPO_CONFIG_NOTE,
-    REVIEW_SETTINGS_FILE, check_review_spawn, exec_claude_program, refuse_plain_review_shell,
+    REVIEW_SETTINGS_FILE, check_review_spawn, exec_claude_program, refuse_plain_review_session,
     review_files_dir, review_launch_command, review_settings_with_dirs, write_review_file,
 };
 use session::{Limits, Session, Size, Start, lock};
@@ -765,7 +765,7 @@ impl PtyManager {
         // Moved out so the shell's on-exit hook can own it; `spawn_session`
         // only borrows the spec.
         let listeners = spec.listeners.take();
-        refuse_plain_review_shell(id, spec.initial_command.as_deref())?;
+        refuse_plain_review_session(id, spec.initial_command.as_deref())?;
         if id.starts_with(tmux::TEAMMATE_PREFIX) {
             return Err("a teammate's terminal can't be started from here".into());
         }

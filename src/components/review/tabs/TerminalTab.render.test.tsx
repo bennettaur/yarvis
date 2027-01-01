@@ -27,6 +27,7 @@ const ctxFor = (p: ReviewWorkspacePr): TabContext => ({
 let live: boolean;
 let existsFails: boolean;
 let startFails: boolean;
+let attachFails: boolean;
 let starts: unknown[][];
 let attached: unknown[][];
 let exit: (() => void) | null;
@@ -53,6 +54,7 @@ beforeEach(() => {
   live = false;
   existsFails = false;
   startFails = false;
+  attachFails = false;
   starts = [];
   attached = [];
   exit = null;
@@ -68,6 +70,7 @@ beforeEach(() => {
     },
     attachPty: async (id, _cols, _rows, cwd) => {
       attached.push([id, cwd]);
+      if (attachFails) throw new Error("this pull request's terminal has ended");
       return { scrollback: [], endOffset: 0 };
     },
     resizePty: async () => {},
@@ -135,6 +138,15 @@ describe("TerminalTab", () => {
     expect(shown()).toContain("Open terminal");
     expect(starts).toEqual([]);
   });
+
+  it("warns again when the shell ends before the terminal attaches", async () => {
+    live = true;
+    attachFails = true;
+    await mountTab();
+    await waitFor(() => shown().includes("has ended"), "the refused attach");
+    live = false;
+    await waitFor(() => shown().includes("Open terminal"), "the warning", 6_000);
+  }, 10_000);
 
   it("says why the shell couldn't open, and keeps the warning", async () => {
     startFails = true;

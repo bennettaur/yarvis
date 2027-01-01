@@ -1,11 +1,9 @@
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::StatusCode;
 use chrono::Utc;
 use serde_json::{Value, json};
-use tower::ServiceExt;
 use uuid::Uuid;
 use yarvis_server::features::attention::raise::{RaisableKind, RaiseAttention, raise_attention};
 use yarvis_server::features::attention::service::{
@@ -19,6 +17,7 @@ use yarvis_server::features::review_workspaces::service::{
 };
 
 use super::{PrepEnv, github};
+use crate::common::pty::{open_review_terminal, use_plain_shell};
 
 async fn upkeep(env: &PrepEnv) -> UpkeepResult {
     run_review_prep_upkeep(&env.api.state, &env.deps(), Utc::now())
@@ -273,26 +272,17 @@ async fn asks_instead_when_a_checkout_has_commits_that_arent_on_the_pr() {
 
 #[tokio::test]
 async fn asks_instead_while_the_user_has_a_terminal_open_in_a_checkout() {
-    let env = PrepEnv::new().await;
+    let mut env = PrepEnv::new().await;
+    use_plain_shell(&mut env.api.state);
     let (ws, prs) = workspace(&env, &[github(1)], "user", true).await;
     *env.review.git_status.lock().unwrap() = Some(String::new());
     *env.review.git_head.lock().unwrap() = Some(format!("{HEAD_SHA}\n"));
     set_merged_or_closed(&env, &[github(1)]);
-    let request = Request::builder()
-        .method("POST")
-        .uri("/api/core/pty_start_review_shell")
-        .header("host", "localhost")
-        .header("authorization", format!("Bearer {}", env.api.token))
-        .header("content-type", "application/json")
-        .body(Body::from(
-            json!({ "workspaceId": ws, "prId": prs[0] }).to_string(),
-        ))
-        .unwrap();
-    let response = yarvis_server::app(env.api.state.clone())
-        .oneshot(request)
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let args = json!({ "workspaceId": ws, "prId": prs[0] });
+    assert_eq!(
+        open_review_terminal(&env.api.state, &env.api.token, args).await,
+        StatusCode::NO_CONTENT
+    );
 
     assert_eq!(upkeep(&env).await.asked, [ws]);
     assert_eq!(status_of(&env, ws).await, "active");

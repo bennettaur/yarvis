@@ -1,12 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type DisplayError, formatError } from "../../../lib/errors";
+import { pollWhileVisible } from "../../../lib/pollWhileVisible";
 import { refDisplayRepo, refNumber } from "../../../lib/pr/ref";
 import { ptyExists, startReviewShell } from "../../../lib/pty";
 import { reviewShellSessionId } from "../../../lib/reviewWorkspaces/api";
 import ErrorNotice from "../../ErrorNotice";
 import LoadingIndicator from "../../LoadingIndicator";
 import TerminalPanel from "../../TerminalPanel";
+import { isTextEntry } from "../reviewShortcuts";
 import type { TabContext } from "./types";
+
+/** As often as the workspace session tab checks its session. */
+const LIVENESS_POLL_MS = 4000;
 
 type ShellState =
   | { kind: "checking" }
@@ -25,6 +30,7 @@ export default function TerminalTab({ ctx }: { ctx: TabContext }) {
   const sessionId = reviewShellSessionId(pr.id);
   const checkoutReady = pr.status === "ready" && pr.worktreeStatus === "ready" && !!pr.headSha;
   const [shell, setShell] = useState<ShellState>({ kind: "checking" });
+  const [terminalKey, setTerminalKey] = useState(0);
   const [opening, setOpening] = useState(false);
   const [openError, setOpenError] = useState<DisplayError | null>(null);
   // Only the latest check may set the state, so a slow one can't undo an open.
@@ -33,20 +39,33 @@ export default function TerminalTab({ ctx }: { ctx: TabContext }) {
   const check = useCallback(async () => {
     const mine = ++attempt.current;
     let next: ShellState;
+    let running: boolean | null = null;
     try {
-      next = { kind: (await ptyExists(sessionId)) ? "live" : "closed" };
+      running = await ptyExists(sessionId);
+      next = { kind: running ? "live" : "closed" };
     } catch (e) {
       next = { kind: "failed", error: formatError(e) };
     }
-    if (mine === attempt.current) setShell(next);
+    if (mine !== attempt.current) return;
+    // Not knowing whether it runs says nothing about a shell already on screen.
+    setShell((s) => (running === null && s.kind === "live" ? s : next));
   }, [sessionId]);
 
   useEffect(() => {
-    void check();
+    const stop = pollWhileVisible(check, LIVENESS_POLL_MS);
     return () => {
+      stop();
       attempt.current++;
     };
   }, [check]);
+
+  // A terminal whose shell ended never attaches again, so the next shell needs
+  // a new one. A check sent before the end can't bring the old one back.
+  const ended = () => {
+    attempt.current++;
+    setShell({ kind: "closed" });
+    setTerminalKey((k) => k + 1);
+  };
 
   const open = async () => {
     setOpening(true);
@@ -95,9 +114,13 @@ export default function TerminalTab({ ctx }: { ctx: TabContext }) {
         </p>
         <div className="min-h-0 flex-1">
           <TerminalPanel
+            key={terminalKey}
             sessionId={sessionId}
             embedded
-            onExit={() => setShell({ kind: "closed" })}
+            onExit={ended}
+            // The poll can bring the shell up while the reader writes a comment,
+            // whose next keys would then go to it.
+            takesFocus={!isTextEntry(document.activeElement)}
           />
         </div>
       </div>

@@ -6,7 +6,8 @@ import YarvisClient
 /// Nothing confines it and the checkout is the PR author's code, so the tab
 /// warns and opens one only on a click. It follows the shell only while its
 /// tab is on screen, since the attached client that typed last sets the
-/// terminal's size for everyone.
+/// terminal's size for everyone. It follows as `ReviewSessionModel` does; keep
+/// the two in step.
 @MainActor @Observable
 final class ReviewTerminalModel: ReviewTabModel {
     private let client: YarvisClient

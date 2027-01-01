@@ -29,7 +29,7 @@ afterEach(() => unmount());
 afterAll(resetSidecarApi);
 
 describe("ReviewNav", () => {
-  it("opens the verification checklist and the flow diagram from the PR's items", async () => {
+  it("opens the verification checklist, the flow diagram and the terminal from the PR's items", async () => {
     // The reads this test isn't about (the last review, the stack) get nothing.
     stubSidecarApi({
       sidecarFetch: async () => Response.json({ error: "not served here" }, { status: 404 }),
@@ -54,9 +54,11 @@ describe("ReviewNav", () => {
       [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === label);
     item("Verification")?.click();
     item("Flow diagram")?.click();
+    item("Terminal")?.click();
     expect(opened).toEqual([
       { kind: "verification", prId: "pr1" },
       { kind: "diagram", prId: "pr1" },
+      { kind: "terminal", prId: "pr1" },
     ]);
   });
 
