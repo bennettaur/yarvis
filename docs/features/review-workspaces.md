@@ -441,9 +441,10 @@ and the dialog shows the new text.
 The comment says that AI wrote it and which commit it covers, and whether the
 PR has newer commits. It also says when a result covers only part of the
 change or an older description. Known kinds of secret are removed, `@`
-mentions and HTML are broken, and the commands' output is left out. That can
-miss a secret, so read the text before you post: anyone who can see the PR can
-read it. On GitHub it is a comment on the
+mentions, links and HTML are broken, and the commands' output is left out. That
+can miss a secret, so read the text before you post: anyone who can see the PR
+can read it. The dialog warns you when the claim ledger quotes linked tickets,
+which those readers may not be able to open. On GitHub it is a comment on the
 conversation, and on Azure DevOps a comment thread on the PR. The assistant
 can't post one.
 

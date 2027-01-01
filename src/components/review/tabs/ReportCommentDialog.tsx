@@ -43,6 +43,7 @@ export default function ReportCommentDialog({
   // False while the preview on screen isn't the picked parts' current one.
   const [fresh, setFresh] = useState(false);
   const [reads, setReads] = useState(0);
+  const [unread, setUnread] = useState(false);
   const [state, setState] = useState<"idle" | "posting" | "posted">("idle");
   const [error, setError] = useState<string | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
@@ -64,17 +65,24 @@ export default function ReportCommentDialog({
   useEffect(() => {
     let live = true;
     setFresh(false);
+    setUnread(false);
     previewReportComment(workspaceId, prId, picked)
       .then((next) => {
         if (!live) return;
         setPreview(next);
         setFresh(true);
       })
-      .catch((e) => live && setError(messageOf(e)));
+      .catch((e) => {
+        if (!live) return;
+        setError(messageOf(e));
+        setUnread(true);
+      });
     return () => {
       live = false;
     };
   }, [workspaceId, prId, picked, reads]);
+
+  const reload = () => setReads((n) => n + 1);
 
   const toggle = (part: ReportCommentPart) => {
     setError(null);
@@ -88,13 +96,13 @@ export default function ReportCommentDialog({
     try {
       await postReportComment(workspaceId, prId, picked, preview.body);
       setState("posted");
-      // So the PR's comments show it.
-      invalidate(prDetailKey(prRef));
     } catch (e) {
       setError(postFailure(e));
       setState("idle");
-      if (e instanceof SidecarError && e.status === 409) setReads((n) => n + 1);
+      if (e instanceof SidecarError && e.status === 409) reload();
     }
+    // Shows the comment on the PR, also when it went up despite an error.
+    invalidate(prDetailKey(prRef));
   };
 
   const posted = state === "posted";
@@ -139,7 +147,7 @@ export default function ReportCommentDialog({
         )}
         {preview?.notice && <p className="text-xs text-amber-300">{preview.notice}</p>}
 
-        {preview?.body && picked.length > 0 && (
+        {preview?.body && picked.length > 0 && !unread && (
           <div className="min-h-0">
             <div className="mb-1 text-xs uppercase tracking-wide text-zinc-500">
               The comment, exactly as it will post
@@ -162,6 +170,18 @@ export default function ReportCommentDialog({
         )}
 
         <div className="flex justify-end gap-2">
+          {unread && (
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                reload();
+              }}
+              className={BUTTON}
+            >
+              Try again
+            </button>
+          )}
           <button type="button" onClick={onClose} disabled={busy} className={BUTTON}>
             {posted ? "Close" : "Cancel"}
           </button>

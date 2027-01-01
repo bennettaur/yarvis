@@ -16,6 +16,7 @@ let sent: unknown[] = [];
 let closed = 0;
 let preview: (parts: string) => Partial<ReportCommentPreview>;
 let answer: () => Response;
+let previewing: () => Promise<Response | undefined>;
 let unmount = () => {};
 
 beforeEach(() => {
@@ -23,6 +24,7 @@ beforeEach(() => {
   closed = 0;
   preview = (parts) => ({ body: parts && `text of ${parts}` });
   answer = () => Response.json({ ok: true }, { status: 201 });
+  previewing = async () => undefined;
   stubSidecarApi({
     sidecarFetch: async (path: string, init?: RequestInit) => {
       expect(path).toStartWith("/api/review-workspaces/ws/prs/pr1/report-comment");
@@ -31,6 +33,8 @@ beforeEach(() => {
         return answer();
       }
       const parts = new URL(path, "http://x").searchParams.get("parts") ?? "";
+      const instead = await previewing();
+      if (instead) return instead;
       return Response.json({ available, body: "", ...preview(parts) });
     },
   });
@@ -107,6 +111,35 @@ describe("ReportCommentDialog", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain(
       "The comment may have been posted. Check the pull request before posting again",
     );
+  });
+
+  it("can't post the last text while the newly picked parts are being read", async () => {
+    const { host, boxes, button } = await mount();
+    boxes()[0]?.click();
+    await waitFor(() => button("Post comment")?.disabled === false, "the preview");
+    let read = (_: undefined) => {};
+    previewing = () => new Promise((resolve) => (read = resolve));
+    boxes()[1]?.click();
+    await waitFor(() => button("Post comment")?.disabled === true, "the button to turn off");
+    read(undefined);
+    await waitFor(() => button("Post comment")?.disabled === false, "the new preview");
+    expect(host.querySelector("pre")?.textContent).toBe("text of summary,claims");
+  });
+
+  it("reads the comment again after a failure, which leaves no old text up", async () => {
+    const { host, boxes, button } = await mount();
+    boxes()[0]?.click();
+    await waitFor(() => button("Post comment")?.disabled === false, "the preview");
+    previewing = async () => Response.json({ error: "Still being fetched." }, { status: 409 });
+    boxes()[1]?.click();
+    await waitFor(() => button("Try again") !== undefined, "the failure");
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("Still being fetched.");
+    expect(host.querySelector("pre")).toBeNull();
+    previewing = async () => undefined;
+    button("Try again")?.click();
+    await waitFor(() => button("Post comment")?.disabled === false, "the new preview");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(button("Try again")).toBeUndefined();
   });
 
   it("won't post a comment the server says is a problem", async () => {

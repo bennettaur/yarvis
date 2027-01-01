@@ -12,7 +12,9 @@ struct ReviewReportCommentSheet: View {
     @State private var preview: ReportCommentPreview?
     /// The parts `preview` was made for; nil while it is out of date.
     @State private var shownParts: [String]?
+    /// Raised to read the same parts again.
     @State private var reads = 0
+    @State private var unread = false
     @State private var error: String?
     @State private var busy = false
     @State private var posted = false
@@ -29,6 +31,7 @@ struct ReviewReportCommentSheet: View {
             if posted { Text("Posted to PR").font(.caption).foregroundStyle(.green) }
             HStack {
                 Spacer()
+                if unread { Button("Try again") { error = nil; reads += 1 } }
                 Button(posted ? "Close" : "Cancel") { dismiss() }.disabled(busy).keyboardShortcut(.cancelAction)
                 if !posted {
                     Button(busy ? "Posting…" : "Post comment") { post() }
@@ -55,7 +58,7 @@ struct ReviewReportCommentSheet: View {
             .disabled(busy || posted)
         }
         if let notice = preview.notice { warning(notice) }
-        if !preview.body.isEmpty, !picked.isEmpty {
+        if !preview.body.isEmpty, !picked.isEmpty, !unread {
             Text("THE COMMENT, EXACTLY AS IT WILL POST").font(.caption2).foregroundStyle(.secondary)
             ScrollView {
                 // Verbatim, so its Markdown shows as it is sent.
@@ -83,6 +86,7 @@ struct ReviewReportCommentSheet: View {
 
     private func load() async {
         shownParts = nil
+        unread = false
         let parts = picked
         do {
             let next = try await client.previewReportComment(workspaceId: pr.workspaceId, prId: pr.prId, parts: parts)
@@ -90,7 +94,9 @@ struct ReviewReportCommentSheet: View {
             preview = next
             shownParts = parts
         } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            self.error = error.localizedDescription
+            unread = true
         }
     }
 
@@ -103,12 +109,12 @@ struct ReviewReportCommentSheet: View {
                 try await client.postReportComment(workspaceId: pr.workspaceId, prId: pr.prId, parts: picked,
                                                    shown: preview.body)
                 posted = true
-                // So the PR's comments show it.
-                pr.loadDetail(force: true)
             } catch {
                 self.error = reportCommentFailure(error)
                 if case YarvisError.http(status: 409, _, _) = error { reads += 1 }
             }
+            // Shows the comment on the PR, also when it went up despite an error.
+            pr.loadDetail(force: true)
             busy = false
         }
     }

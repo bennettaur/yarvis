@@ -30,13 +30,13 @@ use yarvis_server::features::core::{CoreError, SpawnReviewSession};
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::pr::review_marks::{
     ProviderMarkSync, ReviewMarkInput, ReviewMarkProvider, ReviewMarkSource, latest_review_mark,
-    record_review_mark, store_provider_marks,
+    record_review_mark, review_mark_provider, store_provider_marks,
 };
 use yarvis_server::features::pr::types::{CommitsSince, PrRef, ViewerReview};
 use yarvis_server::features::review_workspaces::State as ReviewState;
 use yarvis_server::features::review_workspaces::claude_session::ReviewClaudeDeps;
 use yarvis_server::features::review_workspaces::drafts::{
-    DraftInput, DraftPostResult, DraftPoster, OutgoingReview, sync_review_drafts,
+    CommentError, DraftInput, DraftPostResult, DraftPoster, OutgoingReview, sync_review_drafts,
 };
 use yarvis_server::features::review_workspaces::git::{
     GitCredentials, ReviewGit, ReviewGitOptions, review_git,
@@ -260,12 +260,12 @@ struct FakePoster {
     /// How many drafts reach the provider before it fails; all when `None`.
     fail_after: Mutex<Option<usize>>,
     comments: Mutex<Vec<(PrRef, String)>>,
-    comment_error: Mutex<Option<String>>,
+    comment_error: Mutex<Option<CommentError>>,
 }
 
 #[async_trait]
 impl DraftPoster for FakePoster {
-    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), String> {
+    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), CommentError> {
         if let Some(error) = self.comment_error.lock().unwrap().clone() {
             return Err(error);
         }
@@ -2667,6 +2667,10 @@ async fn refuses_a_summary_on_azure_which_has_no_review_to_post_it_in() {
 struct AzureThreads {
     /// The body of each comment thread sent.
     sent: Mutex<Vec<Value>>,
+    /// Where each of those went.
+    sent_to: Mutex<Vec<String>>,
+    /// The commit the PR's branch is at.
+    tip: Mutex<Option<&'static str>>,
     /// The file whose comment Azure fails on, with a 500.
     broken: Mutex<Option<&'static str>>,
 }
@@ -2699,7 +2703,21 @@ impl Transport for AzureThreads {
                 200
             };
             self.sent.lock().unwrap().push(thread);
+            self.sent_to.lock().unwrap().push(path.to_string());
             (status, json!({}))
+        } else if path.ends_with("/pullRequests/4") {
+            let merged = |sha: &str| json!({ "commitId": sha });
+            let pr = json!({
+                "pullRequestId": 4, "status": "active", "sourceRefName": "refs/heads/fix",
+                "lastMergeSourceCommit": merged(HEAD_A), "lastMergeTargetCommit": merged(HEAD_B),
+            });
+            (200, pr)
+        } else if path.ends_with("/refs") {
+            let tip = self.tip.lock().unwrap().unwrap_or(HEAD_A);
+            (
+                200,
+                json!({ "value": [{ "name": "refs/heads/fix", "objectId": tip }] }),
+            )
         } else {
             (404, json!({}))
         };

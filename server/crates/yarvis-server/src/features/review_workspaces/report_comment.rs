@@ -11,7 +11,8 @@ use yarvis_llm::error::redact_secrets;
 
 use super::checklist::{ChecklistItem, VerificationChecklist, verification_checklist};
 use super::drafts::{
-    DraftPoster, MAX_DRAFT_BODY_CHARS, collapse_whitespace, quote_unmentioned, unmention,
+    CommentError, DraftPoster, MAX_DRAFT_BODY_CHARS, collapse_whitespace, quote_unmentioned,
+    unmention,
 };
 use super::kickoff::KickoffDeps;
 use super::repo_commands::{CommandStatus, RepoCommandResult};
@@ -66,7 +67,8 @@ pub struct ReportCommentPreview {
     pub available: Vec<AvailablePart>,
     /// The comment exactly as it would post; empty until a part is picked.
     pub body: String,
-    /// What to tell the user about the PR's newer commits.
+    /// What to know before posting: the PR's newer commits, and tickets the
+    /// comment quotes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
     /// Why the comment can't be posted as it is.
@@ -120,11 +122,13 @@ fn cleaned(value: &Value) -> Value {
 
 /// Breaks what the model's text could do to the rest of the comment or to
 /// other people: mentions (Azure writes one as `@<id>`, and `&#64;` renders as
-/// an `@`), HTML, which a quote doesn't contain and which could hide or forge
-/// the parts after it, and link definitions, which apply to the whole comment.
+/// an `@`), HTML, which still works inside a quote and could hide or forge the
+/// parts after it, link definitions, which apply to the whole comment, and
+/// images and links, which can load or disguise an address the PR's author chose.
 fn defused(body: &str) -> String {
     let body = unmention(body)
         .replace("@<", "@\u{200b}<")
+        .replace("](", "]\u{200b}(")
         .replace("]:", "]\u{200b}:");
     let mut out = String::with_capacity(body.len());
     let mut chars = body.chars().peekable();
@@ -206,6 +210,23 @@ fn summary_section(report: &Value) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
+/// How many of the PR's claims got no check, which the ledger counts even at 0.
+fn claims_not_checked(claims: &Value) -> u64 {
+    claims
+        .get("claimsNotMatched")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// The linked tickets whose text the claim ledger quotes.
+fn quoted_tickets(claims: &Value) -> BTreeSet<&str> {
+    list(claims, "items")
+        .iter()
+        .map(|c| text(c, "source"))
+        .filter(|source| !matches!(*source, "" | "title" | "description"))
+        .collect()
+}
+
 fn claims_section(report: &Value) -> Option<String> {
     let claims = report.get("claims")?;
     let mut parts = Vec::new();
@@ -247,16 +268,28 @@ fn claims_section(report: &Value) -> Option<String> {
     }
     let unclaimed: Vec<String> = list(claims, "unclaimed")
         .iter()
-        .map(|u| entry(text(u, "behaviour"), &place(u), &[]))
+        .map(|u| {
+            let minor = if u["minor"] == true { "[minor] " } else { "" };
+            entry(&format!("{minor}{}", text(u, "behaviour")), &place(u), &[])
+        })
         .collect();
     if !unclaimed.is_empty() {
         // With claims left unmatched, one of them may cover it.
-        let heading = if claims.get("claimsNotMatched").is_some() {
+        let heading = if claims_not_checked(claims) > 0 {
             "No listed claim covers this"
         } else {
             "Not in the description"
         };
         parts.push(format!("{heading}:\n\n{}", unclaimed.join("\n")));
+    }
+    let notes: Vec<String> = ["ticketNotes", "blindNotes"]
+        .iter()
+        .flat_map(|key| list(claims, key))
+        .filter_map(Value::as_str)
+        .map(|note| format!("- {}", title(note)))
+        .collect();
+    if !notes.is_empty() {
+        parts.push(format!("Not covered:\n\n{}", notes.join("\n")));
     }
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
@@ -268,10 +301,15 @@ fn outcome(report: &Value, item: &ChecklistItem) -> String {
         ReportSection::Claims => {
             let claims = list(answer, "items");
             let verified = claims.iter().filter(|c| text(c, "status") == "verified");
-            match claims.len() {
+            let mut out = match claims.len() {
                 0 => "No claims".to_string(),
                 total => format!("{} of {total} claims verified", verified.count()),
+            };
+            let unchecked = claims_not_checked(answer);
+            if unchecked > 0 {
+                out.push_str(&format!(", {unchecked} not checked"));
             }
+            out
         }
         ReportSection::Risk => format!("Risk: {}", text(answer, "level")),
         section if CHECK_SECTIONS.contains(&section) => check_outcome(answer),
@@ -413,6 +451,7 @@ fn caveats(section: ReportSection, items: &[ChecklistItem]) -> Vec<&'static str>
 
 fn sections(report: &Report, items: &[ChecklistItem], head: &str) -> Vec<Section> {
     let report = cleaned(&Value::Object(report.clone()));
+    // `None` is every section.
     let commits = |of: Option<ReportSection>| {
         items
             .iter()
@@ -423,28 +462,17 @@ fn sections(report: &Report, items: &[ChecklistItem], head: &str) -> Vec<Section
     PARTS
         .into_iter()
         .filter_map(|part| {
-            let (text, commits) = match part {
-                CommentPart::Summary => (
-                    summary_section(&report)?,
-                    commits(Some(ReportSection::Summary)),
-                ),
-                CommentPart::Runs => (runs_section(&report, items, head)?, commits(None)),
-                CommentPart::Claims => (
-                    claims_section(&report)?,
-                    commits(Some(ReportSection::Claims)),
-                ),
-            };
-            let caveats = match part {
-                CommentPart::Summary => caveats(ReportSection::Summary, items),
-                CommentPart::Claims => caveats(ReportSection::Claims, items),
-                // Said on each row.
-                CommentPart::Runs => Vec::new(),
+            let (text, of) = match part {
+                CommentPart::Summary => (summary_section(&report)?, Some(ReportSection::Summary)),
+                CommentPart::Runs => (runs_section(&report, items, head)?, None),
+                CommentPart::Claims => (claims_section(&report)?, Some(ReportSection::Claims)),
             };
             Some(Section {
                 part,
                 text,
-                commits,
-                caveats,
+                commits: commits(of),
+                // The runs say theirs on each row.
+                caveats: of.map_or_else(Vec::new, |section| caveats(section, items)),
             })
         })
         .collect()
@@ -452,7 +480,7 @@ fn sections(report: &Report, items: &[ChecklistItem], head: &str) -> Vec<Section
 
 /// The comment with the picked sections. It opens with where it came from and
 /// which commit it covers, so nothing in the model's text comes before that.
-fn comment_body(picked: &[&Section], now: &str) -> String {
+fn comment_body(picked: &[&Section], pr_head: &str) -> String {
     let labels: Vec<String> = picked
         .iter()
         .map(|s| s.part.label().to_lowercase())
@@ -464,12 +492,12 @@ fn comment_body(picked: &[&Section], now: &str) -> String {
         Some(_) if several => "Its parts cover different commits, named with each.".to_string(),
         Some(sha) => format!("It covers commit {}.", code(short(sha))),
     };
-    if commits.iter().any(|sha| *sha != now) {
-        let now = code(short(now));
+    if commits.iter().any(|sha| *sha != pr_head) {
+        let shown_head = code(short(pr_head));
         intro.push_str(&if several {
-            format!(" The pull request's head is now {now}, and results from other commits don't cover what changed since.")
+            format!(" The pull request's head is now {shown_head}, and results from other commits don't cover what changed since.")
         } else {
-            format!(" The pull request has changed since: its head is now {now}, which this doesn't cover.")
+            format!(" The pull request has changed since: its head is now {shown_head}, which this doesn't cover.")
         });
     }
     let mut out = vec![format!(
@@ -515,15 +543,27 @@ fn preview(
         // The workspace's head is the newest known when the PR's can't be read.
         comment_body(&picked, pr_head.unwrap_or(head))
     };
-    let notice = match pr_head {
+    let moved_on = match pr_head {
         None => Some("Couldn't check whether the PR has newer commits.".to_string()),
-        Some(now) if now != head => Some(format!(
+        Some(pr_head) if pr_head != head => Some(format!(
             "The PR has changed since this workspace fetched it: its head is now {}. \
              Refresh it and run the checks again to cover that, or post this as it is.",
-            short(now)
+            short(pr_head)
         )),
         Some(_) => None,
     };
+    let claims = checklist.report.as_ref().and_then(|r| r.get("claims"));
+    let tickets = claims
+        .filter(|_| picked.iter().any(|s| s.part == CommentPart::Claims))
+        .map(quoted_tickets)
+        .filter(|tickets| !tickets.is_empty())
+        .map(|tickets| {
+            format!(
+                "The claim ledger quotes tickets that the PR's readers may not be able to see: {}.",
+                Vec::from_iter(tickets).join(", ")
+            )
+        });
+    let notice: Vec<String> = [moved_on, tickets].into_iter().flatten().collect();
     Ok(ReportCommentPreview {
         available: sections
             .iter()
@@ -535,7 +575,7 @@ fn preview(
         problem: (body.chars().count() > MAX_DRAFT_BODY_CHARS)
             .then_some("This is too long for one comment. Leave a part out."),
         body,
-        notice,
+        notice: (!notice.is_empty()).then(|| notice.join(" ")),
     })
 }
 
@@ -599,7 +639,7 @@ pub async fn post_report_comment(
     deps: &KickoffDeps,
     poster: &dyn DraftPoster,
     request: &PostReportComment,
-) -> ReviewResult<Result<(), String>> {
+) -> ReviewResult<Result<(), CommentError>> {
     let (pr_ref, preview) = build_preview(state, workspace_id, pr_id, deps, &request.parts).await?;
     if preview.body.is_empty() {
         return Err(ReviewWorkspaceError::bad_request(
@@ -616,7 +656,10 @@ pub async fn post_report_comment(
         return Err(ReviewWorkspaceError::bad_request(problem));
     }
     if let Err(e) = poster.comment(&pr_ref, &preview.body).await {
-        return Ok(Err(redact_secrets(&e)));
+        return Ok(Err(match e {
+            CommentError::NotPosted(e) => CommentError::NotPosted(redact_secrets(&e)),
+            CommentError::MayBePosted(e) => CommentError::MayBePosted(redact_secrets(&e)),
+        }));
     }
     let source = match pr_ref {
         PrRef::Github { .. } => "github",

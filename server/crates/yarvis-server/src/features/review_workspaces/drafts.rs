@@ -28,7 +28,9 @@ use crate::AppState;
 use crate::features::azure::azure_credentials;
 use crate::features::events::{EventType, NewEvent, emit_event};
 use crate::features::github::github_client;
-use crate::features::pr::review_marks::{ReviewMarkSource, SeenCommits, seen_mark_input};
+use crate::features::pr::review_marks::{
+    ReviewMarkSource, SeenCommits, azure_ref, seen_mark_input,
+};
 use crate::features::pr::types::{NewComment, PrRef};
 
 /// The source of drafts made from the verification report's findings.
@@ -649,7 +651,38 @@ pub struct OutgoingReview {
 #[async_trait]
 pub trait DraftPoster: Send + Sync {
     async fn post(&self, pr_ref: &PrRef, review: OutgoingReview) -> DraftPostResult;
-    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), String>;
+    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), CommentError>;
+}
+
+/// Why a comment failed. When the provider's answer was lost or a failure of
+/// its own, the comment may be up all the same, and a retry would double it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommentError {
+    NotPosted(String),
+    MayBePosted(String),
+}
+
+impl From<yarvis_forge::github::ClientError> for CommentError {
+    fn from(e: yarvis_forge::github::ClientError) -> Self {
+        use yarvis_forge::github::ClientError::{Github, InvalidInput, Other};
+        let message = e.to_string();
+        match e {
+            InvalidInput(_) => Self::NotPosted(message),
+            Github(e) if e.status < 500 => Self::NotPosted(message),
+            Github(_) | Other(_) => Self::MayBePosted(message),
+        }
+    }
+}
+
+impl From<ClientError> for CommentError {
+    fn from(e: ClientError) -> Self {
+        let message = e.to_string();
+        match e {
+            ClientError::BaseUrl(_) | ClientError::Refused(_) => Self::NotPosted(message),
+            ClientError::Status { status, .. } if status < 500 => Self::NotPosted(message),
+            _ => Self::MayBePosted(message),
+        }
+    }
 }
 
 /// A test's poster, else the providers.
@@ -772,36 +805,23 @@ impl DefaultDraftPoster {
 
 #[async_trait]
 impl DraftPoster for DefaultDraftPoster {
-    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), String> {
+    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), CommentError> {
         match pr_ref {
             PrRef::Github {
                 owner,
                 repo,
                 number,
-            } => self
-                .github()
-                .await?
-                .add_issue_comment(owner, repo, *number, body)
-                .await
-                .map_err(|e| e.to_string()),
-            PrRef::Azure {
-                org,
-                project,
-                repo,
-                pr_id,
             } => {
-                let target = AzureRef {
-                    project: project.clone(),
-                    repo: repo.clone(),
-                    pr_id: *pr_id,
-                };
-                self.azure(org)
-                    .await?
-                    .post_pr_comment(&target, body)
-                    .await
-                    .map_err(|e| e.to_string())
+                let client = self.github().await.map_err(CommentError::NotPosted)?;
+                client.add_issue_comment(owner, repo, *number, body).await?;
+            }
+            PrRef::Azure { org, .. } => {
+                let target = azure_ref(pr_ref).map_err(CommentError::NotPosted)?;
+                let client = self.azure(org).await.map_err(CommentError::NotPosted)?;
+                client.post_pr_comment(&target, body).await?;
             }
         }
+        Ok(())
     }
 
     async fn post(&self, pr_ref: &PrRef, review: OutgoingReview) -> DraftPostResult {

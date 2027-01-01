@@ -1,4 +1,4 @@
-import { ensureOk, sidecarFetch } from "../api";
+import { sidecarFetch } from "../api";
 import { ensureDraftOk } from "./drafts";
 
 /**
@@ -29,7 +29,7 @@ export async function previewReportComment(
   parts: readonly ReportCommentPart[],
 ): Promise<ReportCommentPreview> {
   const res = await sidecarFetch(`${path(workspaceId, prId)}?parts=${parts.join(",")}`);
-  await ensureOk(res, "preview the comment");
+  await ensureDraftOk(res, "preview the comment");
   return (await res.json()) as ReportCommentPreview;
 }
 

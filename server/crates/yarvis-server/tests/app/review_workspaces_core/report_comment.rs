@@ -28,7 +28,12 @@ fn report() -> Value {
                 { "claim": "Logs each retry", "source": "title", "status": "missing", "evidence": "No log." },
             ],
             "gaps": [],
-            "unclaimed": [{ "behaviour": "Drops the cache", "path": "src/b.ts", "line": 2 }],
+            "unclaimed": [
+                { "behaviour": "Drops the cache", "path": "src/b.ts", "line": 2 },
+                { "behaviour": "Renames a log", "path": "src/b.ts", "minor": true },
+            ],
+            // The ledger writes this at 0 too.
+            "claimsNotMatched": 0,
         },
         "tests": {
             "status": "issues",
@@ -133,7 +138,8 @@ async fn the_report_comment_has_the_picked_parts_quoted_and_safe_to_post() {
              \u{20} > It sets token=[redacted]\n\
              - **[missing] Logs each retry** (from title)\n\
              \u{20} > No log.\n\n\
-             Not in the description:\n\n- **Drops the cache** (`src/b.ts:2`)"
+             Not in the description:\n\n- **Drops the cache** (`src/b.ts:2`)\n\
+             - **[minor] Renames a log** (`src/b.ts`)"
         )
     );
 }
@@ -196,7 +202,7 @@ async fn a_report_comments_text_cant_reach_past_its_own_place() {
     let env = Env::new().await;
     let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
     let hostile = json!({
-        "summary": "Fine.\n[missing]: https://evil.example\n</blockquote><h3>Forged</h3>\n<!--",
+        "summary": "Key gh\u{200b}p_abcdefghijklmnopqrstuvwxyz0123 ![x](https://evil.example/x.png)\n[missing]: https://evil.example\n</blockquote><h3>Forged</h3>\n<!--",
         "mustRead": [{ "path": "a.ts", "reason": "Ask @octocat or &#64;octocat" }],
         "claims": {
             "items": [{
@@ -227,7 +233,16 @@ async fn a_report_comments_text_cant_reach_past_its_own_place() {
     let shown = preview(&env, &path, "summary,runs,claims").await;
     let body = shown["body"].as_str().unwrap();
     for live in [
-        "@octocat", "&#64;", "]: http", "</", "<h3", "<!--", "hunter2", "`now",
+        "ghijklmnop",
+        "](http",
+        "@octocat",
+        "&#64;",
+        "]: http",
+        "</",
+        "<h3",
+        "<!--",
+        "hunter2",
+        "`now",
     ] {
         assert!(!body.contains(live), "{live} in {body}");
     }
@@ -307,6 +322,43 @@ async fn a_report_comment_leaves_out_what_was_dismissed_and_says_what_wasnt_cove
 }
 
 #[tokio::test]
+async fn the_claim_ledger_says_what_it_left_out_and_which_tickets_it_quotes() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let proof = |current: bool, reason: &str| json!({ "current": current, "outcome": "proven", "reason": reason });
+    let mut partial = report();
+    let claims = &mut partial["claims"];
+    claims["items"][0]["source"] = json!("ABC-12");
+    claims["items"][0]["proof"] = proof(true, "It fails without the loop.");
+    claims["items"][1]["proof"] = proof(false, "Ran on an old commit.");
+    claims["claimsNotMatched"] = json!(3);
+    claims["ticketNotes"] = json!(["ABC-13 couldn't be read."]);
+    claims["blindNotes"] = json!(["The PR makes 3 claims more than the 12 checked."]);
+    add_run(&env.api, &key, HEAD_A, &["summary", "claims"], partial).await;
+    at_provider(&env, HEAD_A);
+    let path = format!("/{ws}/prs/{pr}/report-comment");
+
+    let shown = preview(&env, &path, "runs,claims").await;
+    let body = shown["body"].as_str().unwrap();
+    for part in [
+        "| 1 of 2 claims verified, 3 not checked |",
+        "Its test's run: proven. It fails without the loop.",
+        "No listed claim covers this:\n\n",
+        "Not covered:\n\n- ABC-13 couldn't be read.\n\
+         - The PR makes 3 claims more than the 12 checked.",
+    ] {
+        assert!(body.contains(part), "no {part} in {body}");
+    }
+    assert!(!body.contains("old commit"), "{body}");
+    assert_eq!(
+        shown["notice"],
+        "The claim ledger quotes tickets that the PR's readers may not be able to see: ABC-12."
+    );
+    let shown = preview(&env, &path, "summary,runs").await;
+    assert_eq!(shown.get("notice"), None);
+}
+
+#[tokio::test]
 async fn a_result_that_still_holds_covers_the_new_head_and_an_unread_head_is_said() {
     let env = Env::new().await;
     let path = reported(&env, MOVED).await;
@@ -355,11 +407,17 @@ async fn posts_the_report_comment_only_as_it_was_shown() {
     assert!(env.poster.comments.lock().unwrap().is_empty());
 
     at_provider(&env, HEAD_A);
-    *env.poster.comment_error.lock().unwrap() =
-        Some("rate limited, token=ghp_abcdefghijklmnopqrstuvwxyz0123".into());
+    *env.poster.comment_error.lock().unwrap() = Some(CommentError::MayBePosted(
+        "timed out, token=ghp_abcdefghijklmnopqrstuvwxyz0123".into(),
+    ));
     let (status, body) = env.call("POST", &path, Some(post.clone())).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
-    assert_eq!(body["error"], "rate limited, token=[redacted]");
+    assert_eq!(body["error"], "timed out, token=[redacted]");
+    // A 4xx tells the clients nothing went up.
+    *env.poster.comment_error.lock().unwrap() =
+        Some(CommentError::NotPosted("GitHub isn't signed in.".into()));
+    let (status, _) = env.call("POST", &path, Some(post.clone())).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 
     *env.poster.comment_error.lock().unwrap() = None;
     let (status, body) = env.call("POST", &path, Some(post)).await;
@@ -412,33 +470,77 @@ async fn a_report_comment_on_github_is_one_comment_on_the_conversation() {
     assert_eq!(seen[0].body["body"], shown["body"]);
 }
 
-#[tokio::test]
-async fn a_report_comment_on_azure_is_one_thread_on_no_file() {
+/// A PR in `org`, with Azure set up for `acme`, whose report summary is `summary`.
+async fn reported_on_azure(org: &str, summary: &str) -> (Env, Arc<AzureThreads>, String) {
     let mut env = Env::new().await;
     let azure = Arc::new(AzureThreads::default());
     env.api.state.review_workspaces.draft_poster = None;
     crate::azure_boards::configure(&env.api, "https://dev.azure.com/acme");
     env.api.state.forge = Forge::with_azure_transport(GithubEndpoints::default(), azure.clone());
     let (ws, pr, _) = insert_pr(&env, HEAD_A).await;
-    let key = "az:acme/Shop/web/4";
+    let key = format!("az:{org}/Shop/web/4");
     sqlx::query("UPDATE review_workspace_prs SET ref_key = $1, ref = $2")
-        .bind(key)
-        .bind(json!({ "provider": "azure", "org": "acme", "project": "Shop", "repo": "web", "prId": 4 }))
+        .bind(&key)
+        .bind(
+            json!({ "provider": "azure", "org": org, "project": "Shop", "repo": "web", "prId": 4 }),
+        )
         .execute(env.api.db())
         .await
         .unwrap();
-    let mut mentions = report();
-    mentions["summary"] = json!("Ask @<1f2e3d4c-0000-0000-0000-000000000000>");
-    add_run(&env.api, key, HEAD_A, &["summary"], mentions).await;
-    let path = format!("/{ws}/prs/{pr}/report-comment");
+    let mut with_summary = report();
+    with_summary["summary"] = json!(summary);
+    add_run(&env.api, &key, HEAD_A, &["summary"], with_summary).await;
+    (env, azure, format!("/{ws}/prs/{pr}/report-comment"))
+}
+
+#[tokio::test]
+async fn a_report_comment_on_azure_is_one_thread_on_no_file() {
+    let (env, azure, path) =
+        reported_on_azure("acme", "Ask @<1f2e3d4c-0000-0000-0000-000000000000>").await;
     let shown = preview(&env, &path, "summary").await;
     let post = json!({ "parts": ["summary"], "shown": shown["body"] });
     let (status, body) = env.call("POST", &path, Some(post)).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sent_to = azure.sent_to.lock().unwrap();
+    assert_eq!(sent_to.len(), 1);
+    assert!(
+        sent_to[0].ends_with("/acme/Shop/_apis/git/repositories/web/pullRequests/4/threads"),
+        "{sent_to:?}"
+    );
     let sent = azure.sent.lock().unwrap();
-    assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].get("threadContext"), None);
     let text = sent[0]["comments"][0]["content"].as_str().unwrap();
     assert_eq!(text, shown["body"].as_str().unwrap());
     assert!(text.contains("Ask @\u{200b}<1f2e"), "{text}");
+}
+
+#[tokio::test]
+async fn a_report_comment_never_goes_to_another_azure_organization() {
+    let (env, azure, path) = reported_on_azure("other", "Fine.").await;
+    let shown = preview(&env, &path, "summary").await;
+    let post = json!({ "parts": ["summary"], "shown": shown["body"] });
+    let (status, body) = env.call("POST", &path, Some(post)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        body["error"],
+        "The pull request belongs to a different Azure organization."
+    );
+    assert!(azure.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_prs_head_is_read_from_its_branch_each_time_on_azure() {
+    let (env, azure, _) = reported_on_azure("acme", "Fine.").await;
+    let pr_ref = PrRef::Azure {
+        org: "acme".into(),
+        project: "Shop".into(),
+        repo: "web".into(),
+        pr_id: 4,
+    };
+    let provider = review_mark_provider(&env.api.state, &pr_ref).await.unwrap();
+    for tip in [HEAD_A, MOVED] {
+        *azure.tip.lock().unwrap() = Some(tip);
+        let head = provider.head_sha(&pr_ref).await.unwrap();
+        assert_eq!(head.as_deref(), Some(tip));
+    }
 }

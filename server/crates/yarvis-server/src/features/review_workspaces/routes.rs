@@ -21,8 +21,9 @@ use super::checklist::verification_checklist;
 use super::claude_session::{StartOptions, start_review_claude_session};
 use super::definitions::is_valid_symbol;
 use super::drafts::{
-    DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, ShownDraft, answer_review_draft,
-    draft_poster, list_review_drafts, post_accepted_drafts, sync_verification_drafts,
+    CommentError, DraftAction, MAX_DRAFT_BODY_CHARS, PostDraftsRequest, ShownDraft,
+    answer_review_draft, draft_poster, list_review_drafts, post_accepted_drafts,
+    sync_verification_drafts,
 };
 use super::git::assert_safe_repo_path;
 use super::kickoff::{KickoffDeps, judged_runs, second_opinion_in_background};
@@ -846,7 +847,11 @@ async fn post_report_comment_route(
     post_report_comment(&state, id, pr_id, &deps, poster.as_ref(), &request)
         .await
         .map_err(fail)?
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+        .map_err(|e| match e {
+            CommentError::NotPosted(e) => ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, e),
+            // Clients warn that it may be up on any 5xx.
+            CommentError::MayBePosted(e) => ApiError::new(StatusCode::BAD_GATEWAY, e),
+        })?;
     Ok((StatusCode::CREATED, Json(json!({ "ok": true }))).into_response())
 }
 
