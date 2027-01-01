@@ -652,7 +652,7 @@ public enum HeldCall: Equatable, Sendable {
     case settled
 
     public static let notWaiting = "Heads-down mode isn't waiting on you any more."
-    public static let answeredTooLate = "\(notWaiting) It was settled some other way, so your answer wasn't sent."
+    public static let answeredTooLate = "\(notWaiting) It was already settled, so this answer wasn't used."
 
     /// Whether an answer failed because its question was no longer open.
     public static func isSettled(_ error: Error) -> Bool {

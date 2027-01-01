@@ -965,12 +965,14 @@ fn has_only_pr(own_prs: &[String], url: &str) -> bool {
 }
 
 /// Asks a session to change the PR's code, which would ship a commit the user
-/// never marked. Merging a branch counts here because [`is_merge_instruction`]
-/// leaves it out. "merged" doesn't, as in "now that PR #12 is merged, deploy it".
+/// never marked. Merging a branch counts, since [`is_merge_instruction`] doesn't
+/// catch that. "merged" counts only after "get", so "now that PR #12 is merged,
+/// deploy it" still runs.
 static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"(?i)\b(commit(s|ted|ting)?|(force[- ]?)?push(es|ed|ing)?|amend(s|ed|ing)?|rebas(e|es|ed|ing)",
-        r"|cherry[- ]?pick(s|ed|ing)?|reset(s|ting)?|merg(e|es|ing))\b",
+        r"|cherry[- ]?pick(s|ed|ing)?|reset(s|ting)?|merg(e|es|ing)|land",
+        r"|get\b[^.?!;]*\b(merged|landed))\b",
     ))
 });
 
@@ -1156,6 +1158,7 @@ pub async fn is_safe_to_ship_call(
                     && has_only_pr(&own_prs, &url)
                     && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
                     && refs.bare_numbers.iter().all(|n| *n == ship.number)
+                    && !refs.partly_named
             }
         };
         if !for_this_pr {
@@ -1626,8 +1629,8 @@ fn claim_key(announced: &AnnouncedMerges, key: String) -> bool {
 
 /// The keys of the PRs an instruction to a workspace's session could have it
 /// merge: those linked to the workspace that aren't merged or closed, and any
-/// the instruction names. `None` when a PR can't be told, because there is none
-/// to go by or a number with no repo isn't one of the workspace's.
+/// the instruction names. `None` when that can't be worked out: there are no
+/// such PRs, or a number with no full repo may not be one of the linked ones.
 async fn prs_it_may_merge(
     db: &PgPool,
     told: &str,
@@ -1639,6 +1642,7 @@ async fn prs_it_may_merge(
          JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
          JOIN repos ON repos.id = workspace_repos.repo_id
          WHERE workspace_repos.workspace_id = $1
+           AND NOT workspace_repo_pr.dismissed
            AND COALESCE(workspace_repo_pr.pr_state, 'open') NOT IN ('merged', 'closed')",
     )
     .bind(workspace_id)
@@ -1646,7 +1650,7 @@ async fn prs_it_may_merge(
     .await?;
     let refs = pr_refs_in(told);
     let is_linked = |n: &i64| linked.iter().any(|(_, _, number)| i64::from(*number) == *n);
-    if !refs.bare_numbers.iter().all(is_linked) {
+    if refs.partly_named || !refs.bare_numbers.iter().all(is_linked) {
         return Ok(None);
     }
     let keys: HashSet<String> = linked
@@ -1805,11 +1809,21 @@ static BARE_PR: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     ]
 });
 
+/// A number after part of a repo's name: `api#57`, but also `PR#57`, which
+/// [`pr_refs_in`] leaves out.
+static WORD_THEN_NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"([A-Za-z0-9_][A-Za-z0-9_.-]*)#\d"));
+
+static PR_WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^(PRs?|requests?)$"));
+
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| regex(r"\d+"));
 
 struct PrRefs {
     named: Vec<MergeTarget>,
     bare_numbers: Vec<i64>,
+    /// One of `bare_numbers` came with part of a repo's name or in a link to
+    /// another host, so it may be another repo's PR.
+    partly_named: bool,
 }
 
 /// Matches of `re` in `text` whose preceding character passes `allowed_before`,
@@ -1918,9 +1932,14 @@ fn pr_refs_in(instruction: &str) -> PrRefs {
             push_numbers(caps.get(1).map_or("", |m| m.as_str()));
         }
     }
+    let partly_named = BARE_PR[2].is_match(&text)
+        || WORD_THEN_NUMBER
+            .captures_iter(&text)
+            .any(|caps| !PR_WORD.is_match(&caps[1]));
     PrRefs {
         named: found,
         bare_numbers: bare,
+        partly_named,
     }
 }
 

@@ -406,7 +406,7 @@ async fn alerts_for_an_instruction_unless_every_pr_it_may_merge_was_announced() 
     const BILLING: &str = "acme/billing#12";
     const WEB: &str = "acme/web#3";
     // The workspace's own PR is acme/billing#12.
-    let cases: [(&str, &[&str], i64); 9] = [
+    let cases: [(&str, &[&str], i64); 10] = [
         ("Merge it", &[BILLING], 0),
         ("Merge PR #12", &[BILLING], 0),
         ("Merge acme/billing#12", &[BILLING], 0),
@@ -415,6 +415,7 @@ async fn alerts_for_an_instruction_unless_every_pr_it_may_merge_was_announced() 
         ("Merge PR #12", &[WEB], 1),
         ("Merge acme/web#3", &[BILLING], 1),
         ("Merge PR #3", &[BILLING, WEB], 1),
+        ("Merge web#12", &[BILLING], 1),
         ("Merge PR #12", &["acme/web#12"], 1),
     ];
     for (instruction, keys, alerts) in cases {
@@ -434,28 +435,34 @@ async fn alerts_for_an_instruction_unless_every_pr_it_may_merge_was_announced() 
 
 #[tokio::test]
 async fn alerts_when_the_workspace_has_another_pr_it_could_still_merge() {
+    // From a worktree the session added, so not on the workspace's own branch.
     let cases = [
-        (None, 1),
-        (Some("open"), 1),
-        (Some("merged"), 0),
-        (Some("closed"), 0),
+        (None, false, 1),
+        (Some("open"), false, 1),
+        (Some("merged"), false, 0),
+        (Some("closed"), false, 0),
+        (Some("open"), true, 0),
     ];
-    for (state, alerts) in cases {
+    for (state, unlinked, alerts) in cases {
         let api = Api::new().await;
         let run = run(api.db(), None).await;
         workspace_with_own_pr(api.db(), false).await;
         add_second_own_pr(api.db()).await;
-        sqlx::query("UPDATE workspace_repo_pr SET pr_state = $1 WHERE pr_number = 13")
-            .bind(state)
-            .execute(api.db())
-            .await
-            .unwrap();
+        sqlx::query(
+            "UPDATE workspace_repo_pr SET pr_state = $1, dismissed = $2, head_branch = 'yarvis/other'
+             WHERE pr_number = 13",
+        )
+        .bind(state)
+        .bind(unlinked)
+        .execute(api.db())
+        .await
+        .unwrap();
         stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
         let args = json!({ "workspaceId": WORKSPACE_ID, "instruction": "Merge it" });
         Hooks::new(&api, &run, announced(&["acme/billing#12"]))
             .request("ws", "send_workspace_instruction", args)
             .await;
-        assert_eq!(info_items(api.db()).await, alerts, "{state:?}");
+        assert_eq!(info_items(api.db()).await, alerts, "{state:?} {unlinked}");
     }
 }
 

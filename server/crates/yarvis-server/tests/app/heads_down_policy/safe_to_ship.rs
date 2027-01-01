@@ -220,6 +220,9 @@ async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr_or_chang
         "rebase, then deploy",
         "cherry-pick the fix, then deploy",
         "reset to the last release, then deploy",
+        "get the release branch merged, then deploy",
+        "land the hotfix, then deploy",
+        "deploy web#12",
     ] {
         assert!(!safe(steer(text)).await, "{text}");
     }

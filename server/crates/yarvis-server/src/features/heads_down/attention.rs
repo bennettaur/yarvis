@@ -88,10 +88,10 @@ pub async fn ask_user(
         item.payload = Some(json!({ "headsDownMergeReview": review }));
     }
     create_attention(db, item).await?;
-    // Settled while the item was being written, whoever settled it found no item
-    // to clear, and this one would ask about a question nobody can answer.
-    let open = |q: HeadsDownQuestion| q.status == QuestionStatus::Open;
-    if !get_question(db, question.id).await?.is_some_and(open) {
+    // The question may have been settled while its item was being written. Whoever
+    // settled it found no item to clear, so it is cleared here.
+    let is_open = |q: HeadsDownQuestion| q.status == QuestionStatus::Open;
+    if !get_question(db, question.id).await?.is_some_and(is_open) {
         settle_question_attention(db, question.id).await?;
     }
     Ok(question)

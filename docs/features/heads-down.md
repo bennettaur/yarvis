@@ -917,8 +917,8 @@ buttons read **Approve sending it** and **Review, don't send**.
   "ask the session to fix the null check, then try again". **Later**, or
   Escape, puts the modal away for now; the approval still waits under **Needs
   you**. If the approval is settled some other way, such as on another device
-  or by stopping heads-down mode, the modal goes away. If it is still up when
-  you answer, it says your answer wasn't sent and only offers **Close**.
+  or by stopping heads-down mode, the modal goes away. If it is still up, it
+  says so and only offers **Close**.
 
 If it can't check the PR, the merge waits for you the same way, and the modal
 says why. That happens when no GitHub or Azure DevOps token is set, when the

@@ -500,6 +500,7 @@ describe("MergeAlert with a merge held for review feedback", () => {
   it("passes the user's directions on with a denial", async () => {
     pending = [HELD];
     const host = await mount();
+    expect(directionsBox(host).disabled).toBe(false);
     typeInto(directionsBox(host), "  Ask sam whether the retry matters first  ");
     button(host, "Review, don't merge")?.click();
     await waitFor(() => posts.length === 1, "the answer");
@@ -606,7 +607,7 @@ describe("MergeAlert with a merge held for review feedback", () => {
     button(host, "Approve merge")?.click();
     await waitFor(() => dialogText(host).includes("isn't waiting on you any more"), "the reason");
 
-    expect(dialogText(host)).toContain("your answer wasn't sent");
+    expect(dialogText(host)).toContain("this answer wasn't used");
     expect(dialogText(host)).not.toContain("409");
     expect(button(host, "Approve merge")).toBeUndefined();
     expect(button(host, "Review, don't merge")).toBeUndefined();
@@ -616,13 +617,27 @@ describe("MergeAlert with a merge held for review feedback", () => {
     expect(patches).toEqual([{ path: "/api/attention/a4", body: { status: "dismissed" } }]);
   });
 
+  it("waits again before Close works, so input meant for Approve can't clear the item", async () => {
+    answerResponse = failWith(409, "no open question with that id");
+    pending = [HELD];
+    const host = await mount(1_000);
+    await waitFor(() => button(host, "Approve merge")?.disabled === false, "it to arm");
+    button(host, "Approve merge")?.click();
+    await waitFor(() => button(host, "Close") !== undefined, "the close button");
+
+    expect(button(host, "Close")?.disabled).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(patches).toEqual([]);
+    await waitFor(() => button(host, "Close")?.disabled === false, "it to arm again");
+  });
+
   it("offers only to close a call that is no longer waiting, and Escape clears it too", async () => {
     pending = [UNCHECKED];
     openQuestions = [{ id: "another", action: "mcp:ci:merge", toolArgs: null }];
     const host = await mount();
     await waitFor(() => button(host, "Close") !== undefined, "the close button");
     expect(dialogText(host)).toContain("isn't waiting on you any more");
-    expect(dialogText(host)).not.toContain("your answer wasn't sent");
+    expect(dialogText(host)).not.toContain("this answer wasn't used");
     expect(button(host, "Review, don't merge")).toBeUndefined();
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

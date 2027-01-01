@@ -1261,6 +1261,7 @@ describe("HeadsDownPanel pausing", () => {
     expect(mark.getAttribute("aria-label")).toBe(
       "Mark Ship the billing PR safe to ship, acme/api#12",
     );
+    expect(mark.title).toContain("A deploy through an MCP tool can still ask.");
     mark.click();
     const dialog = await markDialog(host);
     expect(dialog.textContent).toContain("Mark acme/api#12 safe to ship at abc1234?");

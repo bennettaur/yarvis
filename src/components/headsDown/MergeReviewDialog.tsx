@@ -18,7 +18,7 @@ import DecisionReviewNote from "../DecisionReviewNote";
 const CALL_RETRY_MS = 2_000;
 
 const NOT_WAITING = "Heads-down mode isn't waiting on you any more.";
-const ANSWERED_TOO_LATE = `${NOT_WAITING} It was settled some other way, so your answer wasn't sent.`;
+const ANSWERED_TOO_LATE = `${NOT_WAITING} It was already settled, so this answer wasn't used.`;
 
 /** The exact call an approval would let run. */
 interface HeldCall {

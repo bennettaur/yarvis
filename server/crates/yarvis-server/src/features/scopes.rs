@@ -83,7 +83,7 @@ const SCOPE_RULES: &[(&str, Methods, Scope)] = &[
         Methods::Writes,
         Scope::Approve,
     ),
-    // The mark lets heads-down mode merge and deploy the PR without asking.
+    // The mark lets heads-down mode merge the PR and have its session deploy it, without asking.
     (
         "/api/work-streams/*/safe-to-ship",
         Methods::Writes,

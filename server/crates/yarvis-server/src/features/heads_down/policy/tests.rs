@@ -514,6 +514,28 @@ fn finds_the_prs_an_instruction_names_by_ref_url_and_number() {
 }
 
 #[test]
+fn notices_a_number_that_may_be_another_repos_pr() {
+    for (instruction, expected) in [
+        ("Merge web#12", true),
+        ("Merge org/acme/web#12", true),
+        (
+            "Merge https://gitlab.com/acme/web/-/merge_requests/12",
+            true,
+        ),
+        ("Merge #12", false),
+        ("Merge PR#12", false),
+        ("Merge pull request#12 (#12)", false),
+        ("Merge acme/web#12 as docs/setup.md#3 says", false),
+    ] {
+        assert_eq!(
+            pr_refs_in(instruction).partly_named,
+            expected,
+            "{instruction}"
+        );
+    }
+}
+
+#[test]
 fn reads_a_longer_path_or_a_documents_heading_as_no_repo() {
     // `org/acme/api#57`: a slash before the owner means a longer path, so only the number counts.
     assert_eq!(refs("merge org/acme/api#57"), (vec![], vec![57]));

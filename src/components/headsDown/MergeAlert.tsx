@@ -42,7 +42,7 @@ export default function MergeAlert({
   armingMs?: number;
 }) {
   const items = useAttentionItems();
-  // Held merges put away with Escape this session; they still wait under Needs you.
+  // Held merges put away with Later or Escape this session; they still wait under Needs you.
   const [deferred, setDeferred] = useState<ReadonlySet<string>>(new Set());
   const reviews = useMemo(
     () =>
