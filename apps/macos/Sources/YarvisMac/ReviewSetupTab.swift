@@ -5,9 +5,7 @@ import YarvisClient
 /// end of the output the server kept.
 struct ReviewSetupTab: View {
     let context: ReviewTabContext
-    @State private var live = ""
-    /// The stream ended without the run's outcome, so nothing here is running it.
-    @State private var lost = false
+    @State private var live = LiveSetupOutput()
     @State private var error: String?
 
     private var row: ReviewWorkspacePr { context.pr.pr }
@@ -20,23 +18,23 @@ struct ReviewSetupTab: View {
                 Text("\(row.ref.displayRepo)#\(row.ref.number)").font(.caption.weight(.medium))
                 Text(statusLine).font(.caption).foregroundStyle(failed ? .red : .secondary)
                 Spacer()
-                if failed || (running && lost) {
+                if failed || (running && live.lost) {
                     Button("Run again…") { context.openSetup() }.controlSize(.small)
                 }
             }
             .padding(8)
             Divider()
-            if running, lost {
+            if running, live.lost {
                 Text("There is no output to follow. Yarvis may have restarted while setup ran.")
                     .font(.caption).foregroundStyle(.orange).padding(8)
             }
             if running, let error {
-                Text("Couldn't follow the output: \(error). The end of it shows here once setup is done.")
+                Text("Couldn't follow the output: \(error). Trying again…")
                     .font(.caption).foregroundStyle(.red).textSelection(.enabled).padding(8)
             }
             LogPane(text: output)
         }
-        // The stream replays from the run's start, so coming back to the tab misses nothing.
+        // The stream replays the run's recent output, so a hidden tab needn't follow it.
         .task(id: running && context.isActive) {
             guard running, context.isActive else { return }
             await follow()
@@ -45,32 +43,36 @@ struct ReviewSetupTab: View {
 
     private var statusLine: String {
         guard let status = setupStatusText(row) else { return "Setup hasn't run" }
+        // Declining a rerun moves the commit but keeps the earlier run's result.
+        guard row.setupConsent == "granted" else { return status }
         return row.setupHeadSha.map { "\(status) at \($0.prefix(7))" } ?? status
     }
 
     private var output: String {
-        if running { return live.isEmpty ? "Waiting for output…" : live }
+        if running { return live.text.isEmpty ? "Waiting for output…" : live.text }
         guard let log = row.setupLog, !log.isEmpty else { return "No setup output was captured." }
         return log
     }
 
     private func follow() async {
-        live = ""
-        lost = false
+        live = LiveSetupOutput()
         error = nil
-        var done = false
-        do {
-            for try await event in try context.client.reviewPrProgress(workspaceId: context.workspace.id,
-                                                                       prId: context.pr.prId) {
-                switch event {
-                case .log(let text): live += text
-                case .done: done = true
-                case .start: break
+        while !Task.isCancelled, !live.done {
+            live.streamStarted()
+            do {
+                for try await event in try context.client.reviewPrProgress(workspaceId: context.workspace.id,
+                                                                           prId: context.pr.prId) {
+                    error = nil
+                    live.apply(event)
                 }
+                if Task.isCancelled { return }
+                error = nil
+                live.streamEnded()
+            } catch {
+                if Task.isCancelled { return }
+                self.error = error.localizedDescription
             }
-            if !done, !Task.isCancelled { lost = true }
-        } catch {
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            try? await Task.sleep(for: .seconds(1))
         }
     }
 }

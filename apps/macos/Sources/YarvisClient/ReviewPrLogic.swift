@@ -508,6 +508,60 @@ public func setupStatusText(_ pr: ReviewWorkspacePr) -> String? {
     }
 }
 
+/// The output of the setup run in flight, put together from the PR's progress
+/// streams. A stream that ends without the run's outcome is followed again:
+/// the connection may have dropped, this viewer may have fallen too far
+/// behind, or a run started over keeps the PR "running".
+public struct LiveSetupOutput: Sendable, Equatable {
+    /// The PR's own code prints this, and could print until the app runs out of memory.
+    static let maxCharacters = 256 * 1024
+
+    public private(set) var text = ""
+    /// Nothing on the server is running the setup the PR says is running.
+    public private(set) var lost = false
+    public private(set) var done = false
+    private var phase: String?
+    private var found = false
+
+    public init() {}
+
+    /// A stream replays what came before, so its first event replaces the text.
+    public mutating func streamStarted() {
+        phase = nil
+        found = false
+    }
+
+    public mutating func apply(_ event: ReviewProgressEvent) {
+        var line = ""
+        switch event {
+        case .start(let phase): self.phase = phase
+        case .done(let phase, _, _): self.phase = phase
+        case .log(let text): line = text
+        }
+        // The stream is the PR's latest run, which can be a refresh. A long
+        // run's start is no longer replayed, so no phase counts as setup.
+        if let phase, phase != "setup" {
+            text = ""
+            lost = true
+            return
+        }
+        if case .done = event {
+            done = true
+            return
+        }
+        if !found { text = "" }
+        found = true
+        lost = false
+        text += line
+        // Twice the cap, so that a long output isn't cut again on every event.
+        if text.utf8.count > 2 * Self.maxCharacters { text = String(text.suffix(Self.maxCharacters)) }
+    }
+
+    public mutating func streamEnded() {
+        if !done, !found { lost = true }
+    }
+}
+
 /// "3h ago": the short form, for the workspace list.
 public func shortAgo(_ iso: String?, now: Date = Date()) -> String {
     guard let iso, let date = parseISODate(iso) else { return "never opened" }

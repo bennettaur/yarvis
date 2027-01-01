@@ -13,14 +13,23 @@ export function setupStatusText(pr: Pick<ReviewWorkspacePr, "setupStatus">): str
 
 interface LiveOutput {
   text: string;
-  /** The stream ended without the run's outcome, so nothing here is running it. */
+  /** Nothing on the server is running the setup the PR says is running. */
   lost: boolean;
   error: string | null;
 }
 
 const NO_OUTPUT: LiveOutput = { text: "", lost: false, error: null };
 
-/** The output of the setup run in flight, from its start. */
+/** The PR's own code prints this, and could print until the page runs out of memory. */
+const MAX_LIVE_CHARS = 256 * 1024;
+
+const FOLLOW_AGAIN_MS = 1_000;
+
+/**
+ * The output of the setup run in flight. A stream that ends without the run's
+ * outcome is followed again: the connection may have dropped, this page may
+ * have fallen too far behind, or a run started over keeps the PR "running".
+ */
 function useLiveOutput(workspaceId: string, prId: string, running: boolean): LiveOutput {
   const [live, setLive] = useState(NO_OUTPUT);
   useEffect(() => {
@@ -28,16 +37,32 @@ function useLiveOutput(workspaceId: string, prId: string, running: boolean): Liv
     setLive(NO_OUTPUT);
     const abort = new AbortController();
     void (async () => {
-      let done = false;
-      try {
-        for await (const event of followReviewPrProgress(workspaceId, prId, abort.signal)) {
-          if (event.type === "log") setLive((l) => ({ ...l, text: l.text + event.text }));
-          else if (event.type === "done") done = true;
+      while (!abort.signal.aborted) {
+        // The stream is the PR's latest run, which can be a refresh. A long
+        // run's start is no longer replayed, so no phase counts as setup.
+        let phase: string | null = null;
+        let text = "";
+        let found = false;
+        try {
+          for await (const event of followReviewPrProgress(workspaceId, prId, abort.signal)) {
+            if (abort.signal.aborted) return;
+            if (event.type !== "log") phase = event.phase;
+            if (phase !== null && phase !== "setup") {
+              setLive({ ...NO_OUTPUT, lost: true });
+              continue;
+            }
+            if (event.type === "done") return;
+            found = true;
+            if (event.type === "log") text = (text + event.text).slice(-MAX_LIVE_CHARS);
+            setLive({ ...NO_OUTPUT, text });
+          }
+          if (abort.signal.aborted) return;
+          if (!found) setLive((l) => ({ ...l, lost: true, error: null }));
+        } catch (e) {
+          if (abort.signal.aborted) return;
+          setLive((l) => ({ ...l, error: e instanceof Error ? e.message : String(e) }));
         }
-        if (!done && !abort.signal.aborted) setLive((l) => ({ ...l, lost: true }));
-      } catch (e) {
-        if (abort.signal.aborted) return;
-        setLive((l) => ({ ...l, error: e instanceof Error ? e.message : String(e) }));
+        await new Promise((resolve) => setTimeout(resolve, FOLLOW_AGAIN_MS));
       }
     })();
     return () => abort.abort();
@@ -53,6 +78,7 @@ export default function SetupTab({ ctx }: { ctx: TabContext }) {
   const { pr, workspaceId, openSetup } = ctx;
   const running = pr.setupStatus === "running";
   const failed = pr.setupStatus === "failed";
+  const status = setupStatusText(pr);
   const live = useLiveOutput(workspaceId, pr.id, running);
   const output = running ? live.text : pr.setupLog;
 
@@ -70,8 +96,12 @@ export default function SetupTab({ ctx }: { ctx: TabContext }) {
           {refDisplayRepo(pr.ref)}#{refNumber(pr.ref)}
         </span>
         <span className={failed ? "text-red-300" : "text-zinc-500"}>
-          {setupStatusText(pr) ?? "Setup hasn't run"}
-          {pr.setupHeadSha && setupStatusText(pr) && ` at ${pr.setupHeadSha.slice(0, 7)}`}
+          {status ?? "Setup hasn't run"}
+          {/* Declining a rerun moves the commit but keeps the earlier run's result. */}
+          {status &&
+            pr.setupConsent === "granted" &&
+            pr.setupHeadSha &&
+            ` at ${pr.setupHeadSha.slice(0, 7)}`}
         </span>
         {(failed || (running && live.lost)) && (
           <button
@@ -93,7 +123,7 @@ export default function SetupTab({ ctx }: { ctx: TabContext }) {
           role="alert"
           className="shrink-0 border-b border-zinc-800 px-3 py-2 text-xs text-red-400"
         >
-          Couldn't follow the output: {live.error}. The end of it shows here once setup is done.
+          Couldn't follow the output: {live.error}. Trying again…
         </p>
       )}
       <pre

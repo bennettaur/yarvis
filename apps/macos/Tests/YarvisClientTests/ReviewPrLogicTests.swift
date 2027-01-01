@@ -343,6 +343,50 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
         #expect(text(nil) == nil)
     }
 
+    @Test func setupOutputIsFollowedAgainUntilTheRunEnds() {
+        var live = LiveSetupOutput()
+        live.streamStarted()
+        live.streamEnded()
+        #expect(live.lost)
+
+        live.streamStarted()
+        live.apply(.start(phase: "setup"))
+        #expect(!live.lost)
+        live.apply(.log("one\n"))
+        live.streamEnded()
+        #expect(!live.lost)
+
+        // The replay stands in for what was there, and may have lost its start.
+        live.streamStarted()
+        #expect(live.text == "one\n")
+        live.apply(.log("one\n"))
+        live.apply(.log("two\n"))
+        #expect(live.text == "one\ntwo\n")
+        live.apply(.done(phase: "setup", status: "succeeded", error: nil))
+        live.streamEnded()
+        #expect(live.done && !live.lost)
+    }
+
+    @Test func aRefreshIsNotTakenForSetup() {
+        var live = LiveSetupOutput()
+        live.streamStarted()
+        live.apply(.start(phase: "refresh"))
+        live.apply(.log("fetching\n"))
+        live.apply(.done(phase: "refresh", status: "ready", error: nil))
+        live.streamEnded()
+        #expect(live.lost && !live.done)
+        #expect(live.text.isEmpty)
+    }
+
+    @Test func aVeryLongSetupOutputKeepsItsEnd() {
+        var live = LiveSetupOutput()
+        live.streamStarted()
+        live.apply(.log(String(repeating: "x", count: 600 * 1024)))
+        live.apply(.log("last"))
+        #expect(live.text.hasSuffix("last"))
+        #expect(live.text.count < 300 * 1024)
+    }
+
     @Test func tabOwnerLabelDropsTheRepoWhenThereIsOnlyOne() {
         let a = pr(ref: gh("o", "api", 12))
         let b = pr(ref: gh("o", "api", 13))

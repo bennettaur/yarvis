@@ -100,4 +100,59 @@ describe("SetupTab", () => {
     await waitFor(() => runAgain(host) !== undefined, "the way to run it again");
     expect(host.textContent).toContain("There is no output to follow");
   });
+
+  it("picks up the output of a run started again after the first was lost", async () => {
+    let attempts = 0;
+    const end = new Promise<void>(() => {});
+    stubReviewApi({
+      followReviewPrProgress: async function* () {
+        if (++attempts === 1) return;
+        if (attempts === 2) throw new Error("connection lost");
+        yield { type: "log", text: "second run\n" };
+        await end;
+      },
+    });
+    const { host } = await mount({ setupStatus: "running", setupLog: null });
+    await waitFor(() => runAgain(host) !== undefined, "the way to run it again");
+    await waitFor(
+      () => host.querySelector("pre")?.textContent === "second run\n",
+      "the new run's output",
+      10_000,
+    );
+    expect(runAgain(host)).toBeUndefined();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  }, 15_000);
+
+  it("doesn't take another run's output for setup's", async () => {
+    stream([
+      { type: "start", phase: "refresh" },
+      { type: "log", text: "fetching\n" },
+      { type: "done", phase: "refresh", status: "ready", error: null },
+    ]);
+    const { host } = await mount({ setupStatus: "running", setupLog: null });
+    await waitFor(() => runAgain(host) !== undefined, "the way to run it again");
+    expect(host.textContent).not.toContain("fetching");
+  });
+
+  it("keeps only the end of a very long output", async () => {
+    stream(
+      [
+        { type: "log", text: `first${"x".repeat(300 * 1024)}` },
+        { type: "log", text: "last" },
+      ],
+      new Promise(() => {}),
+    );
+    const { host } = await mount({ setupStatus: "running", setupLog: null });
+    await waitFor(
+      () => host.querySelector("pre")?.textContent?.endsWith("last") === true,
+      "the end",
+    );
+    expect(host.querySelector("pre")?.textContent).toHaveLength(256 * 1024);
+  });
+
+  it("names no commit once a rerun was declined", async () => {
+    const { host } = await mount({ setupStatus: "failed", setupConsent: "declined" });
+    expect(host.textContent).toContain("Setup failed");
+    expect(host.textContent).not.toContain("abcdef0");
+  });
 });

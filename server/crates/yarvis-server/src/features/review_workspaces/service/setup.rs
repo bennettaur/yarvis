@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
-use yarvis_git::exec::{SETUP_LOG_CAP, keep_tail, run_setup_script};
+use yarvis_git::exec::{OutputSource, SETUP_LOG_CAP, keep_tail, run_setup_script};
 use yarvis_llm::error::LineRedactor;
 
 use super::lifecycle::PR_COLUMNS;
@@ -204,13 +204,19 @@ pub async fn answer_review_setup(
 /// printed, and could otherwise fill memory with one endless line.
 const MAX_PENDING_LINE: usize = 64 * 1024;
 
+/// How much of an endless line is held back so as not to cut a secret in two.
+const MAX_HELD_WORD: usize = 4 * 1024;
+
 /// The script's output on its way to the progress stream and the row, which
 /// keeps its tail. It is redacted a line at a time, since a secret can arrive
 /// split across two reads.
 struct SetupOutput<'a> {
     run: &'a RunHandle,
     redactor: LineRedactor,
-    pending: String,
+    /// The unfinished lines. One each, since the other output can interrupt a
+    /// line halfway through a secret.
+    stdout: String,
+    stderr: String,
     tail: String,
 }
 
@@ -219,52 +225,78 @@ impl<'a> SetupOutput<'a> {
         Self {
             run,
             redactor: LineRedactor::default(),
-            pending: String::new(),
+            stdout: String::new(),
+            stderr: String::new(),
             tail: String::new(),
         }
     }
 
-    fn push(&mut self, text: &str) {
-        self.pending.push_str(text);
+    fn pending(&mut self, source: OutputSource) -> &mut String {
+        match source {
+            OutputSource::Stdout => &mut self.stdout,
+            OutputSource::Stderr => &mut self.stderr,
+        }
+    }
+
+    fn push(&mut self, source: OutputSource, text: &str) {
+        let pending = self.pending(source);
+        // Postgres refuses a NUL, which would leave the run marked running.
+        // It goes before the redaction, which it would hide a secret from.
+        pending.push_str(&text.replace('\0', ""));
         // A carriage return ends a line too, or a progress bar would show
         // only once it is done.
-        if let Some(end) = self.pending.rfind(['\n', '\r']) {
-            let rest = self.pending.split_off(end + 1);
-            let lines = std::mem::replace(&mut self.pending, rest);
-            let redacted: String = lines
-                .split_inclusive(['\n', '\r'])
-                .map(|line| {
-                    let (body, line_break) = line.split_at(line.len() - 1);
-                    self.redactor.redact(body) + line_break
-                })
-                .collect();
-            self.send(&redacted);
+        if let Some(end) = pending.rfind(['\n', '\r']) {
+            let rest = pending.split_off(end + 1);
+            let lines = std::mem::replace(pending, rest);
+            self.send_redacted(&lines);
         }
-        if self.pending.len() >= MAX_PENDING_LINE {
-            self.flush();
+        let pending = self.pending(source);
+        if pending.len() >= MAX_PENDING_LINE {
+            let cut = pending
+                .char_indices()
+                .rfind(|(_, c)| !c.is_alphanumeric() && !"_-.+/=".contains(*c))
+                .map(|(at, c)| at + c.len_utf8())
+                .filter(|cut| pending.len() - cut <= MAX_HELD_WORD)
+                .unwrap_or(pending.len());
+            let rest = pending.split_off(cut);
+            let line = std::mem::replace(pending, rest);
+            self.send_redacted(&line);
         }
+    }
+
+    fn send_redacted(&mut self, lines: &str) {
+        let mut redacted = String::with_capacity(lines.len());
+        for line in lines.split_inclusive(['\n', '\r']) {
+            let body = line.trim_end_matches(['\n', '\r']);
+            // The redactor counts the lines of a private key, and the second
+            // half of a CRLF isn't one.
+            if !body.is_empty() {
+                redacted.push_str(&self.redactor.redact(body));
+            }
+            redacted.push_str(&line[body.len()..]);
+        }
+        self.send(redacted);
     }
 
     /// Adds a line of Yarvis's own.
     fn note(&mut self, text: &str) {
         self.flush();
         if !self.tail.is_empty() && !self.tail.ends_with('\n') {
-            self.send("\n");
+            self.send("\n".to_string());
         }
-        self.send(&format!("{text}\n"));
+        self.send(format!("{text}\n"));
     }
 
     fn flush(&mut self) {
-        let line = std::mem::take(&mut self.pending);
-        if !line.is_empty() {
-            let redacted = self.redactor.redact(&line);
-            self.send(&redacted);
+        for source in [OutputSource::Stdout, OutputSource::Stderr] {
+            let line = std::mem::take(self.pending(source));
+            if !line.is_empty() {
+                self.send_redacted(&line);
+            }
         }
     }
 
-    fn send(&mut self, text: &str) {
-        // Postgres refuses a NUL, which would leave the run marked running.
-        let text = text.replace('\0', "");
+    fn send(&mut self, text: String) {
         self.tail.push_str(&text);
         keep_tail(&mut self.tail, SETUP_LOG_CAP);
         self.run.emit(ReviewProgressEvent::Log { text });
@@ -329,7 +361,7 @@ async fn run_script(
     let clone_path = review_clone_path(root, &pr.pr_ref).map_err(|e| safe_message(&e))?;
     let worktree = PathBuf::from(&pr.worktree_path);
     let snapshot = snapshot_git_state(&clone_path, &worktree).map_err(|e| safe_message(&e))?;
-    let mut on_chunk = |text: &str| output.push(text);
+    let mut on_chunk = |source, text: &str| output.push(source, text);
     // The scrubbed environment minus the SSH agent: no provider secrets, no
     // git credentials, no way to borrow the user's keys.
     let result = run_setup_script(
@@ -365,6 +397,9 @@ async fn run_script(
 mod tests {
     use super::*;
     use crate::features::review_workspaces::progress::Progress;
+    use OutputSource::{Stderr, Stdout};
+
+    const TOKEN: &str = "ghp_a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2a1B2";
 
     fn kept(feed: impl FnOnce(&mut SetupOutput<'_>)) -> String {
         let run = Progress::default().claim_run("pr").unwrap();
@@ -380,7 +415,7 @@ mod tests {
             format!("-----BEGIN PRIVATE KEY-----\n{line}\n{line}\n-----END PRIVATE KEY-----\nok\n");
         let log = kept(|output| {
             for piece in text.as_bytes().chunks(7) {
-                output.push(std::str::from_utf8(piece).unwrap());
+                output.push(Stdout, std::str::from_utf8(piece).unwrap());
             }
         });
         assert!(!log.contains("MIIEvQIB"), "{log}");
@@ -390,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn keeps_an_unfinished_last_line_and_puts_a_note_on_its_own() {
         let log = kept(|output| {
-            output.push("10%\r20%\r\nno newline\0");
+            output.push(Stdout, "10%\r20%\r\nno newline\0");
             output.note("setup script exited 1");
         });
         assert_eq!(log, "10%\r20%\r\nno newline\nsetup script exited 1\n");
@@ -399,11 +434,48 @@ mod tests {
     #[tokio::test]
     async fn sends_an_endless_line_on_and_keeps_only_the_end_of_the_output() {
         let log = kept(|output| {
-            output.push(&"é ".repeat(MAX_PENDING_LINE));
-            assert!(output.pending.is_empty());
-            output.push("end");
+            output.push(Stdout, &"é ".repeat(MAX_PENDING_LINE));
+            assert!(output.stdout.is_empty());
+            output.push(Stdout, "end");
         });
         assert!(log.len() <= SETUP_LOG_CAP, "{}", log.len());
         assert!(log.ends_with("é end"));
+    }
+
+    #[tokio::test]
+    async fn redacts_a_token_the_other_output_interrupts() {
+        let (start, end) = TOKEN.split_at(12);
+        let log = kept(|output| {
+            output.push(Stdout, &format!("using {start}"));
+            output.push(Stderr, "warning: old lockfile\n");
+            output.push(Stdout, &format!("{end}\n"));
+        });
+        assert!(!log.contains(end), "{log}");
+        assert!(log.contains("warning: old lockfile\n"), "{log}");
+    }
+
+    #[tokio::test]
+    async fn redacts_a_token_with_nuls_or_across_the_cut_in_an_endless_line() {
+        let spaced: String = TOKEN.chars().flat_map(|c| [c, '\0']).collect();
+        let (start, end) = TOKEN.split_at(12);
+        let log = kept(|output| {
+            output.push(Stdout, &format!("{spaced}\n"));
+            output.push(
+                Stdout,
+                &format!("{}{start}", "x ".repeat(MAX_PENDING_LINE / 2)),
+            );
+            output.push(Stdout, &format!("{end}\n"));
+        });
+        assert!(!log.contains(end), "{}", &log[log.len() - 200..]);
+    }
+
+    #[tokio::test]
+    async fn redacts_all_of_a_long_key_with_crlf_line_ends() {
+        let line = "MIIEvQIBADANBgkq".repeat(4);
+        let log = kept(|output| {
+            output.push(Stdout, "-----BEGIN PRIVATE KEY-----\r\n");
+            output.push(Stdout, &format!("{line}\r\n").repeat(200));
+        });
+        assert!(!log.contains("MIIEvQIB"), "{log}");
     }
 }

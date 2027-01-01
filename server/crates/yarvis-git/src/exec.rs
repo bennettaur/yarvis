@@ -274,12 +274,20 @@ pub async fn run_capped_bytes(
     })
 }
 
+/// Which of a command's two outputs a chunk came from. Their chunks can
+/// interleave in the middle of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputSource {
+    Stdout,
+    Stderr,
+}
+
 /// Runs a command, handing stdout and stderr to `on_chunk` as they arrive,
 /// and answers with the exit code. Used to show setup-script output live.
 pub async fn run_streaming(
     args: &[String],
     mut opts: RunOptions,
-    on_chunk: &mut (dyn FnMut(&str) + Send),
+    on_chunk: &mut (dyn FnMut(OutputSource, &str) + Send),
 ) -> Result<i32, ExecError> {
     opts.stdin = None;
     // A hung script (waiting on stdin, or a long-lived server it started) must
@@ -300,13 +308,13 @@ pub async fn run_streaming(
                 n = read_some(&mut stdout, &mut out_buf), if stdout.is_some() => {
                     match n? {
                         0 => stdout = None,
-                        n => on_chunk(&String::from_utf8_lossy(&out_buf[..n])),
+                        n => on_chunk(OutputSource::Stdout, &String::from_utf8_lossy(&out_buf[..n])),
                     }
                 }
                 n = read_some(&mut stderr, &mut err_buf), if stderr.is_some() => {
                     match n? {
                         0 => stderr = None,
-                        n => on_chunk(&String::from_utf8_lossy(&err_buf[..n])),
+                        n => on_chunk(OutputSource::Stderr, &String::from_utf8_lossy(&err_buf[..n])),
                     }
                 }
             }
@@ -339,7 +347,7 @@ pub struct SetupScriptResult {
 pub async fn run_setup_script(
     cwd: PathBuf,
     script: &str,
-    on_chunk: &mut (dyn FnMut(&str) + Send),
+    on_chunk: &mut (dyn FnMut(OutputSource, &str) + Send),
     without_env: Vec<String>,
 ) -> Result<SetupScriptResult, ExecError> {
     let mut log_tail = String::new();
@@ -350,10 +358,10 @@ pub async fn run_setup_script(
         without_env,
         ..RunOptions::default()
     };
-    let exit_code = run_streaming(&args, opts, &mut |text: &str| {
+    let exit_code = run_streaming(&args, opts, &mut |source, text: &str| {
         log_tail.push_str(text);
         keep_tail(&mut log_tail, SETUP_LOG_CAP);
-        on_chunk(text);
+        on_chunk(source, text);
     })
     .await?;
     Ok(SetupScriptResult {
@@ -626,7 +634,7 @@ mod tests {
         let result = run_setup_script(
             dir.path().to_path_buf(),
             "echo out; echo err >&2; exit 2",
-            &mut |text: &str| seen.push_str(text),
+            &mut |_, text: &str| seen.push_str(text),
             vec![],
         )
         .await
