@@ -1572,7 +1572,7 @@ through the whole PR again.
 
 **Where you last reviewed** is recorded for you. Submitting a review (approve,
 request changes or comment) or posting a line comment through Yarvis records
-the commit you were looking at, from a review workspace or the PRs tab. Your
+the commit it went on, from a review workspace or the PRs tab. Your
 own reviews on GitHub, and your votes on Azure DevOps, count too: GitHub says
 which commit each review was made on, and an Azure vote is matched to the push
 it came after. **⋯ → Mark reviewed here** in the PR bar records the checkout's

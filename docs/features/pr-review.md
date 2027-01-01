@@ -173,7 +173,7 @@ approve the older commit, or load and read the new ones, then close the box and
 open it again. An approval on GitHub still counts toward merging after a later
 push, unless the branch's rules dismiss stale approvals. An Azure DevOps vote
 covers the whole PR, so Yarvis refuses to approve there until you have loaded the
-new commits. For a PR from a fork it can miss a push from the last few moments.
+new commits.
 
 A comment goes on the commit its lines were picked at. **Load new commits** asks
 you to finish a comment you are writing first.
@@ -577,9 +577,9 @@ Yarvis confirms delivery, not that the work is done.
 
 ### See what changed since your review
 
-Yarvis remembers where you last reviewed each PR: the commit you were looking
-at when you approved, requested changes or posted a comment here, or when you
-reviewed it on GitHub (or voted on it in Azure DevOps). When the PR has moved
+Yarvis remembers where you last reviewed each PR: the commit your
+approval, request for changes or comment here went on, or the one you
+reviewed on GitHub (or voted on it in Azure DevOps). When the PR has moved
 on since, a note under the header says so — **3 new commits since your
 review**, or that it was force-pushed — with **See what changed in a review
 workspace**. That opens the PR in a [review workspace](review-workspaces.md) on

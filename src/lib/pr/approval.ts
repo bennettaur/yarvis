@@ -22,8 +22,9 @@ export function approvalNotice(
 ): string | null {
   if (!opened || (!newCommits && (!shown || shown === opened))) return null;
   const sha = opened.slice(0, 7);
-  const reopen = "load and read them, then close this form and open it again.";
-  return provider === "azure"
-    ? `The PR has commits other than ${sha}, which you opened this form at. An Azure DevOps vote covers the whole PR, so Yarvis won't send one from here. To approve, ${reopen}`
-    : `The PR has commits other than ${sha}, which you opened this form at. Your approval goes on ${sha} only. To approve the others, ${reopen}`;
+  const effect =
+    provider === "azure"
+      ? `An Azure DevOps vote covers the whole PR, so Yarvis refuses this one unless ${sha} is still the latest commit.`
+      : `Your approval goes on ${sha} only.`;
+  return `The PR has moved on from ${sha}, the commit you opened this form at. ${effect} To approve the latest commits, bring them in and read them, then close this form and open it again.`;
 }

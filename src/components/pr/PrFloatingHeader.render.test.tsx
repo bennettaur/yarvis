@@ -562,7 +562,9 @@ describe("PrFloatingHeader approval commit", () => {
   const OLD = "a".repeat(40);
   const NEW = "b".repeat(40);
 
-  const header = (diffHeadSha: string, newCommits = false, pr = summary()) =>
+  afterAll(resetPrApi);
+
+  const header = (diffHeadSha: string | null, newCommits = false, pr = summary()) =>
     createElement(PrFloatingHeader, {
       pr,
       detail: detail({ viewerReview: "pending" }),
@@ -573,8 +575,8 @@ describe("PrFloatingHeader approval commit", () => {
       onToggleStar: async () => {},
     });
 
-  const open = async () => {
-    const mounted = await mountForInteraction(header(OLD));
+  const open = async (at: string | null = OLD) => {
+    const mounted = await mountForInteraction(header(at));
     const approve = () =>
       [...mounted.host.querySelectorAll("button")].filter((b) => b.textContent === "Approve");
     await act(async () => approve()[0]?.click());
@@ -597,8 +599,23 @@ describe("PrFloatingHeader approval commit", () => {
     await act(async () => approve()[1]?.click());
     await waitFor(() => sent.length === 1, "the approval");
     expect(sent).toEqual([OLD]);
+    await waitFor(() => !host.querySelector('[role="dialog"]'), "the form to close");
     unmount();
-    resetPrApi();
+  });
+
+  it("sends nothing from a form opened before any commit was on screen", async () => {
+    const sent: unknown[] = [];
+    stubPrApi({
+      applyReviewAction: async (...args) => {
+        sent.push(args);
+      },
+    });
+    const { host, approve, rerender, unmount } = await open(null);
+    await act(async () => rerender(header(NEW)));
+    await act(async () => approve()[1]?.click());
+    await waitFor(() => host.textContent?.includes("open it again") ?? false, "the refusal");
+    expect(sent).toEqual([]);
+    unmount();
   });
 
   it("closes the form when another PR of the stack is shown", async () => {

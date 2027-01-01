@@ -208,6 +208,7 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         let pushed = diff.admits(polled: "new", shown: "old")
         #expect(!pushed)
         #expect(diff.head == "old")
+        #expect(diff.hasNewCommits(shown: "old"))
         let text = diff.newCommitsText(shown: "old", provider: .github)
         #expect(text?.contains("stays at old until") == true)
         #expect(text?.contains("checks") == false)

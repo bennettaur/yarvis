@@ -21,7 +21,9 @@ describe("approvalNotice", () => {
   });
 
   it("says an Azure vote can't leave the newer commits out", () => {
-    expect(approvalNotice("azure", A, B, false)).toContain("Yarvis won't send one");
+    expect(approvalNotice("azure", A, B, false)).toContain(
+      "Yarvis refuses this one unless aaaaaaa",
+    );
   });
 });
 

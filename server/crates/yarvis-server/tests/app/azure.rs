@@ -303,7 +303,7 @@ async fn rejects_vote_minus_10_with_a_whitespace_only_body_with_400() {
 /// An Azure whose PR 1 was last pushed to at `head`.
 fn pr_at(fake: &FakeAzure, head: &str) {
     fake.answer_with(json!({
-        "authenticatedUser": { "id": "user-1" },
+        "authenticatedUser": { "id": "user-1" }, "pullRequestId": 1,
         "sourceRefName": "refs/heads/fix",
         "status": "active",
         "value": [{ "name": "refs/heads/fix", "objectId": head }],
@@ -346,6 +346,40 @@ async fn refuses_an_approving_vote_that_names_no_commit() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("headSha"));
     assert_eq!(votes_cast(&fake), 0);
+}
+
+#[tokio::test]
+async fn casts_no_approving_vote_when_the_prs_commit_cant_be_read() {
+    let (api, fake, _dir) = configured().await;
+    let url = format!("{PR}/vote");
+    let approve = || {
+        let body = json!({ "vote": 10, "headSha": "a".repeat(40) });
+        api.call("POST", &url, Some(body))
+    };
+    fake.answer_with(json!({ "authenticatedUser": { "id": "user-1" }, "pullRequestId": 1 }));
+    let (status, body) = approve().await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("didn't say which commit")
+    );
+    fake.answer(500);
+    let (status, _) = approve().await;
+    assert!(!status.is_success());
+    assert_eq!(votes_cast(&fake), 0);
+}
+
+#[tokio::test]
+async fn clears_a_vote_without_naming_a_commit() {
+    let (api, fake, _dir) = configured().await;
+    pr_at(&fake, &"b".repeat(40));
+    let (status, _) = api
+        .call("POST", &format!("{PR}/vote"), Some(json!({ "vote": 0 })))
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(votes_cast(&fake), 1);
 }
 
 #[tokio::test]

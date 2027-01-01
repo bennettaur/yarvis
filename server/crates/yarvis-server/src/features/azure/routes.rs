@@ -469,13 +469,16 @@ async fn check_reviewed_head(
             ApiError::bad_request("an approval needs headSha, the commit you reviewed").into(),
         );
     };
-    if az.pushed_head(r).await?.as_deref() != Some(reviewed) {
-        return Err(ApiError::conflict(
-            "New commits were pushed since the commit you reviewed, and an Azure DevOps vote covers the whole PR. Load and read them, then approve.",
-        )
-        .into());
-    }
-    Ok(())
+    let refusal = match az.pushed_head(r).await? {
+        Some(head) if head == reviewed => return Ok(()),
+        Some(_) => {
+            "New commits were pushed since the commit you reviewed, and an Azure DevOps vote covers the whole PR. Load and read them, then approve. If they aren't shown yet, reload in a moment."
+        }
+        None => {
+            "Azure DevOps didn't say which commit the PR is at, so the approval wasn't sent. Try again in a moment."
+        }
+    };
+    Err(ApiError::conflict(refusal).into())
 }
 
 /// Casts a vote (10 approves, -10 rejects). An optional `body` is posted as a

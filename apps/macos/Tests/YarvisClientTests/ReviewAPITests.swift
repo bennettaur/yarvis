@@ -188,10 +188,11 @@ private let workspaceJSON = #"""
 
     @Test func anApprovalGoesToTheCommitItsFormWasOpenedAt() async throws {
         let (c, id) = client(200, #"{"ok":true}"#)
-        let form = ApprovalForm(ref: gh, opened: SeenCommits(headSha: sha, mergeBaseSha: "m"))
+        let base = String(repeating: "c", count: 40)
+        let form = ApprovalForm(ref: gh, opened: SeenCommits(headSha: sha, mergeBaseSha: base))
         try await form.send(c, body: nil)
         let (_, body) = try only(id)
-        #expect(body == .object(["event": .string("APPROVE"), "headSha": .string(sha), "mergeBaseSha": .string("m")]))
+        #expect(body == .object(["event": .string("APPROVE"), "headSha": .string(sha), "mergeBaseSha": .string(base)]))
         await #expect(throws: ReviewRefused.self) {
             try await ApprovalForm(ref: gh, opened: SeenCommits()).send(c, body: nil)
         }
@@ -207,7 +208,7 @@ private let workspaceJSON = #"""
             #expect(notice?.contains("Your approval goes on aaaaaaa only") == true)
         }
         let azure = ApprovalForm(ref: az, opened: SeenCommits(headSha: sha))
-        #expect(azure.notice(shown: newer, newCommits: false)?.contains("Yarvis won't send one") == true)
+        #expect(azure.notice(shown: newer, newCommits: false)?.contains("Yarvis refuses this one unless aaaaaaa") == true)
     }
 
     @Test func reviewVerdictsUseEachProvidersVocabulary() async throws {

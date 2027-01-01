@@ -855,12 +855,19 @@ impl AzureDevOpsClient {
     /// The newest commit pushed to the PR. An open PR's is read from its branch,
     /// since the commit on the PR itself is from Azure's last test merge, which
     /// trails a push. A fork's branch is in another repo, so a fork's PR gets
-    /// the trailing commit.
+    /// its last recorded push, which is also where its diff comes from.
     pub async fn pushed_head(&self, r: &AzureRef) -> Result<Option<String>, ClientError> {
         let pr = self.pr_raw(r).await?;
+        let ended = matches!(pr.status.as_deref(), Some("completed" | "abandoned"));
         let tip = match &pr.source_ref_name {
-            Some(name) if pr.fork_source.is_none() => self.branch_tip(r, name).await?,
-            _ => None,
+            _ if ended => None,
+            _ if pr.fork_source.is_some() => self
+                .iterations(r)
+                .await?
+                .pop()
+                .and_then(|push| commit_id(&push.source_ref_commit)),
+            Some(name) => self.branch_tip(r, name).await?,
+            None => None,
         };
         Ok(tip.or_else(|| commit_id(&pr.last_merge_source_commit)))
     }

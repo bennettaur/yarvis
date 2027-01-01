@@ -412,7 +412,7 @@ describe("PrDetailView after a push", () => {
     expect(sent.map((s) => s.headSha)).toEqual([OLD, OLD]);
     expect(text()).toContain("vote covers the whole PR, so load them");
     await clickButton("Approve");
-    await waitFor(() => text().includes("Yarvis won't send one"), "the form's notice");
+    await waitFor(() => text().includes("Yarvis refuses this one"), "the form's notice");
     await clickButton("Cancel");
     expect(new Set(patchRefs)).toEqual(new Set([OLD]));
 

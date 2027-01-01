@@ -1384,15 +1384,23 @@ async fn refuses_the_head_of_a_forks_pr_and_of_one_azure_hasnt_worked_out() {
 }
 
 #[tokio::test]
-async fn reads_the_pushed_head_from_the_branch_and_a_forks_from_the_pr() {
+async fn reads_the_commit_last_pushed_to_a_pr() {
     let mut fork = raw_pr("active");
     fork["forkSource"] = json!({ "repository": { "name": "web-fork" } });
-    for (pr, expected) in [(raw_pr("active"), PUSHED), (fork, SHA)] {
+    let branch = json!({ "value": [{ "name": "refs/heads/refunds", "objectId": PUSHED }] });
+    let none = json!({ "value": [] });
+    for (pr, refs, pushes, expected) in [
+        (raw_pr("active"), &branch, &none, PUSHED),
+        (fork.clone(), &branch, &two_pushes(), "newest"),
+        // With nothing newer to read, the PR's own commit is the best there is.
+        (raw_pr("active"), &none, &none, SHA),
+        (fork, &branch, &none, SHA),
+        // A branch reused after the merge isn't part of the PR.
+        (raw_pr("completed"), &branch, &none, SHA),
+    ] {
         let fake = routes(vec![
-            containing(
-                "/refs?filter=",
-                json!({ "value": [{ "name": "refs/heads/refunds", "objectId": PUSHED }] }),
-            ),
+            containing("/refs?filter=", refs.clone()),
+            ending("/iterations", pushes.clone()),
             any(pr),
         ]);
         let head = client(fake).pushed_head(&pr_41()).await.unwrap();

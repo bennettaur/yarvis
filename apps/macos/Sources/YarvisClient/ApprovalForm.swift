@@ -17,11 +17,11 @@ public struct ApprovalForm: Equatable, Sendable {
     public func notice(shown: String?, newCommits: Bool) -> String? {
         guard let head = opened.headSha, newCommits || (shown != nil && shown != head) else { return nil }
         let sha = head.prefix(7)
-        let moved = "The PR has commits other than \(sha), which you opened this form at."
-        let reopen = "load and read them, then close this form and open it again."
-        return ref.prProvider == .azure
-            ? "\(moved) An Azure DevOps vote covers the whole PR, so Yarvis won't send one from here. To approve, \(reopen)"
-            : "\(moved) Your approval goes on \(sha) only. To approve the others, \(reopen)"
+        let effect = ref.prProvider == .azure
+            ? "An Azure DevOps vote covers the whole PR, so Yarvis refuses this one unless \(sha) is still the latest commit."
+            : "Your approval goes on \(sha) only."
+        return "The PR has moved on from \(sha), the commit you opened this form at. \(effect) To approve the latest "
+            + "commits, bring them in and read them, then close this form and open it again."
     }
 
     /// Approves the commit the form was opened at.
