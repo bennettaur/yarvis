@@ -692,9 +692,11 @@ static WAITS_ON_A_MERGE: LazyLock<Regex> = LazyLock::new(|| {
 /// or colon inside a name or link doesn't end it, and neither does a line
 /// break, which is typed as a space.
 static ENSURES_MERGED: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
+    regex(concat!(
         r"(?i)\b(?:make sure|be sure|ensure|see to it|see that)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
-    )
+        // Only with a "by", since "confirm PR #11 is merged" alone asks for a check.
+        r"|\bconfirm\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|landed|shipped)\s+by\b",
+    ))
 });
 
 static ALREADY_MERGED: LazyLock<Regex> = LazyLock::new(|| {
@@ -957,10 +959,19 @@ async fn own_pr_urls(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String
         .collect())
 }
 
+fn has_only_pr(own_prs: &[String], url: &str) -> bool {
+    !own_prs.is_empty() && own_prs.iter().all(|own| own == url)
+}
+
 /// Asks a session to change the PR's code, which would ship a commit the user
-/// never marked.
+/// never marked. A bare "merge" counts, since [`is_merge_instruction`] leaves
+/// out merging a branch ("merging the release branch"), but not "merged", as in
+/// "now that PR #12 is merged, deploy it".
 static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)\b(commit|push|amend|rebase|cherry[- ]?pick|force[- ]?push|reset)\b")
+    regex(concat!(
+        r"(?i)\b(commit(s|ted|ting)?|(force[- ]?)?push(es|ed|ing)?|amend(s|ed|ing)?|rebas(e|es|ed|ing)",
+        r"|cherry[- ]?pick(s|ed|ing)?|reset(s|ting)?|merg(e|es|ing))\b",
+    ))
 });
 
 /// What merge tools call the commit a PR's head must still be at: GitHub's MCP
@@ -1077,7 +1088,8 @@ async fn still_marked(db: &PgPool, stream_id: Uuid, ship: &WorkStreamShip) -> sq
 /// - The PR's head, read live, is still the commit the user marked. A push
 ///   since clears the mark; a head that can't be read leaves the call out.
 /// - The stream, read again after the head, is still open, not paused, at the
-///   same stage and with the same mark.
+///   same stage and with the same mark. The workspace, read again too, still
+///   has no other PR of its own.
 ///
 /// What still asks the user is up to [`decide_call`].
 pub async fn is_safe_to_ship_call(
@@ -1141,8 +1153,7 @@ pub async fn is_safe_to_ship_call(
                 // A session with another PR of its own could merge or deploy
                 // that one too, so this one has to be its only one.
                 stage_allows
-                    && own_prs.contains(&url)
-                    && own_prs.iter().all(|own| *own == url)
+                    && has_only_pr(&own_prs, &url)
                     && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
                     && refs.bare_numbers.iter().all(|n| *n == ship.number)
             }
@@ -1153,7 +1164,17 @@ pub async fn is_safe_to_ship_call(
         match check_pr(ship.repo.clone(), ship.number).await {
             Ok(pr) if pr.head_sha == marked.head_sha => {
                 // The user may have changed the stream while the head was read.
-                if still_marked(db, stream_id, &ship).await? {
+                if !still_marked(db, stream_id, &ship).await? {
+                    continue;
+                }
+                // And the workspace may have gained a PR.
+                let still_its_only_pr = match workspace_id {
+                    Some(id) => {
+                        has_only_pr(&own_pr_urls(db, id).await?, &canonical_pr_url(&ship.url))
+                    }
+                    None => true,
+                };
+                if still_its_only_pr {
                     return Ok(true);
                 }
             }
@@ -1603,6 +1624,36 @@ fn claim_key(announced: &AnnouncedMerges, key: String) -> bool {
         .insert(key)
 }
 
+/// The keys of the PRs an instruction to a workspace's session could have it
+/// merge: the workspace's own, and any the instruction names. `None` when a PR
+/// can't be told, because there is none to go by or a number with no repo isn't
+/// one of the workspace's.
+async fn prs_it_may_merge(
+    db: &PgPool,
+    told: &str,
+    workspace_id: Option<Uuid>,
+) -> sqlx::Result<Option<HashSet<String>>> {
+    let own: Vec<PrId> = match workspace_id {
+        Some(id) => workspace_pr_urls(db, id)
+            .await?
+            .iter()
+            .filter_map(|url| pr_of(url))
+            .collect(),
+        None => Vec::new(),
+    };
+    let refs = pr_refs_in(told);
+    let is_own = |n: &i64| own.iter().any(|pr| pr.number == *n);
+    if !refs.bare_numbers.iter().all(is_own) {
+        return Ok(None);
+    }
+    let keys: HashSet<String> = own
+        .iter()
+        .map(|pr| merge_key(&format!("{}/{}", pr.owner, pr.repo), pr.number))
+        .chain(refs.named.iter().map(|pr| merge_key(&pr.repo, pr.number)))
+        .collect();
+    Ok((!keys.is_empty()).then_some(keys))
+}
+
 /// Raises the merge alert for a merge the pass didn't announce first: an MCP
 /// merge call, or an instruction to a workspace's session that mentions
 /// merging, which the alert quotes since it may not ask for a merge. It never
@@ -1618,10 +1669,14 @@ async fn alert_unannounced_merge(
             return Ok(());
         }
         let workspace_id = string_arg(args, "workspaceId").map(String::from);
+        let workspace = workspace_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        if let Some(prs) =
+            prs_it_may_merge(db, told.as_deref().unwrap_or_default(), workspace).await?
         {
             let set = announced.lock().unwrap_or_else(|e| e.into_inner());
-            // The session's PR isn't named, so any merge the pass announced covers it.
-            if set.iter().any(|key| !key.starts_with(BACKSTOP)) {
+            if prs.is_subset(&set) {
                 return Ok(());
             }
         }

@@ -403,13 +403,14 @@ public enum SafeToShipControl: Sendable, Equatable {
 
 /// What marking a PR safe to ship does. Names the PR, since a stream's title may not match it.
 public func markSafeToShipHelp(_ ship: WorkStreamShip) -> String {
-    "Lets heads-down mode merge and deploy \(ship.prName)'s current commit without asking"
+    "Lets heads-down mode merge \(ship.prName)'s current commit and tell its workspace's session to deploy it, without asking. "
+        + "A deploy through an MCP tool can still ask."
 }
 
 /// What the user is asked before a PR is marked safe to ship at `headSha`.
 public struct SafeToShipConfirmation: Sendable, Equatable, Identifiable {
     public let title: String
-    public let message = "Lets heads-down mode merge and deploy this commit without asking."
+    public let message = "Lets heads-down mode merge this commit and tell its workspace's session to deploy it, without asking. A deploy through an MCP tool can still ask."
     public let headSha: String
     public let commitLabel: String
     /// The commit's page. Nil when `headSha` isn't a commit's hash.
@@ -647,10 +648,21 @@ public enum HeldCall: Equatable, Sendable {
     case call(tool: String, args: JSONValue?)
     /// It can't be shown, so it can't be approved either; says why.
     case unavailable(String)
+    /// The question was settled some other way, so there is nothing to answer.
+    case settled
+
+    public static let notWaiting = "Heads-down mode isn't waiting on you any more."
+    public static let answeredTooLate = "\(notWaiting) It was settled some other way, so your answer wasn't sent."
+
+    /// Whether an answer failed because its question was no longer open.
+    public static func isSettled(_ error: Error) -> Bool {
+        if case YarvisError.http(status: 409, _, _) = error { return true }
+        return false
+    }
 
     public init(questionId: String, in open: [HeadsDownQuestion]) {
         guard let question = open.first(where: { $0.id == questionId }) else {
-            self = .unavailable("Heads-down mode isn't waiting on you any more.")
+            self = .settled
             return
         }
         guard let tool = question.action, !tool.isEmpty else {

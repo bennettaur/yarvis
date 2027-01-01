@@ -369,7 +369,7 @@ async fn alerts_for_a_merge_the_user_approved_on_an_earlier_pass() {
 async fn alerts_when_it_tells_a_session_to_merge_without_announcing_a_merge_first() {
     let api = Api::new().await;
     let run = run(api.db(), None).await;
-    seed_workspace(api.db(), 60).await;
+    workspace_with_own_pr(api.db(), false).await;
     stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
     let args = json!({ "workspaceId": WORKSPACE_ID, "instruction": "Merge PR #12" });
 
@@ -399,6 +399,50 @@ async fn alerts_when_it_tells_a_session_to_merge_without_announcing_a_merge_firs
     assert_eq!(merge["number"], Value::Null);
     assert_eq!(merge["workspaceId"], WORKSPACE_ID);
     assert!(merge["why"].as_str().unwrap().ends_with("\n\nMerge PR #12"));
+}
+
+#[tokio::test]
+async fn alerts_for_an_instruction_unless_every_pr_it_may_merge_was_announced() {
+    const BILLING: &str = "acme/billing#12";
+    const WEB: &str = "acme/web#3";
+    // The workspace's own PR is acme/billing#12.
+    let cases: [(&str, &[&str], i64); 9] = [
+        ("Merge it", &[BILLING], 0),
+        ("Merge PR #12", &[BILLING], 0),
+        ("Merge acme/billing#12", &[BILLING], 0),
+        ("Merge it and acme/web#3", &[BILLING, WEB], 0),
+        ("Merge it", &[WEB], 1),
+        ("Merge PR #12", &[WEB], 1),
+        ("Merge acme/web#3", &[BILLING], 1),
+        ("Merge PR #3", &[BILLING, WEB], 1),
+        ("Merge PR #12", &["acme/web#12"], 1),
+    ];
+    for (instruction, keys, alerts) in cases {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        workspace_with_own_pr(api.db(), false).await;
+        stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
+        let args = json!({ "workspaceId": WORKSPACE_ID, "instruction": instruction });
+        Hooks::new(&api, &run, announced(keys))
+            .request("ws", "send_workspace_instruction", args)
+            .await;
+        assert!(approved(&api, "ws").await, "{instruction}");
+        let raised = info_items(api.db()).await;
+        assert_eq!(raised, alerts, "{instruction} with {keys:?} announced");
+    }
+}
+
+#[tokio::test]
+async fn alerts_for_a_session_whose_pr_isnt_known_though_a_merge_was_announced() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    seed_workspace(api.db(), 60).await;
+    stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
+    let args = json!({ "workspaceId": WORKSPACE_ID, "instruction": "Merge it" });
+    Hooks::new(&api, &run, announced(&["acme/billing#12"]))
+        .request("ws", "send_workspace_instruction", args)
+        .await;
+    assert_eq!(info_items(api.db()).await, 1);
 }
 
 #[tokio::test]

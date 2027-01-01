@@ -225,8 +225,9 @@ private struct HeadsDownRiskBadge: View {
 /// denies it, passing on any directions the user typed, and opens the PR. A
 /// held instruction to a workspace's session is shown with its text. When the
 /// feedback couldn't be checked there is no PR to name, so it shows the question
-/// and the exact call, and Approve waits for it. Escape puts it away for
-/// now; it still waits under Needs you.
+/// and the exact call, and Approve waits for it. Later, or Escape, puts it
+/// away for now; it still waits under Needs you. Once the question has been
+/// settled some other way, all it offers is Close, which clears its item.
 private struct HeadsDownMergeReviewSheet: View {
     let model: HeadsDownModel
     let item: AttentionItem
@@ -241,6 +242,10 @@ private struct HeadsDownMergeReviewSheet: View {
     /// Nil until it has loaded.
     @State private var heldCall: HeldCall?
     @State private var heldCallError: String?
+    /// The server refused the answer because the question wasn't open.
+    @State private var tooLate = false
+
+    private var settled: Bool { tooLate || heldCall == .settled }
 
     private struct Shown: Equatable {
         var question: String?
@@ -249,12 +254,13 @@ private struct HeadsDownMergeReviewSheet: View {
         var heldCall: HeldCall?
         var heldCallError: String?
         var error: String?
+        var settled: Bool
     }
 
     var body: some View {
         ArmedWhileUnchanged(
             shown: Shown(question: item.body, review: review, remaining: remaining, heldCall: heldCall,
-                         heldCallError: heldCallError, error: error),
+                         heldCallError: heldCallError, error: error, settled: settled),
             delay: mergePopupArmingDelay, content: sheet)
             // A later pass can raise the same merge again, unchecked this time.
             .task(id: review.unchecked != nil) { if review.unchecked != nil { await loadHeldCall() } }
@@ -289,7 +295,7 @@ private struct HeadsDownMergeReviewSheet: View {
                         }
                     case .unavailable(let why)?:
                         Text(why).foregroundStyle(.red)
-                    case nil:
+                    case .settled?, nil:
                         EmptyView()
                     }
                     if review.unchecked != nil, let heldCallError { Text(heldCallError).foregroundStyle(.red) }
@@ -299,7 +305,7 @@ private struct HeadsDownMergeReviewSheet: View {
                               text: $directions, axis: .vertical)
                         .lineLimit(2...4)
                         .textFieldStyle(.roundedBorder)
-                        .disabled(busy || !acceptsTyping)
+                        .disabled(busy || settled || !acceptsTyping)
                         .accessibilityLabel("Directions with a denial")
                     if let error { Text(error).foregroundStyle(.red) }
                     if remaining > 0 {
@@ -311,21 +317,32 @@ private struct HeadsDownMergeReviewSheet: View {
             }
             Divider()
             HStack {
-                Button("Later") { model.deferReview(item) }
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(!armed)
-                    .help("Put this away for now; it still waits under Needs you")
-                Spacer()
+                // Here rather than in the body, where long feedback can scroll it out of sight.
+                if settled {
+                    Text(tooLate ? HeldCall.answeredTooLate : HeldCall.notWaiting).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                }
+                // Nothing waits behind a settled question, so its item would only pop up again.
+                Button(settled ? "Close" : "Later") {
+                    if settled { model.dismissMerge(item) } else { model.deferReview(item) }
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(!armed)
+                .help(settled ? "" : "Put this away for now; it still waits under Needs you")
                 // Neither gets focus or a default shortcut, so typing that carries on
                 // can't answer it once armed.
-                Group {
-                    Button(review.denyLabel) { answer(approve: false) }
-                    Button(review.approveLabel) { answer(approve: true) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
-                        .disabled(review.unchecked != nil && heldCall?.canApprove != true)
+                if !settled {
+                    Spacer()
+                    Group {
+                        Button(review.denyLabel) { answer(approve: false) }
+                        Button(review.approveLabel) { answer(approve: true) }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .disabled(review.unchecked != nil && heldCall?.canApprove != true)
+                    }
+                    .disabled(busy || !armed)
                 }
-                .disabled(busy || !armed)
             }
             .padding()
         }
@@ -356,7 +373,7 @@ private struct HeadsDownMergeReviewSheet: View {
                 // Stays busy on success: the item goes once the bell hears it was answered.
                 try await model.answer(review, approve: approve, directions: directions)
             } catch {
-                self.error = error.localizedDescription
+                if HeldCall.isSettled(error) { tooLate = true } else { self.error = error.localizedDescription }
                 busy = false
             }
         }

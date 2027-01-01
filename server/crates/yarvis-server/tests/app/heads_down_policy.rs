@@ -119,6 +119,31 @@ async fn seed_workspace(db: &PgPool, created_minutes_ago: i64) {
     .unwrap();
 }
 
+const PR_URL: &str = "https://github.com/acme/billing/pull/12";
+
+/// The workspace, with acme/billing#12 opened from its own branch.
+async fn workspace_with_own_pr(db: &PgPool, dismissed: bool) {
+    seed_workspace(db, 60).await;
+    sqlx::query(
+        "WITH repo AS (
+             INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
+             VALUES ('billing', 'acme', 'billing', 'git@github.com:acme/billing.git', '/tmp/billing')
+             RETURNING id),
+         wr AS (
+             INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path)
+             SELECT $1, id, 'yarvis/billing', 'main', '/tmp/ws/billing' FROM repo
+             RETURNING id)
+         INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url, head_branch, dismissed)
+         SELECT id, 12, $2, 'yarvis/billing', $3 FROM wr",
+    )
+    .bind(workspace_id())
+    .bind(PR_URL)
+    .bind(dismissed)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
 fn workspace_ref() -> WorkStreamLinkRef {
     WorkStreamLinkRef::Workspace {
         workspace_id: WORKSPACE_ID.into(),

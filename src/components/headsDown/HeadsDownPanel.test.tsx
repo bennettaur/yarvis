@@ -1265,7 +1265,7 @@ describe("HeadsDownPanel pausing", () => {
     const dialog = await markDialog(host);
     expect(dialog.textContent).toContain("Mark acme/api#12 safe to ship at abc1234?");
     expect(dialog.textContent).toContain(
-      "Lets heads-down mode merge and deploy this commit without asking.",
+      "Lets heads-down mode merge this commit and tell its workspace's session to deploy it, without asking. A deploy through an MCP tool can still ask.",
     );
     expect(buttonNamed(dialog, "View commit abc1234")).toBeDefined();
     const confirm = buttonNamed(dialog, "Mark safe to ship");

@@ -15,7 +15,6 @@ use yarvis_server::features::work_streams::types::{
 use super::*;
 
 const MERGE_TOOL: &str = "mcp:github:merge_pull_request";
-const PR_URL: &str = "https://github.com/acme/billing/pull/12";
 const SHA: &str = "abc1230000000000000000000000000000000000";
 const NEW_SHA: &str = "def4560000000000000000000000000000000000";
 
@@ -118,29 +117,6 @@ async fn mark_of(api: &Api, id: Uuid) -> Option<SafeToShip> {
         .safe_to_ship
 }
 
-/// The workspace, with acme/billing#12 opened from its own branch.
-async fn workspace_with_own_pr(db: &PgPool, dismissed: bool) {
-    seed_workspace(db, 60).await;
-    sqlx::query(
-        "WITH repo AS (
-             INSERT INTO repos (name, owner, repo, clone_url, primary_clone_path)
-             VALUES ('billing', 'acme', 'billing', 'git@github.com:acme/billing.git', '/tmp/billing')
-             RETURNING id),
-         wr AS (
-             INSERT INTO workspace_repos (workspace_id, repo_id, branch, base_branch, worktree_path)
-             SELECT $1, id, 'yarvis/billing', 'main', '/tmp/ws/billing' FROM repo
-             RETURNING id)
-         INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url, head_branch, dismissed)
-         SELECT id, 12, $2, 'yarvis/billing', $3 FROM wr",
-    )
-    .bind(workspace_id())
-    .bind(PR_URL)
-    .bind(dismissed)
-    .execute(db)
-    .await
-    .unwrap();
-}
-
 #[tokio::test]
 async fn counts_a_merge_of_the_marked_pr_at_its_merge_stage_and_nothing_else() {
     let api = Api::new().await;
@@ -229,7 +205,20 @@ async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr_or_chang
     assert!(!safe(steer("look at acme/api#5 too")).await);
     assert!(!safe(steer("check #12 and #13")).await);
     assert!(!safe(steer("fix the config, push it, then deploy")).await);
-    assert!(!safe(steer("commit the hotfix")).await);
+    for text in [
+        "commit the hotfix",
+        "finish committing the hotfix, then deploy",
+        "deploy after pushing the config fix",
+        "deploy once the fix is pushed",
+        "try amending the config, then deploy",
+        "deploy after rebasing",
+        "deploy after cherry-picking the fix",
+        "try resetting to the last release, then deploy",
+        "start by merging the release branch, then deploy",
+        "merge the release branch, then deploy",
+    ] {
+        assert!(!safe(steer(text)).await, "{text}");
+    }
     let elsewhere = json!({
         "workspaceId": "22222222-2222-4222-8222-222222222222",
         "instruction": "deploy the billing service",
@@ -269,14 +258,32 @@ async fn doesnt_count_a_workspace_with_another_pr_of_its_own() {
     let args = steer("deploy the billing service");
     let tool = "send_workspace_instruction";
     assert!(is_safe(&api, head_at(SHA), tool, args.clone()).await);
+    add_second_own_pr(api.db()).await;
+    assert!(!is_safe(&api, head_at(SHA), tool, args).await);
+}
+
+/// Gives the workspace's branch a second PR, acme/billing#13.
+async fn add_second_own_pr(db: &PgPool) {
     sqlx::query(
         "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url, head_branch)
          SELECT id, 13, 'https://github.com/acme/billing/pull/13', branch FROM workspace_repos",
     )
-    .execute(api.db())
+    .execute(db)
     .await
     .unwrap();
-    assert!(!is_safe(&api, head_at(SHA), tool, args).await);
+}
+
+#[tokio::test]
+async fn doesnt_count_a_workspace_that_gains_another_pr_while_the_head_is_read() {
+    let api = Api::new().await;
+    marked_stream(api.db(), ShipStage::Deploy).await;
+    workspace_with_own_pr(api.db(), false).await;
+    let args = steer("deploy the billing service");
+    let tool = "send_workspace_instruction";
+    let untouched = head_after(api.db(), |_| async {});
+    assert!(is_safe(&api, untouched, tool, args.clone()).await);
+    let linked = head_after(api.db(), |db| async move { add_second_own_pr(&db).await });
+    assert!(!is_safe(&api, linked, tool, args).await);
 }
 
 #[tokio::test]

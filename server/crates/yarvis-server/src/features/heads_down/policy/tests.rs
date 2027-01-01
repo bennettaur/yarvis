@@ -150,6 +150,7 @@ fn recognises_other_ways_to_ask_for_a_named_pr_to_be_merged() {
         "Complete https://github.com/acme/web/pull/12",
         "Set PR #12 to auto-complete",
         "Don't land PR #12 yet",
+        "Confirm PR #12 is merged by tonight",
     ] {
         assert!(is_merge_instruction(Some(instruction)), "{instruction}");
     }
@@ -222,6 +223,7 @@ fn leaves_everyday_work_that_only_mentions_a_merge_alone() {
         "Fix the squash-merge detection in the stats",
         "Rebase onto main after the squash merge of the base branch",
         "Complete the PR description",
+        "Confirm PR #11 is merged, then rebase",
     ] {
         assert!(!is_merge_instruction(Some(instruction)), "{instruction}");
     }

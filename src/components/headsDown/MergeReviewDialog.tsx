@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SidecarError } from "../../lib/api";
 import type { AttentionItem, AttentionNavTarget } from "../../lib/attention";
+import { markAttention } from "../../lib/attentionStore";
 import {
   answerQuestion,
   denialAnswer,
@@ -15,6 +17,9 @@ import DecisionReviewNote from "../DecisionReviewNote";
 /** How long until another try when the held call couldn't be read. */
 const CALL_RETRY_MS = 2_000;
 
+const NOT_WAITING = "Heads-down mode isn't waiting on you any more.";
+const ANSWERED_TOO_LATE = `${NOT_WAITING} It was settled some other way, so your answer wasn't sent.`;
+
 /** The exact call an approval would let run. */
 interface HeldCall {
   tool: string;
@@ -26,11 +31,13 @@ interface HeldCallLoad {
   /** Null until it has loaded, or when it can't be shown. */
   call: HeldCall | null;
   error: string | null;
+  /** True once the question was found not to be open any more. */
+  settled?: boolean;
 }
 
 function heldCallIn(questions: HeadsDownQuestion[], questionId: string): HeldCallLoad {
   const question = questions.find((q) => q.id === questionId);
-  if (!question) return { call: null, error: "Heads-down mode isn't waiting on you any more." };
+  if (!question) return { call: null, error: null, settled: true };
   if (!question.action) return { call: null, error: "It doesn't say which tool it would call." };
   return { call: { tool: question.action, args: question.toolArgs ?? null }, error: null };
 }
@@ -71,7 +78,9 @@ function useHeldCall(questionId: string | null): HeldCallLoad {
  * (held because it mentions merging), the modal says so and shows its text.
  * When the feedback couldn't be checked there is no PR to name, so the modal
  * shows the question and the exact call, and Approve waits for it.
- * Escape puts it away for now; it still waits under Needs you.
+ * Later, or Escape, puts it away for now; it still waits under Needs you. Once
+ * the question has been settled some other way, all it offers is Close, which
+ * clears its item.
  */
 export default function MergeReviewDialog({
   item,
@@ -97,14 +106,21 @@ export default function MergeReviewDialog({
 }) {
   const [busy, setBusy] = useState(false);
   const couldNotCheck = review.unchecked !== null;
-  const { call, error: callError } = useHeldCall(couldNotCheck ? review.questionId : null);
+  const {
+    call,
+    error: callError,
+    settled: callSettled,
+  } = useHeldCall(couldNotCheck ? review.questionId : null);
   const [error, setError] = useState<string | null>(null);
+  // The server refused the answer because the question wasn't open.
+  const [tooLate, setTooLate] = useState(false);
+  const settled = tooLate || callSettled === true;
   const [directions, setDirections] = useState("");
   const dialogRef = useRef<HTMLDivElement>(null);
   // Not only the item's id: whatever changes the words or moves the buttons waits again.
   const shown = useMemo(
-    () => JSON.stringify([item.id, item.body, review, more, call, callError, error]),
-    [item.id, item.body, review, more, call, callError, error],
+    () => JSON.stringify([item.id, item.body, review, more, call, callError, error, settled]),
+    [item.id, item.body, review, more, call, callError, error, settled],
   );
   const armed = useArmed(shown, armingMs);
   const firstPr = review.prs[0];
@@ -112,16 +128,22 @@ export default function MergeReviewDialog({
 
   useFocusOnShow(dialogRef, item.id);
 
+  const putAway = useCallback(() => {
+    // Nothing waits behind a settled question, so its item would only pop up again.
+    if (settled) void markAttention(item.id, "dismissed");
+    else onDefer();
+  }, [settled, item.id, onDefer]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (armed) onDefer();
+      if (armed) putAway();
     };
     window.addEventListener("keydown", onKey, { capture: true });
     return () => window.removeEventListener("keydown", onKey, { capture: true });
-  }, [armed, onDefer]);
+  }, [armed, putAway]);
 
   const answer = async (choice: "approve" | "deny") => {
     setBusy(true);
@@ -141,7 +163,11 @@ export default function MergeReviewDialog({
         }
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof SidecarError && e.status === 409) {
+        setTooLate(true);
+      } else {
+        setError(e instanceof Error ? e.message : String(e));
+      }
       setBusy(false);
     }
   };
@@ -214,7 +240,7 @@ export default function MergeReviewDialog({
           <textarea
             value={directions}
             onChange={(e) => setDirections(e.target.value)}
-            disabled={busy}
+            disabled={busy || settled}
             placeholder="If you don't approve, what should heads down do instead? (optional)"
             aria-label="Directions with a denial"
             maxLength={MAX_ANSWER_CHARS}
@@ -229,22 +255,41 @@ export default function MergeReviewDialog({
           )}
         </div>
         <footer className="flex items-center justify-end gap-2 border-t border-zinc-800 px-5 py-3">
+          {/* Here rather than in the body, where long feedback can scroll it out of sight. */}
+          {settled && (
+            <p role="alert" className="mr-auto text-sm text-red-300">
+              {tooLate ? ANSWERED_TOO_LATE : NOT_WAITING}
+            </p>
+          )}
           <button
             type="button"
-            disabled={disabled}
-            onClick={() => void answer("deny")}
-            className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+            disabled={!armed}
+            onClick={putAway}
+            title={settled ? undefined : "Put this away for now; it still waits under Needs you"}
+            className={`rounded-md px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50 ${settled ? "border border-zinc-700" : "mr-auto"}`}
           >
-            {sendsInstruction ? "Review, don't send" : "Review, don't merge"}
+            {settled ? "Close" : "Later"}
           </button>
-          <button
-            type="button"
-            disabled={disabled || (couldNotCheck && call === null)}
-            onClick={() => void answer("approve")}
-            className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
-          >
-            {sendsInstruction ? "Approve sending it" : "Approve merge"}
-          </button>
+          {!settled && (
+            <>
+              <button
+                type="button"
+                disabled={disabled}
+                onClick={() => void answer("deny")}
+                className="rounded-md border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800 disabled:opacity-50"
+              >
+                {sendsInstruction ? "Review, don't send" : "Review, don't merge"}
+              </button>
+              <button
+                type="button"
+                disabled={disabled || (couldNotCheck && call === null)}
+                onClick={() => void answer("approve")}
+                className="rounded-md bg-amber-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-amber-500 disabled:opacity-50"
+              >
+                {sendsInstruction ? "Approve sending it" : "Approve merge"}
+              </button>
+            </>
+          )}
         </footer>
       </div>
     </div>

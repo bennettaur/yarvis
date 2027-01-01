@@ -134,7 +134,7 @@ class QuestionCardsTest {
     fun `marking a PR safe to ship names the PR and the commit, and links to it`() {
         val ship = shipOf("acme/api", 12)
         assertEquals(
-            "Mark acme/api#12 safe to ship at abc1234?\n\nLets heads-down mode merge and deploy this commit without asking.",
+            "Mark acme/api#12 safe to ship at abc1234?\n\nLets heads-down mode merge this commit and tell its workspace's session to deploy it, without asking. A deploy through an MCP tool can still ask.",
             safeToShipQuestion(ship, "abc1234def"),
         )
         assertEquals("https://github.com/acme/api/pull/12/commits/abc1234def", prCommitUrl(ship, "abc1234def"))

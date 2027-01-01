@@ -127,7 +127,7 @@ fun streamsShown(cards: CardsShown, page: HeadsDownPage, now: Instant = Instant.
 
 /** Asked before marking a PR safe to ship at [sha]. */
 fun safeToShipQuestion(ship: WorkStreamShip, sha: String): String =
-    "Mark ${ship.repo}#${ship.number} safe to ship at ${sha.take(7)}?\n\nLets heads-down mode merge and deploy this commit without asking."
+    "Mark ${ship.repo}#${ship.number} safe to ship at ${sha.take(7)}?\n\nLets heads-down mode merge this commit and tell its workspace's session to deploy it, without asking. A deploy through an MCP tool can still ask."
 
 private val CommitHash = Regex("[0-9a-fA-F]+")
 private val AzurePr = Regex("/pullrequest/\\d+$")
