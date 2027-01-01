@@ -12,7 +12,7 @@ testing = ["dep:rand", "dep:url"]
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
-rand = { version = "0.9", optional = true }
+rand = { version = "0.10", optional = true }
 serde = { version = "1", features = ["derive"] }
 # Runtime queries only, so builds need no database.
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs", "migrate", "macros", "derive", "json", "chrono", "uuid"] }
@@ -23,7 +23,7 @@ tracing = "0.1"
 url = { version = "2", optional = true }
 
 [dev-dependencies]
-rand = "0.9"
+rand = "0.10"
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 url = "2"

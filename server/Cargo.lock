@@ -25,7 +25,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.3",
  "once_cell",
  "serde",
@@ -3834,7 +3833,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -4945,7 +4944,7 @@ name = "yarvis-db"
 version = "0.1.0"
 dependencies = [
  "chrono",
- "rand 0.9.5",
+ "rand 0.10.4",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -5039,7 +5038,7 @@ dependencies = [
  "process-wrap",
  "pulldown-cmark",
  "qrcode",
- "rand 0.9.5",
+ "rand 0.10.4",
  "rcgen",
  "regex",
  "reqwest",
