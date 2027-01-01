@@ -1394,7 +1394,8 @@ async fn reads_the_commit_last_pushed_to_a_pr() {
         (fork.clone(), &branch, &two_pushes(), Some("newest")),
         // The branch was deleted.
         (raw_pr("active"), &none, &two_pushes(), Some("newest")),
-        (raw_pr("abandoned"), &none, &two_pushes(), Some("newest")),
+        // A branch reused after the PR was abandoned isn't part of it.
+        (raw_pr("abandoned"), &branch, &two_pushes(), Some("newest")),
         // The PR's own commit can trail a push, so it isn't an answer.
         (raw_pr("active"), &none, &none, None),
         (fork, &branch, &none, None),

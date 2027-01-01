@@ -853,8 +853,9 @@ impl AzureDevOpsClient {
     }
 
     /// The newest commit pushed to the PR, or `None` when Azure names none.
-    /// Read from its branch, or from the last push Azure recorded when the branch
-    /// is gone or in a fork's repo, where it can miss one from the last few
+    /// An open PR's is read from its branch. Without one to read (it is gone, in
+    /// a fork's repo, or may have been reused since the PR was abandoned), it is
+    /// the last push Azure recorded, which can miss one from the last few
     /// moments. Never from the PR itself until it is merged: that commit is
     /// from Azure's last test merge, which trails a push.
     pub async fn pushed_head(&self, r: &AzureRef) -> Result<Option<String>, ClientError> {
@@ -863,6 +864,7 @@ impl AzureDevOpsClient {
             return Ok(commit_id(&pr.last_merge_source_commit));
         }
         if let (Some(name), None) = (&pr.source_ref_name, &pr.fork_source)
+            && pr.status.as_deref() != Some("abandoned")
             && let Some(tip) = self.branch_tip(r, name).await?
         {
             return Ok(Some(tip));
