@@ -220,7 +220,7 @@ private struct OpenPathField: View {
                 if model.openPastedPath(pasted) { pasted = "" } else { notFound = true }
             }
         if notFound {
-            Text("That isn't in this workspace's worktrees. Paste a full path, or one relative to the repo.")
+            Text("That isn't in this workspace's worktrees. Paste a full path (not one starting with ~), or one relative to the repo.")
                 .font(.caption).foregroundStyle(.red)
         }
     }

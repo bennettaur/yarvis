@@ -2,9 +2,9 @@ import Markdown from "../Markdown";
 
 /**
  * A two-way switch between a markdown file's source (its diff, or the editor)
- * and its preview, for the file's header. Clicks stop
- * there: in the PR review the header is a `<summary>`, and a click that
- * reached it would fold the file the reader just asked to read.
+ * and its preview, for the file's header. Clicks stop there: in the PR review
+ * the header is a `<summary>`, and a click that reached it would fold the file
+ * the reader just asked to read.
  */
 export function DiffPreviewToggle({
   preview,
@@ -40,8 +40,8 @@ export function DiffPreviewToggle({
 }
 
 /**
- * A markdown file's new version, rendered. The text is the branch author's, so
- * it goes through the same `Markdown` as everything else: no raw HTML, images
+ * A markdown file, rendered: a diff's new version, or the editor's text. Someone
+ * else may have written it, so it goes through the same `Markdown` as everything else: no raw HTML, images
  * shown as their address rather than fetched, links opening where they say.
  */
 export function MarkdownPreview({ content }: { content: string }) {

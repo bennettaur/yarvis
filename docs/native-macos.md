@@ -69,7 +69,9 @@ Native:
   provisioning, new workspaces, archiving, changed and all files, diffs
   with review comments, the editor, and each repo's Pull, Merge base and
   Push buttons (`POST …/repos/{id}/pull`, `/merge-base`, `/push`) and its
-  env file filled in from 1Password (`POST` and `DELETE …/repos/{id}/env`). A diff tab reads the file
+  env file filled in from 1Password (`POST` and `DELETE …/repos/{id}/env`).
+  `locatePastedPath` finds the worktree a pasted path is in, by the same rules
+  as the web's `lib/pastedPath.ts`. A diff tab reads the file
   (`GET .../file`) beside its patch (`GET .../diff`) and rebuilds the old
   version by applying the patch in reverse (`reverseApplyPatch`), so it
   shows in the review's `ReviewCodeView`. When the file can't be read as

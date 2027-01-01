@@ -22,6 +22,8 @@ data class RepoFilesState(
     /** Where the server keeps the repo, so a full path to one of its files can be recognised. */
     val worktreePath: String = "",
 ) {
+    private val wantedPath: String = pathInRepo(query, worktreePath)
+
     val searching: Boolean = query.isNotBlank()
 
     /** Names the list on screen: one folder's, or one search's results. */
@@ -31,10 +33,10 @@ data class RepoFilesState(
     val contents: FolderContents by lazy { folderContents(files, folder) }
 
     /** Files anywhere in the repo that match the search. */
-    val matches: List<String> = if (searching) matchingFiles(files, pathInRepo(query, worktreePath)) else emptyList()
+    val matches: List<String> = if (searching) matchingFiles(files, wantedPath) else emptyList()
 
-    /** What the user typed, when it could be a file the list leaves out, such as one in an ignored folder. */
-    val typedPath: String? = pathInRepo(query, worktreePath).takeIf { it.isNotEmpty() && it !in files }
+    /** The path the user typed, when it could be a file the list leaves out, such as one in an ignored folder. */
+    val typedPath: String? = wantedPath.takeIf { it.isNotEmpty() && it !in files }
 }
 
 /** A list's first visible item, and how many pixels of it are scrolled off. */
@@ -112,9 +114,15 @@ internal fun folderTrail(folder: String): List<String> =
 
 internal fun parentFolder(path: String): String = path.substringBeforeLast('/', "")
 
-/** What was typed, as a path from the repo's root when it is a full path to something in the repo. */
+/**
+ * What was typed, as a path from the repo's root when it is a full path to something in the repo.
+ * Drops the quotes or backticks a path often brings along when it's copied from chat or a shell.
+ * Narrower than the web's `locatePastedPath`, since this screen shows only the repo's own worktree.
+ */
 internal fun pathInRepo(typed: String, worktreePath: String): String {
-    val path = typed.trim()
+    val trimmed = typed.trim()
+    val quote = trimmed.firstOrNull()?.takeIf { it in "\"'`" }?.toString().orEmpty()
+    val path = trimmed.removeSurrounding(quote).trim().removePrefix("./")
     return if (worktreePath.isEmpty()) path else path.removePrefix("$worktreePath/")
 }
 

@@ -32,19 +32,23 @@ export function locatePastedPath(
   files: string[],
 ): PastedFile | null {
   const path = pasted.trim().replace(WRAPPING, "$2").trim().replace(/^\.\//, "");
+  // The client doesn't know the server's home folder, so it can't expand `~`.
   if (!path || path.startsWith("~") || path.split("/").includes("..")) return null;
 
-  /** The worktree whose path, as `nameOf` gives it, leads `path`. The longest
-   *  wins, since a worktree can sit inside another one. */
-  const inside = (nameOf: (worktree: WorkspaceWorktree) => string): PastedFile | null => {
+  /** The worktree a full path is in. The longest match wins, since a worktree can sit inside another one. */
+  const inside = (fullPath: string): PastedFile | null => {
     const match = worktrees
-      .filter(({ worktree }) => path.startsWith(`${nameOf(worktree)}/`))
-      .sort((a, b) => nameOf(b.worktree).length - nameOf(a.worktree).length)[0];
-    const relative = match && path.slice(nameOf(match.worktree).length + 1);
+      .filter(({ worktree }) => fullPath.startsWith(`${worktree.path}/`))
+      .sort((a, b) => b.worktree.path.length - a.worktree.path.length)[0];
+    const relative = match && fullPath.slice(match.worktree.path.length + 1);
     return relative ? { ...match, path: relative } : null;
   };
 
-  if (path.startsWith("/")) return inside((w) => w.path);
+  if (path.startsWith("/")) return inside(path);
   if (files.includes(path)) return { ...viewed, path };
-  return inside((w) => w.path.split("/").pop() ?? "") ?? { ...viewed, path };
+  // Each repo's own worktree sits directly in the workspace folder.
+  const primary = worktrees.find(({ worktree }) => worktree.primary)?.worktree.path;
+  const workspaceFolder = primary?.slice(0, primary.lastIndexOf("/"));
+  const fromFolder = workspaceFolder ? inside(`${workspaceFolder}/${path}`) : null;
+  return fromFolder ?? { ...viewed, path };
 }

@@ -48,10 +48,10 @@ Automations and Factory. It does nine things:
   folder at a time, with a path at the top to go back up and a search over every
   file. Ignored files such as `.env` are included (for one in a folder that is
   ignored as a whole, type its path). A full path works too, if it's in the
-  repo's own worktree. A file opens in a plain text editor, with a **Preview** for markdown, which
-  has the web editor's rules: a save is refused if the file changed since you
-  opened it, and you then reload or overwrite. It can't create files, and
-  unsaved text is lost if Android closes the app.
+  repo's own worktree. A file opens in a plain text editor, which has the web
+  editor's rules: a save is refused if the file changed since you opened it, and
+  you then reload or overwrite. It can't create files, and unsaved text is lost
+  if Android closes the app. A markdown file also has a **Preview** button.
 - **Heads down**: the web's Heads down page. Start, pause, resume, wake and stop
   a run, set when it stops, and clear old work. Questions, approvals and held
   merges wait under **Needs you**, above the tabs, with merge alerts after them.

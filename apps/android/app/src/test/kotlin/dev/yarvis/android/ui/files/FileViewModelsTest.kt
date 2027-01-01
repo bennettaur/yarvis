@@ -199,6 +199,11 @@ class FileViewModelsTest {
         assertEquals(listOf("docs/plan.md"), vm.state.value.matches)
         assertNull(vm.state.value.typedPath)
 
+        for (copied in listOf("`/ws/web/docs/plan.md`", "'docs/plan.md'", "./docs/plan.md")) {
+            vm.search(copied)
+            assertEquals(listOf("docs/plan.md"), vm.state.value.matches)
+        }
+
         vm.search("/ws/web/dist/notes.md")
         assertEquals("dist/notes.md", vm.state.value.typedPath)
         // Another worktree's path isn't cut short. The server refuses it.

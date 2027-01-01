@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { resetEditorPreviews } from "../lib/editorPreviews";
 import { prDetailKey } from "../lib/pr/cache";
 import type { PrDetail, PrRef } from "../lib/pr/types";
 import { invalidate, primeCache } from "../lib/resourceCache";
@@ -28,6 +29,13 @@ stubWorkspacesApi({
     changesReadFrom.push(worktree);
     return changes;
   },
+  workspaceRepoFile: async (_workspaceId: string, _repoId: string, path: string) => ({
+    path,
+    content: "# Plan\n",
+    unreadable: null,
+    hash: "a".repeat(64),
+    size: 7,
+  }),
   listWorkspaceWorktrees: async () => worktrees,
   worktreePr: async (_workspaceId: string, _repoId: string, worktree: string) => {
     prLookups.push(worktree);
@@ -37,6 +45,7 @@ stubWorkspacesApi({
 afterAll(resetWorkspacesApi);
 
 const { default: WorkspaceSidePanel } = await import("./WorkspaceSidePanel");
+const { default: WorkspaceFileEditor } = await import("./workspaces/WorkspaceFileEditor");
 type OpenFile = import("./shell/terminalTabs/TerminalTabs").OpenFileDiff;
 
 // A workspace id distinct from every other test file: `useReviewComments`
@@ -106,6 +115,7 @@ let unmount: (() => void) | null = null;
 
 beforeEach(() => {
   resetClipboardWrites();
+  resetEditorPreviews();
   worktrees = [];
   changesReadFrom = [];
   prLookups = [];
@@ -158,6 +168,24 @@ const pastePath = (host: HTMLElement, path: string) => {
   if (!input) throw new Error("no path field");
   typeInto(input, path);
   input.form?.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+};
+
+/** Mounts the editor tab a request opens, and waits for the file to show rendered. */
+const expectPreview = async (file: OpenFile | undefined) => {
+  if (!file) throw new Error("nothing was opened");
+  const editor = await mountForInteraction(
+    <WorkspaceFileEditor
+      workspaceId="ws-side-panel-1"
+      repoId={file.repoId}
+      path={file.path}
+      worktree={file.worktree}
+    />,
+  );
+  try {
+    await waitFor(() => editor.host.querySelector("h1")?.textContent === "Plan", "the preview");
+  } finally {
+    editor.unmount();
+  }
 };
 
 const folderNames = (host: HTMLElement) =>
@@ -220,6 +248,21 @@ describe("WorkspaceSidePanel", () => {
     await waitFor(() => edited.length === 1, "the file to open");
     expect(edited).toEqual([{ repoId: REPO.id, path: "docs/plan.md" }]);
     await waitFor(() => host.querySelector('[role="alert"]') === null, "the refusal to clear");
+    await expectPreview(edited[0]);
+  });
+
+  it("opens a pasted path when the worktree lists no files", async () => {
+    files = [];
+    const edited: string[] = [];
+    const host = await mount(
+      () => {},
+      (file) => edited.push(file.path),
+    );
+    await clickTab(host, "All files");
+    expect(host.textContent).toContain("No files.");
+    pastePath(host, "docs/plan.md");
+    await waitFor(() => edited.length === 1, "the file to open");
+    expect(edited).toEqual(["docs/plan.md"]);
   });
 
   it("offers an editor beside a changed file's diff", async () => {
@@ -392,6 +435,7 @@ describe("WorkspaceSidePanel", () => {
       expect(edited).toEqual([
         { repoId: REPO.id, path: "docs/plan.md", worktree: STACKED, worktreeLabel: "stack/api" },
       ]);
+      await expectPreview(edited[0]);
     });
 
     // The poller only caches the workspace branch's PR, so another worktree's

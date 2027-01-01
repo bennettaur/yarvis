@@ -227,7 +227,8 @@ Native:
   a Split layout and Cmd-F find; press a line's + and drag, or
   shift-click another line's, to comment on a range; a markdown file has Diff and Preview) or in an
   editor (Cmd-S saves; a markdown file has Edit and Preview) that won't overwrite
-  a change made since it loaded. All files also opens a pasted path. New workspaces are created with repos and
+  a change made since it loaded. All files also opens
+  a pasted path in one of the workspace's worktrees, markdown on its Preview. New workspaces are created with repos and
   branches. **Teammates** opens a tab with an agent team's terminals, one card
   each, in a grid or a row. tmux decides their size, so a wider card means
   bigger text. A card gets typing only while it has the keyboard, and scrolling

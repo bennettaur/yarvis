@@ -163,7 +163,7 @@ private fun OpenLinkDialog(url: String, onOpen: () -> Unit, onDismiss: () -> Uni
         title = { Text("Open this link?") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("It's from an untrusted artifact, and goes to ${linkHost(url)}:")
+                Text("Someone else may have written it. It goes to ${linkHost(url)}:")
                 Text(showInvisible(url), fontFamily = FontFamily.Monospace)
             }
         },

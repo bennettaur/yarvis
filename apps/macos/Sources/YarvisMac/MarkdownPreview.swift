@@ -18,8 +18,8 @@ struct DiffPreviewPicker: View {
     }
 }
 
-/// A markdown file's new version, rendered. The text is the branch author's,
-/// so it goes through `MarkdownText` like model output: images show as their
+/// A markdown file, rendered: a diff's new version, or the editor's text.
+/// Someone else may have written it, so it goes through `MarkdownText` like model output: images show as their
 /// alt text rather than being fetched, and only http(s) links open.
 struct MarkdownPreview: View {
     let content: String

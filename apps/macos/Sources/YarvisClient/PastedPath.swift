@@ -42,20 +42,25 @@ public func locatePastedPath(_ pasted: String, worktrees: [RepoWorktree], viewed
         path = path.dropFirst().dropLast().trimmingCharacters(in: .whitespacesAndNewlines)
     }
     if path.hasPrefix("./") { path.removeFirst(2) }
+    // The client doesn't know the server's home folder, so it can't expand `~`.
     guard !path.isEmpty, !path.hasPrefix("~"),
           !path.split(separator: "/").contains("..") else { return nil }
 
-    // The longest match wins, since a worktree can sit inside another one.
-    func inside(_ nameOf: (RepoWorktree) -> String) -> PastedFile? {
+    // The worktree a full path is in. The longest match wins, since a worktree can sit inside another one.
+    func inside(_ fullPath: String) -> PastedFile? {
         let match = worktrees
-            .filter { path.hasPrefix(nameOf($0) + "/") }
-            .max { nameOf($0).count < nameOf($1).count }
+            .filter { fullPath.hasPrefix($0.path + "/") }
+            .max { $0.path.count < $1.path.count }
         guard let match else { return nil }
-        let relative = String(path.dropFirst(nameOf(match).count + 1))
+        let relative = String(fullPath.dropFirst(match.path.count + 1))
         return relative.isEmpty ? nil : PastedFile(worktree: match, path: relative)
     }
 
-    if path.hasPrefix("/") { return inside(\.path) }
-    if files.contains(path) { return PastedFile(worktree: viewed, path: path) }
-    return inside { ($0.path as NSString).lastPathComponent } ?? PastedFile(worktree: viewed, path: path)
+    if path.hasPrefix("/") { return inside(path) }
+    let fromViewed = PastedFile(worktree: viewed, path: path)
+    if files.contains(path) { return fromViewed }
+    // Each repo's own worktree sits directly in the workspace folder.
+    guard let primary = worktrees.first(where: \.primary) else { return fromViewed }
+    let workspaceFolder = (primary.path as NSString).deletingLastPathComponent
+    return inside("\(workspaceFolder)/\(path)") ?? fromViewed
 }

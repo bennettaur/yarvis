@@ -838,14 +838,14 @@ The editor is CodeMirror with the file's own syntax highlighting. A file type
 it doesn't know opens without colors.
 
 To open a file by its path, such as one Claude just wrote, paste the path into
-the field above the list and press Enter. It takes a full path, or one relative
-to the worktree or to the workspace folder. The file has to be in one of the workspace's
-worktrees: a file elsewhere on the Mac, or in the workspace folder itself,
-isn't opened. Ignored files work too.
+the field above the list and press Enter. It takes a full path (not one starting
+with `~`), or one relative to the worktree or to the workspace folder. The file
+has to be in one of the workspace's worktrees: a file elsewhere on the Mac, or
+in the workspace folder itself, isn't opened. Ignored files work too.
 
-A markdown file has **Edit** and **Preview** in its header, and one opened by its path
-starts on **Preview**. The preview includes your unsaved edits. Raw HTML isn't
-rendered, and images aren't loaded.
+A markdown file has **Edit** and **Preview** in its header, and one opened by its
+path starts on **Preview**. The preview includes your unsaved edits. Raw HTML
+isn't rendered, and images aren't loaded.
 
 Binary files, files that aren't valid UTF-8, and files over 2 MB are described
 instead of opened. Saving one back would rewrite bytes the editor never showed

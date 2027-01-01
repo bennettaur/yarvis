@@ -443,7 +443,7 @@ final class WorkspaceDetailModel {
     /// False when the path isn't in any of the workspace's worktrees.
     func openPastedPath(_ pasted: String) -> Bool {
         guard let side, let sideRepo else { return false }
-        // The option for a repo's own worktree carries no path, since reads leave it out.
+        // `worktreeOptions` gives a repo's own worktree an empty path, so its real one is filled in here.
         let all = (detail?.readyRepos ?? []).flatMap { repo in
             worktreeOptions(repo).map {
                 RepoWorktree(workspaceRepoId: repo.id, path: $0.primary ? repo.worktreePath : $0.path,
@@ -457,6 +457,7 @@ final class WorkspaceDetailModel {
         let tab = WorkspaceTab.editor(repo: file.worktree.workspaceRepoId, path: file.path,
                                       worktree: file.worktree.primary ? nil : file.worktree.path)
         openTab(tab)
+        // The editor ignores this for a file that isn't markdown.
         editors[tab]?.preview = true
         return true
     }

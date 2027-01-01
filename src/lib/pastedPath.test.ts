@@ -11,8 +11,8 @@ const NESTED = at("r1", "/ws/web/.claude/worktrees/x", false);
 const SERVER = at("r2", "/ws/server");
 const ALL = [WEB, STACKED, NESTED, SERVER];
 
-const locate = (pasted: string, files: string[] = []) => {
-  const found = locatePastedPath(pasted, ALL, WEB, files);
+const locate = (pasted: string, files: string[] = [], viewed = WEB) => {
+  const found = locatePastedPath(pasted, ALL, viewed, files);
   return found && [found.worktree.path, found.path];
 };
 
@@ -30,7 +30,16 @@ describe("locatePastedPath", () => {
   it("reads a relative path from the worktree on screen, or from the workspace folder", () => {
     expect(locate("docs/plan.md")).toEqual(["/ws/web", "docs/plan.md"]);
     expect(locate("./docs/plan.md")).toEqual(["/ws/web", "docs/plan.md"]);
+    expect(locate("docs/plan.md", [], STACKED)).toEqual(["/ws/web-api", "docs/plan.md"]);
     expect(locate("server/docs/plan.md")).toEqual(["/ws/server", "docs/plan.md"]);
+  });
+
+  it("places a relative path in a nested worktree only by its whole path", () => {
+    expect(locate("x/plan.md")).toEqual(["/ws/web", "x/plan.md"]);
+    expect(locate("web/.claude/worktrees/x/plan.md")).toEqual([
+      "/ws/web/.claude/worktrees/x",
+      "plan.md",
+    ]);
   });
 
   it("prefers a listed file when a repo holds a folder named like a worktree", () => {

@@ -177,7 +177,16 @@ export default function WorkspaceFileEditor({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-zinc-950">
+    // biome-ignore lint/a11y/noStaticElementInteractions: focusable so Cmd+S also works in the preview, where CodeMirror and its keymap are gone
+    <div
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (!showPreview || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "s") return;
+        e.preventDefault();
+        void save(draft?.baseHash ?? file?.hash ?? null);
+      }}
+      className="flex h-full min-h-0 flex-col bg-zinc-950 outline-none"
+    >
       <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 px-3 py-1.5">
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-300" title={path}>
           {path}

@@ -123,12 +123,12 @@ export default function WorkspaceSidePanel({
   const optionCount = repos.reduce((n, r) => n + worktreesFor(r).length, 0);
 
   const viewed: RepoWorktree = { repoId: repo.id, worktree };
-  const fileRequest = (path: string, from = viewed): OpenFileDiff => ({
-    repoId: from.repoId,
+  const fileRequest = (path: string, source = viewed): OpenFileDiff => ({
+    repoId: source.repoId,
     path,
-    ...(from.worktree.primary
+    ...(source.worktree.primary
       ? {}
-      : { worktree: from.worktree.path, worktreeLabel: worktreeLabel(from.worktree) }),
+      : { worktree: source.worktree.path, worktreeLabel: worktreeLabel(source.worktree) }),
   });
 
   /** Opens a pasted path in the editor, a markdown file on its preview. False
@@ -138,6 +138,7 @@ export default function WorkspaceSidePanel({
     const file = locatePastedPath(pasted, all, viewed, files);
     if (!file) return false;
     const request = fileRequest(file.path, file);
+    // The editor ignores this for a file that isn't markdown.
     setEditorPreview(draftKey(workspaceId, request.repoId, request.path, request.worktree), true);
     onEditFile(request);
     return true;
@@ -400,7 +401,8 @@ function OpenPathForm({ onOpen }: { onOpen: (pasted: string) => boolean }) {
       />
       {notFound && (
         <p role="alert" className="mt-1 text-xs text-red-400">
-          That isn't in this workspace's worktrees. Paste a full path, or one relative to the repo.
+          That isn't in this workspace's worktrees. Paste a full path (not one starting with ~), or
+          one relative to the repo.
         </p>
       )}
     </form>
@@ -430,11 +432,11 @@ function FilesView({
   // this list is the whole worktree and the poll re-runs every few seconds.
   const tree = useMemo(() => (data ? buildFileTree(data, (path) => path) : []), [data]);
 
-  const openPath = <OpenPathForm onOpen={(pasted) => onOpenPath(pasted, data ?? [])} />;
+  const openPathForm = <OpenPathForm onOpen={(pasted) => onOpenPath(pasted, data ?? [])} />;
   if (error || !data || data.length === 0) {
     return (
       <>
-        {openPath}
+        {openPathForm}
         {error ? (
           <p className="text-xs text-red-400">{error}</p>
         ) : data ? (
@@ -447,7 +449,7 @@ function FilesView({
   }
   return (
     <>
-      {openPath}
+      {openPathForm}
       <FileListHeader paths={data} noun="file" />
       <ul className="space-y-0.5 font-mono text-xs text-zinc-400">
         <FileTreeRows

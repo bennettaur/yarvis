@@ -205,6 +205,12 @@ describe("WorkspaceFileEditor", () => {
     expect(host.querySelector("#raw")).toBeNull();
     expect(editorText(host)).toBeUndefined();
 
+    host
+      .querySelector("h1")
+      ?.dispatchEvent(new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true }));
+    await waitFor(() => saved.length === 1, "the save");
+    await waitFor(() => getDraft(key) === null, "the draft to clear");
+
     button(host, "Edit")?.click();
     await waitFor(() => editorText(host)?.startsWith("# Edited") === true, "the source");
   });
