@@ -377,14 +377,19 @@ async fn leaves_the_checkout_alone_while_the_user_has_a_terminal_open_in_it() {
         StatusCode::NO_CONTENT
     );
 
+    // Left from an earlier refresh, so the item mustn't blame it.
+    sqlx::query("UPDATE review_workspace_prs SET error = 'provider is down' WHERE id = $1")
+        .bind(pr)
+        .execute(t.env.db())
+        .await
+        .unwrap();
+
     t.push_and_alert().await;
     let row = get_review_pr(t.env.db(), ws, pr).await.unwrap();
     assert_eq!(row.head_sha, Some(reviewed));
-    assert!(
-        t.latest_body()
-            .await
-            .contains("The new commits haven't been fetched yet. Refresh the PR in its workspace.")
-    );
+    let body = t.latest_body().await;
+    assert!(body.contains("A terminal is open in this PR's checkout"));
+    assert!(!body.contains("provider is down"));
     t.env.api.state.pty.kill_all();
 }
 

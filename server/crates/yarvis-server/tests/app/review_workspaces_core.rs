@@ -1338,6 +1338,60 @@ async fn refuses_a_terminal_without_a_checkout_of_this_workspaces_own() {
 }
 
 #[tokio::test]
+async fn refuses_a_terminal_while_a_refresh_will_move_the_checkout() {
+    let mut env = Env::new().await;
+    use_plain_shell(&mut env.api.state);
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    let args = json!({ "workspaceId": ws, "prId": pr });
+    // Held before the fetch, while the row still says the checkout is ready.
+    let gate = Gate::new();
+    *env.knobs.load_gate.lock().unwrap() = Some(gate.clone());
+    assert_eq!(
+        env.call("POST", &format!("/{ws}/prs/{pr}/refresh"), None)
+            .await
+            .0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(env.pr_row(&pr).await["worktreeStatus"], "ready");
+    assert_eq!(
+        open_review_terminal(&env.api.state, &env.api.token, args.clone()).await,
+        StatusCode::CONFLICT
+    );
+    assert!(env.api.state.pty.list().is_empty());
+
+    gate.open();
+    env.progress(&ws, &pr).await;
+    env.until("the terminal to open", || async {
+        open_review_terminal(&env.api.state, &env.api.token, args.clone()).await
+            == StatusCode::NO_CONTENT
+    })
+    .await;
+    env.api.state.pty.kill_all();
+}
+
+#[tokio::test]
+async fn opens_a_terminal_while_the_setup_script_runs() {
+    let mut env = Env::new().await;
+    use_plain_shell(&mut env.api.state);
+    let script = "until [ -e finish ]; do sleep 0.05; done";
+    env.set_setup_script(Some(script));
+    let (ws, pr, worktree) = env.ready_workspace(github_json(1)).await;
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    let answer = json!({ "grant": true, "script": script, "headSha": head });
+    assert!(env.setup(&ws, &pr, answer).await.0.is_success());
+    assert_eq!(env.pr_row(&pr).await["setupStatus"], "running");
+
+    let args = json!({ "workspaceId": ws, "prId": pr });
+    assert_eq!(
+        open_review_terminal(&env.api.state, &env.api.token, args).await,
+        StatusCode::NO_CONTENT
+    );
+    write(&worktree, "finish", "");
+    env.progress(&ws, &pr).await;
+    env.api.state.pty.kill_all();
+}
+
+#[tokio::test]
 async fn removing_a_pr_or_archiving_ends_the_terminal_in_its_checkout() {
     let mut env = Env::new().await;
     use_plain_shell(&mut env.api.state);

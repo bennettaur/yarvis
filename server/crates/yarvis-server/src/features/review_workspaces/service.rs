@@ -31,8 +31,9 @@ pub use deps::{DefaultReviewDeps, PrMeta, ReviewDeps, https_remote_for, locator_
 pub use draft::{DraftCommit, check_out_draft, remove_draft, sweep_drafts};
 pub use lifecycle::{
     add_review_pr, archive_review_workspace, create_review_workspace, get_review_pr,
-    get_review_workspace, list_review_workspaces, refresh_review_pr, remove_review_pr,
-    rename_review_workspace, require_active_workspace, resume_if_stalled, touch_review_workspace,
+    get_review_workspace, list_review_workspaces, refresh_review_pr, refresh_review_pr_unasked,
+    remove_review_pr, rename_review_workspace, require_active_workspace, resume_if_stalled,
+    touch_review_workspace,
 };
 pub use patches::{
     BulkClass, DiffFacts, PatchSources, classify_bulk, diff_facts_of, review_changed_submodules,

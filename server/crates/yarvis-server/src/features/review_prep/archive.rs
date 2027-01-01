@@ -314,8 +314,8 @@ async fn archive_one(
         return Ok(Some(false));
     }
     // Re-read under the prep lock: a stack layer prepared since the list was
-    // read joins this workspace, and isn't done. So might a terminal opened
-    // since, which the next run asks about.
+    // read joins this workspace, and isn't done. A terminal opened since
+    // also stops the archive, and the next run asks about it.
     let core = Core::new(state);
     let archived_now = while_no_prep_places(state, async {
         let fresh = get_review_workspace(db, id).await?;

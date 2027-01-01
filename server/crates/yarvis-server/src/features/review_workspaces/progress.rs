@@ -51,7 +51,15 @@ const HISTORY_EVENTS: usize = 256;
 /// How long log output may sit in the buffer before it is sent anyway.
 const LOG_FLUSH: Duration = Duration::from_millis(100);
 
-type FinishedRuns = HashMap<String, (u64, CancellationToken)>;
+/// A run in flight, as [`Progress`] tracks it.
+struct LiveRun {
+    serial: u64,
+    done: CancellationToken,
+    /// Whether it moves the PR's checkout: a clone or refresh, not a setup or test run.
+    is_sync: bool,
+}
+
+type LiveRuns = HashMap<String, LiveRun>;
 
 /// The review runs of one process. Cheap to clone: clones share the runs.
 #[derive(Clone)]
@@ -60,7 +68,7 @@ pub struct Progress {
     /// Cancelled when each live run finishes; what [`Progress::when_idle`]
     /// waits on. Keyed by PR, with the run's serial so a finishing run never
     /// removes the token of the run after it.
-    finished: Arc<Mutex<FinishedRuns>>,
+    live: Arc<Mutex<LiveRuns>>,
     next_serial: Arc<AtomicU64>,
 }
 
@@ -73,7 +81,7 @@ impl Default for Progress {
                 keep_finished: Duration::from_secs(10 * 60),
                 one_run_per_key: true,
             }),
-            finished: Arc::default(),
+            live: Arc::default(),
             next_serial: Arc::default(),
         }
     }
@@ -138,12 +146,12 @@ impl RunHandle {
         self.flush();
         self.progress.registry.finish(&self.key);
         {
-            let mut finished = self.progress.lock_finished();
-            if finished
+            let mut live = self.progress.lock_live();
+            if live
                 .get(&self.key)
-                .is_some_and(|(serial, _)| *serial == self.serial)
+                .is_some_and(|run| run.serial == self.serial)
             {
-                finished.remove(&self.key);
+                live.remove(&self.key);
             }
         }
         self.done.cancel();
@@ -188,8 +196,8 @@ fn chunks(text: &str, max: usize) -> impl Iterator<Item = &str> {
 }
 
 impl Progress {
-    fn lock_finished(&self) -> std::sync::MutexGuard<'_, FinishedRuns> {
-        self.finished.lock().unwrap_or_else(|e| e.into_inner())
+    fn lock_live(&self) -> std::sync::MutexGuard<'_, LiveRuns> {
+        self.live.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Claims the run for `key`, or `None` when one is already in flight. The
@@ -197,11 +205,21 @@ impl Progress {
     /// same PR exactly one gets the handle, which is what lets a caller claim
     /// first and only then write the state that says a run is under way.
     pub fn claim_run(&self, key: &str) -> Option<RunHandle> {
+        self.claim(key, false)
+    }
+
+    fn claim(&self, key: &str, is_sync: bool) -> Option<RunHandle> {
         self.registry.start(key).ok()?;
         let done = CancellationToken::new();
         let serial = self.next_serial.fetch_add(1, Ordering::Relaxed);
-        self.lock_finished()
-            .insert(key.to_string(), (serial, done.clone()));
+        self.lock_live().insert(
+            key.to_string(),
+            LiveRun {
+                serial,
+                done: done.clone(),
+                is_sync,
+            },
+        );
         Some(RunHandle {
             key: key.to_string(),
             progress: self.clone(),
@@ -211,16 +229,16 @@ impl Progress {
         })
     }
 
-    /// Claims the run for `key` and runs `work` on it in the background.
+    /// Claims the clone or refresh run for `key` and runs `work` on it in the background.
     /// False, starting nothing, when a run is already in flight. `work`
     /// reports its own outcome as a `done` event; the run ends when it
     /// returns, or panics.
-    pub fn start_run<F, Fut>(&self, key: &str, work: F) -> bool
+    pub fn start_sync<F, Fut>(&self, key: &str, work: F) -> bool
     where
         F: FnOnce(RunHandle) -> Fut,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        let Some(run) = self.claim_run(key) else {
+        let Some(run) = self.claim(key, true) else {
             return false;
         };
         let task = tokio::spawn(work(run.clone()));
@@ -238,12 +256,15 @@ impl Progress {
         self.registry.is_live(key)
     }
 
+    /// Whether the run in flight for `key` is a clone or refresh, which
+    /// checks out by force.
+    pub fn is_syncing(&self, key: &str) -> bool {
+        self.lock_live().get(key).is_some_and(|run| run.is_sync)
+    }
+
     /// Resolves when the run in flight for `key`, if any, has finished.
     pub async fn when_idle(&self, key: &str) {
-        let token = self
-            .lock_finished()
-            .get(key)
-            .map(|(_, token)| token.clone());
+        let token = self.lock_live().get(key).map(|run| run.done.clone());
         if let Some(token) = token {
             token.cancelled().await;
         }
@@ -346,9 +367,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn start_run_ends_the_run_when_the_work_returns() {
+    async fn start_sync_ends_the_run_when_the_work_returns() {
         let progress = Progress::default();
-        assert!(progress.start_run("pr", |run| async move {
+        assert!(progress.start_sync("pr", |run| async move {
             run.emit(start(ReviewRunPhase::Clone));
         }));
         progress.when_idle("pr").await;

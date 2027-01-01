@@ -43,6 +43,17 @@ pub async fn lock_checkout(
             "this pull request isn't checked out yet",
         ));
     }
+    // A refresh fetches before it marks the checkout as moving, and then
+    // checks out by force, which would throw away edits made here meanwhile.
+    if state
+        .review_workspaces
+        .progress
+        .is_syncing(&pr.id.to_string())
+    {
+        return Err(ReviewWorkspaceError::conflict(
+            "this pull request is still being updated",
+        ));
+    }
     assert_worktree_in_workspace(state.workspaces.root(), &pr)?;
     Ok(LockedCheckout {
         path: real_folder(std::path::Path::new(&pr.worktree_path))?,

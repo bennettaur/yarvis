@@ -316,6 +316,39 @@ pub async fn refresh_review_pr(
         .workspace_lock
         .lock(&workspace_id.to_string())
         .await;
+    start_refresh(state, workspace_id, pr_id, deps).await
+}
+
+/// [`refresh_review_pr`] when the user didn't ask for it: refused while they
+/// have a terminal open in the checkout, since the checkout is by force and
+/// would throw away their edits. Checked under the lock a terminal opens
+/// under, so one can't open in between.
+pub async fn refresh_review_pr_unasked(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    deps: &std::sync::Arc<dyn ReviewDeps>,
+) -> ReviewResult<ReviewWorkspacePr> {
+    let _guard = state
+        .review_workspaces
+        .workspace_lock
+        .lock(&workspace_id.to_string())
+        .await;
+    if Core::new(state).review_shell_is_running(pr_id) {
+        return Err(ReviewWorkspaceError::conflict(
+            "a terminal is open in this pull request's checkout",
+        ));
+    }
+    start_refresh(state, workspace_id, pr_id, deps).await
+}
+
+/// The caller holds the workspace's lock.
+async fn start_refresh(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    deps: &std::sync::Arc<dyn ReviewDeps>,
+) -> ReviewResult<ReviewWorkspacePr> {
     let db = state.db.pool()?;
     require_active_workspace(db, workspace_id).await?;
     let pr = get_review_pr(db, workspace_id, pr_id).await?;

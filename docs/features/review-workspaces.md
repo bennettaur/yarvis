@@ -1544,7 +1544,8 @@ an install hook or a test, can use all of that, and your shell's own hooks
 the tab says this first and opens nothing until you press **Open terminal**.
 Only do that for an author you trust.
 
-- It needs the PR checked out, but not an answer about its setup script.
+- It needs the PR checked out and no refresh under way, but not an answer about
+  its setup script. You can open it while the script runs.
 - Only you can open it or type in it. The assistant has no tool for either.
 - Closing the tab or switching away leaves the shell running, and reopening
   the tab shows it again. Type `exit` to end it. After that, or after the

@@ -6,6 +6,7 @@ import YarvisClient
 /// PTY the Workspaces page shows, unlike the read-only Ask Claude. It follows
 /// the session only while its tab is on screen, since the attached client
 /// that typed last sets the terminal's size for everyone.
+/// `ReviewTerminalModel` follows its shell the same way; keep the two in step.
 @MainActor @Observable
 final class ReviewSessionModel: ReviewTabModel {
     private let client: YarvisClient
