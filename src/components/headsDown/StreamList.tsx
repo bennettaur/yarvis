@@ -143,7 +143,10 @@ function SafeToShipDialog({
       onConfirm={onConfirm}
       onClose={onClose}
     >
-      <p>Lets heads-down mode merge and deploy this commit without asking.</p>
+      <p>
+        Lets heads-down mode merge this commit and tell its workspace's session to deploy it,
+        without asking. A deploy through an MCP tool can still ask.
+      </p>
       {commitUrl && (
         <button
           type="button"
@@ -319,7 +322,7 @@ function StreamCard({
               disabled={disabled}
               onClick={() => void askToMark()}
               aria-label={`Mark ${stream.title} safe to ship, ${prName}`}
-              title="Lets heads-down mode merge and deploy the PR's current commit without asking"
+              title="Lets heads-down mode merge the PR's current commit and tell its workspace's session to deploy it, without asking. A deploy through an MCP tool can still ask."
               className="text-zinc-500 hover:text-zinc-200 disabled:opacity-50"
             >
               Mark safe to ship

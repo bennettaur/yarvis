@@ -727,8 +727,8 @@ pub async fn safe_to_ship_head(
 
 /// Marks a ship stream's PR safe to ship at `head_sha`, the commit the user
 /// was shown, refusing if the PR's head is another one. Heads-down mode then
-/// merges and deploys it without asking while the PR stays at that commit
-/// (`heads_down::policy`). Only the user's route calls this: no tool sets it.
+/// merges it and tells its workspace's session to deploy it, without asking,
+/// while the PR stays at that commit (`heads_down::policy`). Only the user's route calls this: no tool sets it.
 /// `None` when there is no such stream.
 pub async fn mark_safe_to_ship(
     db: &PgPool,

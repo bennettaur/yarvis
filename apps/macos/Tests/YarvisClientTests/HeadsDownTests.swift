@@ -723,14 +723,15 @@ private var utc: Calendar {
         let s = try #require(try stream(ship: ship(stage: "ci")).ship)
         #expect(s.prName == "acme/api#12")
         #expect(markSafeToShipHelp(s)
-            == "Lets heads-down mode merge and deploy acme/api#12's current commit without asking")
+            == "Lets heads-down mode merge acme/api#12's current commit and tell its workspace's session to deploy it, without asking. "
+            + "A deploy through an MCP tool can still ask.")
     }
 
     @Test func markingAsksAboutTheCommitItIsFor() throws {
         let s = try #require(try stream(ship: ship(stage: "ci")).ship)
         let ask = SafeToShipConfirmation(ship: s, headSha: "abc1234def")
         #expect(ask.title == "Mark acme/api#12 safe to ship at abc1234?")
-        #expect(ask.message == "Lets heads-down mode merge and deploy this commit without asking.")
+        #expect(ask.message == "Lets heads-down mode merge this commit and tell its workspace's session to deploy it, without asking. A deploy through an MCP tool can still ask.")
         #expect(ask.commitLabel == "View commit abc1234")
         #expect(ask.commitUrl?.absoluteString == "https://github.com/acme/api/pull/12/commits/abc1234def")
         for notAHash in ["../../evil", ""] {
@@ -888,7 +889,15 @@ private var utc: Calendar {
         let unnamed = HeldCall(questionId: "q9", in: [try question(action: nil, args: "null")])
         #expect(unnamed == .unavailable("It doesn't say which tool it would call."))
         #expect(!unnamed.canApprove)
-        #expect(HeldCall(questionId: "gone", in: []) == .unavailable("Heads-down mode isn't waiting on you any more."))
+        let gone = HeldCall(questionId: "gone", in: [])
+        #expect(gone == .settled)
+        #expect(!gone.canApprove)
+    }
+
+    @Test func onlyAConflictMeansTheQuestionWasSettled() {
+        #expect(HeldCall.isSettled(YarvisError.http(status: 409, error: "no open question with that id", detail: nil)))
+        #expect(!HeldCall.isSettled(YarvisError.http(status: 500, error: "down", detail: nil)))
+        #expect(!HeldCall.isSettled(YarvisError.badResponse))
     }
 }
 

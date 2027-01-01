@@ -692,9 +692,11 @@ static WAITS_ON_A_MERGE: LazyLock<Regex> = LazyLock::new(|| {
 /// or colon inside a name or link doesn't end it, and neither does a line
 /// break, which is typed as a space.
 static ENSURES_MERGED: LazyLock<Regex> = LazyLock::new(|| {
-    regex(
+    regex(concat!(
         r"(?i)\b(?:make sure|be sure|ensure|see to it|see that)\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|merges|landed|lands|shipped|ships)\b",
-    )
+        // Only with a "by", since "confirm PR #11 is merged" alone asks for a check.
+        r"|\bconfirm\b(?:[^.:?!;]|[.:]\S)*\b(?:merged|landed|shipped)\s+by\b",
+    ))
 });
 
 static ALREADY_MERGED: LazyLock<Regex> = LazyLock::new(|| {
@@ -950,17 +952,28 @@ async fn own_pr_urls(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String
     .bind(workspace_id)
     .fetch_all(db)
     .await?;
+    // A PR that hasn't been polled has no URL yet. It stays in the list as an
+    // empty one, so the workspace doesn't look like it has one PR fewer.
     Ok(urls
         .into_iter()
-        .flatten()
-        .map(|u| canonical_pr_url(&u))
+        .map(|u| canonical_pr_url(&u.unwrap_or_default()))
         .collect())
 }
 
+fn has_only_pr(own_prs: &[String], url: &str) -> bool {
+    !own_prs.is_empty() && own_prs.iter().all(|own| own == url)
+}
+
 /// Asks a session to change the PR's code, which would ship a commit the user
-/// never marked.
+/// never marked. Merging a branch counts, since [`is_merge_instruction`] doesn't
+/// catch that. "merged" counts only after "get", so "now that PR #12 is merged,
+/// deploy it" still runs.
 static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
-    regex(r"(?i)\b(commit|push|amend|rebase|cherry[- ]?pick|force[- ]?push|reset)\b")
+    regex(concat!(
+        r"(?i)\b(commit(s|ted|ting)?|(force[- ]?)?push(es|ed|ing)?|amend(s|ed|ing)?|rebas(e|es|ed|ing)",
+        r"|cherry[- ]?pick(s|ed|ing)?|reset(s|ting)?|merg(e|es|ing)|land",
+        r"|get\b(?:[^.?!;]|\.\S)*\b(merged|landed))\b",
+    ))
 });
 
 /// What merge tools call the commit a PR's head must still be at: GitHub's MCP
@@ -1077,7 +1090,8 @@ async fn still_marked(db: &PgPool, stream_id: Uuid, ship: &WorkStreamShip) -> sq
 /// - The PR's head, read live, is still the commit the user marked. A push
 ///   since clears the mark; a head that can't be read leaves the call out.
 /// - The stream, read again after the head, is still open, not paused, at the
-///   same stage and with the same mark.
+///   same stage and with the same mark. The workspace, read again too, still
+///   has no other PR of its own.
 ///
 /// What still asks the user is up to [`decide_call`].
 pub async fn is_safe_to_ship_call(
@@ -1141,10 +1155,10 @@ pub async fn is_safe_to_ship_call(
                 // A session with another PR of its own could merge or deploy
                 // that one too, so this one has to be its only one.
                 stage_allows
-                    && own_prs.contains(&url)
-                    && own_prs.iter().all(|own| *own == url)
+                    && has_only_pr(&own_prs, &url)
                     && refs.named.iter().all(|pr| is_this_pr(&pr.repo, pr.number))
                     && refs.bare_numbers.iter().all(|n| *n == ship.number)
+                    && !refs.partly_named
             }
         };
         if !for_this_pr {
@@ -1153,7 +1167,17 @@ pub async fn is_safe_to_ship_call(
         match check_pr(ship.repo.clone(), ship.number).await {
             Ok(pr) if pr.head_sha == marked.head_sha => {
                 // The user may have changed the stream while the head was read.
-                if still_marked(db, stream_id, &ship).await? {
+                if !still_marked(db, stream_id, &ship).await? {
+                    continue;
+                }
+                // And the workspace may have gained a PR.
+                let still_its_only_pr = match workspace_id {
+                    Some(id) => {
+                        has_only_pr(&own_pr_urls(db, id).await?, &canonical_pr_url(&ship.url))
+                    }
+                    None => true,
+                };
+                if still_its_only_pr {
                     return Ok(true);
                 }
             }
@@ -1603,6 +1627,40 @@ fn claim_key(announced: &AnnouncedMerges, key: String) -> bool {
         .insert(key)
 }
 
+/// The keys of the PRs an instruction to a workspace's session could have it
+/// merge: those linked to the workspace that aren't merged or closed, and any
+/// the instruction names. `None` when that can't be worked out: there are no
+/// such PRs, or a number with no full repo may not be one of the linked ones.
+async fn prs_it_may_merge(
+    db: &PgPool,
+    told: &str,
+    workspace_id: Option<Uuid>,
+) -> sqlx::Result<Option<HashSet<String>>> {
+    // Named by repo and number, since a PR has no URL until it is first polled.
+    let linked: Vec<(String, String, i32)> = sqlx::query_as(
+        "SELECT repos.owner, repos.repo, workspace_repo_pr.pr_number FROM workspace_repo_pr
+         JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
+         JOIN repos ON repos.id = workspace_repos.repo_id
+         WHERE workspace_repos.workspace_id = $1
+           AND NOT workspace_repo_pr.dismissed
+           AND COALESCE(workspace_repo_pr.pr_state, 'open') NOT IN ('merged', 'closed')",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?;
+    let refs = pr_refs_in(told);
+    let is_linked = |n: &i64| linked.iter().any(|(_, _, number)| i64::from(*number) == *n);
+    if refs.partly_named || !refs.bare_numbers.iter().all(is_linked) {
+        return Ok(None);
+    }
+    let keys: HashSet<String> = linked
+        .iter()
+        .map(|(owner, repo, number)| merge_key(&format!("{owner}/{repo}"), i64::from(*number)))
+        .chain(refs.named.iter().map(|pr| merge_key(&pr.repo, pr.number)))
+        .collect();
+    Ok((!keys.is_empty()).then_some(keys))
+}
+
 /// Raises the merge alert for a merge the pass didn't announce first: an MCP
 /// merge call, or an instruction to a workspace's session that mentions
 /// merging, which the alert quotes since it may not ask for a merge. It never
@@ -1618,10 +1676,18 @@ async fn alert_unannounced_merge(
             return Ok(());
         }
         let workspace_id = string_arg(args, "workspaceId").map(String::from);
-        {
+        let workspace = workspace_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok());
+        let prs = prs_it_may_merge(db, told.as_deref().unwrap_or_default(), workspace)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("[heads-down] reading the PRs an instruction may merge failed: {e}");
+                None
+            });
+        if let Some(prs) = prs {
             let set = announced.lock().unwrap_or_else(|e| e.into_inner());
-            // The session's PR isn't named, so any merge the pass announced covers it.
-            if set.iter().any(|key| !key.starts_with(BACKSTOP)) {
+            if prs.is_subset(&set) {
                 return Ok(());
             }
         }
@@ -1675,9 +1741,9 @@ async fn alert_unannounced_merge(
 }
 
 /// Which PRs a merge call is for: `subjects` to read, and `bare_numbers`, PR
-/// numbers an instruction gives without a repo. Both empty when the call
-/// doesn't say.
-fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>) {
+/// numbers an instruction gives without a full repo, one of which may be another
+/// repo's when the flag is set. Both empty when the call doesn't say.
+fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>, bool) {
     if tool == "send_workspace_instruction" {
         // The session may merge its own PR or any PR the instruction names, so
         // all of them are checked. A named PR is looked up on GitHub only when
@@ -1702,10 +1768,10 @@ fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>) {
             });
         }
         subjects.extend(named);
-        return (subjects, refs.bare_numbers);
+        return (subjects, refs.bare_numbers, refs.partly_named);
     }
     let Some(target) = merge_call_target(tool, args) else {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), false);
     };
     // `mcp:<server>:<tool>`: only a GitHub server's PR can be looked up on GitHub.
     let server = tool.split(':').nth(1).unwrap_or_default();
@@ -1716,6 +1782,7 @@ fn merge_subjects(tool: &str, args: &Value) -> (Vec<MergeSubject>, Vec<i64>) {
             github_only: server.to_lowercase().contains("github"),
         }],
         Vec::new(),
+        false,
     )
 }
 
@@ -1743,11 +1810,28 @@ static BARE_PR: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     ]
 });
 
+/// A number after part of a repo's name, as in `api#57` or `**api**#57`, but
+/// also `PR#57`, which [`pr_refs_in`] leaves out. A comma, slash or dash between
+/// them starts something new, as in `#57,#58`.
+static WORD_THEN_NUMBER: LazyLock<Regex> = LazyLock::new(|| {
+    regex(r"((?i:pull\s+)?[A-Za-z0-9_][A-Za-z0-9_.-]*)[^\sA-Za-z0-9#&,;/\u{2013}\u{2014}]*#\d+\b")
+});
+
+static PR_WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)^([PM]Rs?|pull[\s-]+requests?)$"));
+
+/// A link to another host, but not an Azure DevOps one: its numbers are unique
+/// across an organisation, so the workspace's own number is the workspace's PR.
+static OTHER_HOSTS_PR: LazyLock<Regex> =
+    LazyLock::new(|| regex(r"(?i)/(pull|pulls|merge_requests)/\d"));
+
 static DIGITS: LazyLock<Regex> = LazyLock::new(|| regex(r"\d+"));
 
 struct PrRefs {
     named: Vec<MergeTarget>,
     bare_numbers: Vec<i64>,
+    /// One of `bare_numbers` came with part of a repo's name or in a link to
+    /// another host, so it may be another repo's PR.
+    partly_named: bool,
 }
 
 /// Matches of `re` in `text` whose preceding character passes `allowed_before`,
@@ -1856,23 +1940,28 @@ fn pr_refs_in(instruction: &str) -> PrRefs {
             push_numbers(caps.get(1).map_or("", |m| m.as_str()));
         }
     }
+    let partly_named = OTHER_HOSTS_PR.is_match(&text)
+        || WORD_THEN_NUMBER
+            .captures_iter(&text)
+            .any(|caps| !PR_WORD.is_match(&caps[1]));
     PrRefs {
         named: found,
         bare_numbers: bare,
+        partly_named,
     }
 }
 
 /// The open feedback on everything a merge call may merge. One PR that
 /// couldn't be checked leaves the whole call unchecked, and so does a call
-/// that doesn't say which PR, or a PR number with no repo that isn't the
-/// workspace's own.
+/// that doesn't say which PR, or a PR number with no full repo that may not be
+/// the workspace's own.
 async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> MergeFeedbackResult {
     let unchecked = |reason: String| MergeFeedbackResult {
         prs: Vec::new(),
         unchecked: Some(reason),
         checked: None,
     };
-    let (subjects, bare_numbers) = merge_subjects(tool, args);
+    let (subjects, bare_numbers, partly_named) = merge_subjects(tool, args);
     if subjects.is_empty() && bare_numbers.is_empty() {
         return unchecked("the merge call doesn't say which PR it merges".into());
     }
@@ -1910,6 +1999,9 @@ async fn feedback_for(load: &MergeFeedbackLoader, tool: &str, args: &Value) -> M
         return unchecked(format!(
             "the instruction names PR #{n} without saying which repo"
         ));
+    }
+    if partly_named {
+        return unchecked("the instruction names a PR without its full repo".into());
     }
     MergeFeedbackResult {
         prs,

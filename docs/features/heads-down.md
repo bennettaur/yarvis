@@ -790,10 +790,11 @@ ships that commit without asking you:
   without asking: deploying and the rest. That is the workspace the PR was
   opened from, while it has no other PR of its own, and only for instructions
   that name no other PR and don't ask the session to merge, commit or push,
-  since that could ship a commit you didn't mark. "Ship PR #12" reads as a
-  merge, so it asks you, while "deploy PR #12" doesn't. Until the merge, the
-  usual rules apply to everything but the merge itself and, at the merge stage,
-  starting that session.
+  since that could ship a commit you didn't mark. It goes by the words, so an
+  instruction that only mentions one of those can ask too. "Ship PR #12" reads
+  as a merge, so it asks you, while "deploy PR #12" doesn't. Until the merge,
+  the usual rules apply to everything but the merge itself and, at the merge
+  stage, starting that session.
 
 A push to the PR ends the mark, since you marked the commit you saw: the next
 check that reads the PR clears it, and you can mark the new commit again.
@@ -913,8 +914,11 @@ buttons read **Approve sending it** and **Review, don't send**.
   the modal shows changes. Press **Approve merge** to let a later pass merge it, or
   **Review, don't merge** to stop the merge and open the PR. Anything you
   type in the box first goes to the next pass as your directions, such as
-  "ask the session to fix the null check, then try again". Escape puts the
-  modal away for now; the approval still waits under **Needs you**.
+  "ask the session to fix the null check, then try again". **Later**, or
+  Escape, puts the modal away for now; the approval still waits under **Needs
+  you**. If the approval is settled some other way, such as on another device
+  or by stopping heads-down mode, the modal goes away. If it is still up, it
+  says so and only offers **Close**.
 
 If it can't check the PR, the merge waits for you the same way, and the modal
 says why. That happens when no GitHub or Azure DevOps token is set, when the
@@ -935,10 +939,12 @@ waits again whenever what it shows changes. The alert is also in the attention
 bell. If it merges through an MCP tool without announcing the merge first, you
 still get the alert, marked **Risk not assessed**.
 
-You also get one if it hasn't announced a merge and sends a workspace's session
-an instruction that mentions merging a PR. The instruction may only be about
-review comments, so the alert doesn't call it a merge. It says an instruction
-is being sent, shows its text, and is marked **Risk not assessed** too.
+You also get one if it sends a workspace's session an instruction that mentions
+merging a PR, unless it already announced merging every PR the instruction could
+mean: the open ones linked to the workspace and any the instruction names. The
+instruction may only be about review comments, so the alert doesn't call it a
+merge. It says an instruction is being sent, shows its text, and is marked
+**Risk not assessed** too.
 
 ## When it needs you
 

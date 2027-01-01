@@ -150,6 +150,9 @@ fn recognises_other_ways_to_ask_for_a_named_pr_to_be_merged() {
         "Complete https://github.com/acme/web/pull/12",
         "Set PR #12 to auto-complete",
         "Don't land PR #12 yet",
+        "Confirm PR #12 is merged by tonight",
+        "Confirm PR #12 has landed by Friday",
+        "Confirm PR #12 is shipped by tonight",
     ] {
         assert!(is_merge_instruction(Some(instruction)), "{instruction}");
     }
@@ -222,6 +225,7 @@ fn leaves_everyday_work_that_only_mentions_a_merge_alone() {
         "Fix the squash-merge detection in the stats",
         "Rebase onto main after the squash merge of the base branch",
         "Complete the PR description",
+        "Confirm PR #11 is merged, then rebase",
     ] {
         assert!(!is_merge_instruction(Some(instruction)), "{instruction}");
     }
@@ -507,6 +511,41 @@ fn finds_the_prs_an_instruction_names_by_ref_url_and_number() {
         refs("merge https://gitlab.example.com/a/b/merge_requests/4"),
         (vec![], vec![4])
     );
+}
+
+#[test]
+fn notices_a_number_that_may_be_another_repos_pr() {
+    for (instruction, expected) in [
+        ("Merge web#12", true),
+        ("Merge org/acme/web#12", true),
+        ("Merge `web`#12", true),
+        ("Merge **acme/web**#12", true),
+        ("Merge requests#12", true),
+        (r"Merge web\#12", true),
+        ("Merge \u{201C}web\u{201D}#12", true),
+        ("Merge web(#12)", true),
+        (
+            "Merge https://gitlab.com/acme/web/-/merge_requests/12",
+            true,
+        ),
+        ("Merge #12", false),
+        ("Merge PR#12", false),
+        ("Merge MR#12", false),
+        ("Merge #12,#13", false),
+        ("Merge PR #12 per README.md#2nd-step", false),
+        (
+            "Merge https://dev.azure.com/acme/web/_git/api/pullrequest/12",
+            false,
+        ),
+        ("Merge pull request#12 (#12)", false),
+        ("Merge acme/web#12 as docs/setup.md#3 says", false),
+    ] {
+        assert_eq!(
+            pr_refs_in(instruction).partly_named,
+            expected,
+            "{instruction}"
+        );
+    }
 }
 
 #[test]

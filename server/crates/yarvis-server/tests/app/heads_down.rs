@@ -1946,6 +1946,32 @@ mod routes {
         );
     }
 
+    /// The user can stop heads-down mode, or answer, just as the item is written.
+    #[tokio::test]
+    async fn leaves_nothing_in_the_bell_for_a_question_that_closed_as_it_was_raised() {
+        let api = Api::new().await;
+        sqlx::raw_sql(
+            "CREATE FUNCTION close_question() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 UPDATE heads_down_questions SET status = 'dismissed', dismissed_at = now();
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER close_question BEFORE INSERT ON attention_items
+                 FOR EACH ROW EXECUTE FUNCTION close_question();",
+        )
+        .execute(api.db())
+        .await
+        .unwrap();
+        ask_user(api.db(), &QuestionInput::question("Which repo?"), None)
+            .await
+            .unwrap();
+        let statuses: Vec<String> = sqlx::query_scalar("SELECT status::text FROM attention_items")
+            .fetch_all(api.db())
+            .await
+            .unwrap();
+        assert_eq!(statuses, ["resolved"]);
+    }
+
     #[tokio::test]
     async fn takes_an_answer_while_embeddings_are_down() {
         let api = Api::new().await;

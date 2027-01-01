@@ -358,7 +358,7 @@ final class HeadsDownModel {
 
     // MARK: Merge pop-ups
 
-    /// Held merges put away with Escape this session; they still wait under Needs you.
+    /// Held merges put away with Later or Escape this session; they still wait under Needs you.
     private(set) var deferredReviews: Set<String> = []
 
     func deferReview(_ item: AttentionItem) {

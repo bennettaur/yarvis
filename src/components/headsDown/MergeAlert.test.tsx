@@ -500,6 +500,7 @@ describe("MergeAlert with a merge held for review feedback", () => {
   it("passes the user's directions on with a denial", async () => {
     pending = [HELD];
     const host = await mount();
+    expect(directionsBox(host).disabled).toBe(false);
     typeInto(directionsBox(host), "  Ask sam whether the retry matters first  ");
     button(host, "Review, don't merge")?.click();
     await waitFor(() => posts.length === 1, "the answer");
@@ -551,6 +552,7 @@ describe("MergeAlert with a merge held for review feedback", () => {
     const host = await mount(60_000);
     expect(button(host, "Approve merge")?.disabled).toBe(true);
     expect(button(host, "Review, don't merge")?.disabled).toBe(true);
+    expect(button(host, "Later")?.disabled).toBe(true);
     button(host, "Approve merge")?.click();
     button(host, "Review, don't merge")?.click();
     expect(posts).toEqual([]);
@@ -592,16 +594,73 @@ describe("MergeAlert with a merge held for review feedback", () => {
     expect(navigated).toEqual([{ type: "heads-down" }]);
   });
 
-  it("shows why an answer failed and lets the user try again", async () => {
-    answerResponse = () =>
-      new Response(JSON.stringify({ error: "already answered" }), {
-        status: 409,
-        headers: { "content-type": "application/json" },
-      });
+  const failWith = (status: number, error: string) => () =>
+    new Response(JSON.stringify({ error }), {
+      status,
+      headers: { "content-type": "application/json" },
+    });
+
+  it("closes, and clears the item, when the question was no longer open", async () => {
+    answerResponse = failWith(409, "no open question with that id");
     pending = [HELD];
     const host = await mount();
     button(host, "Approve merge")?.click();
-    await waitFor(() => dialogText(host).includes("already answered"), "the error");
+    await waitFor(() => dialogText(host).includes("isn't waiting on you any more"), "the reason");
+
+    expect(dialogText(host)).toContain("this answer wasn't used");
+    expect(dialogText(host)).not.toContain("409");
+    expect(button(host, "Approve merge")).toBeUndefined();
+    expect(button(host, "Review, don't merge")).toBeUndefined();
+    expect(host.querySelector("textarea")?.disabled).toBe(true);
+    button(host, "Close")?.click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(patches).toEqual([{ path: "/api/attention/a4", body: { status: "dismissed" } }]);
+  });
+
+  it("waits again before Close works, so input meant for Approve can't clear the item", async () => {
+    answerResponse = failWith(409, "no open question with that id");
+    pending = [HELD];
+    const host = await mount(1_000);
+    await waitFor(() => button(host, "Approve merge")?.disabled === false, "it to arm");
+    button(host, "Approve merge")?.click();
+    await waitFor(() => button(host, "Close") !== undefined, "the close button");
+
+    expect(button(host, "Close")?.disabled).toBe(true);
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    expect(patches).toEqual([]);
+    await waitFor(() => button(host, "Close")?.disabled === false, "it to arm again");
+  });
+
+  it("offers only to close a call that is no longer waiting, and Escape clears it too", async () => {
+    pending = [UNCHECKED];
+    openQuestions = [{ id: "another", action: "mcp:ci:merge", toolArgs: null }];
+    const host = await mount();
+    await waitFor(() => button(host, "Close") !== undefined, "the close button");
+    expect(dialogText(host)).toContain("isn't waiting on you any more");
+    expect(dialogText(host)).not.toContain("this answer wasn't used");
+    expect(button(host, "Review, don't merge")).toBeUndefined();
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(patches).toEqual([{ path: "/api/attention/a4", body: { status: "dismissed" } }]);
+    expect(posts).toEqual([]);
+  });
+
+  it("puts it away on Later without answering", async () => {
+    pending = [HELD];
+    const host = await mount();
+    button(host, "Later")?.click();
+    await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
+    expect(posts).toEqual([]);
+    expect(patches).toEqual([]);
+  });
+
+  it("shows why an answer failed and lets the user try again", async () => {
+    answerResponse = failWith(500, "the database is down");
+    pending = [HELD];
+    const host = await mount();
+    button(host, "Approve merge")?.click();
+    await waitFor(() => dialogText(host).includes("the database is down"), "the error");
 
     expect(button(host, "Approve merge")?.disabled).toBe(false);
     expect(button(host, "Review, don't merge")?.disabled).toBe(false);

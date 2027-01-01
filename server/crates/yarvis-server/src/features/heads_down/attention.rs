@@ -15,7 +15,8 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::service::{
-    HeadsDownQuestion, QuestionInput, QuestionKind, ask_question, put_away_questions,
+    HeadsDownQuestion, QuestionInput, QuestionKind, QuestionStatus, ask_question, get_question,
+    put_away_questions,
 };
 use crate::features::attention::category::stream_category;
 use crate::features::attention::nav_target::AttentionNavTarget;
@@ -87,6 +88,12 @@ pub async fn ask_user(
         item.payload = Some(json!({ "headsDownMergeReview": review }));
     }
     create_attention(db, item).await?;
+    // The question may have been settled while its item was being written. Whoever
+    // settled it found no item to clear, so it is cleared here.
+    let is_open = |q: HeadsDownQuestion| q.status == QuestionStatus::Open;
+    if !get_question(db, question.id).await?.is_some_and(is_open) {
+        settle_question_attention(db, question.id).await?;
+    }
     Ok(question)
 }
 
