@@ -49,9 +49,9 @@ struct ReviewSetupTab: View {
     }
 
     private var output: String {
-        if running { return live.text.isEmpty ? "Waiting for output…" : live.text }
-        guard let log = row.setupLog, !log.isEmpty else { return "No setup output was captured." }
-        return log
+        let output = running ? live.text : row.setupLog ?? ""
+        if !output.isEmpty { return output }
+        return running && !live.lost ? "Waiting for output…" : "No setup output was captured."
     }
 
     private func follow() async {

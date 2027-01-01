@@ -99,6 +99,7 @@ describe("SetupTab", () => {
     const { host } = await mount({ setupStatus: "running", setupLog: null });
     await waitFor(() => runAgain(host) !== undefined, "the way to run it again");
     expect(host.textContent).toContain("There is no output to follow");
+    expect(host.textContent).not.toContain("Waiting for output");
   });
 
   it("picks up the output of a run started again after the first was lost", async () => {
