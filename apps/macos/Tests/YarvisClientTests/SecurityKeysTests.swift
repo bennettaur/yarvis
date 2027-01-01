@@ -358,7 +358,6 @@ private final class RepoServer: @unchecked Sendable {
         let error = await #expect(throws: SettingsFormError.self) { try await save(c, d) }
         #expect(error?.message == "bad clone URL. Require a signed approval was turned on somewhere else after you "
             + "opened this form. Cancel and edit the repo again to change it.")
-
     }
 
     @Test func showsTheServersErrorAloneWhenTheRequirementDidntChange() async throws {

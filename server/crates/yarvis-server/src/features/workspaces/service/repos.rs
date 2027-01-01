@@ -379,7 +379,7 @@ pub async fn update_repo(
     let moved = !(repo.owner.eq_ignore_ascii_case(&saved.owner)
         && repo.repo.eq_ignore_ascii_case(&saved.repo));
     if moved && repo_requires_signed_approval(&mut *tx, id).await? {
-        refuse_builds_as_user(&mut *tx, &repo).await?;
+        refuse_unsigned_merges(&mut *tx, &repo).await?;
     }
     // Turned on after the edit, so it covers the repo a new clone URL names.
     if signing_change == Some(true) {
@@ -400,7 +400,7 @@ pub async fn update_repo(
 /// Refuses an entry moved onto a repo that requires signed approvals when a
 /// build through it could merge there without one: a PR opened as the user
 /// needs no signature, and a run keeps the identity and the approval it has.
-async fn refuse_builds_as_user(db: impl PgExecutor<'_>, repo: &Repo) -> WorkspaceResult<()> {
+async fn refuse_unsigned_merges(db: impl PgExecutor<'_>, repo: &Repo) -> WorkspaceResult<()> {
     let refused = |why: &str| {
         Err(WorkspaceError::invalid(format!(
             "another entry requires signed approvals for {}/{}, {why}",

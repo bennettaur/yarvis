@@ -461,8 +461,12 @@ async fn delete_repo(State(state): State<AppState>, Path(id): Path<String>) -> A
         Ok(true) => Ok(Json(json!({"ok": true})).into_response()),
         Ok(false) => Err(ApiError::not_found()),
         Err(WorkspaceError::Invalid(why)) => Err(ApiError::conflict(why)),
-        // The foreign key refuses a repo a workspace still uses.
-        Err(WorkspaceError::Db(e)) if e.as_database_error().is_some() => {
+        // The foreign key refuses a repo a workspace still uses. Its ON DELETE
+        // RESTRICT is 23001 on Postgres 18 and 23503 before.
+        Err(WorkspaceError::Db(e))
+            if e.as_database_error()
+                .is_some_and(|d| matches!(d.code().as_deref(), Some("23503" | "23001"))) =>
+        {
             Err(ApiError::conflict("repo is in use by a workspace").with_detail(e.to_string()))
         }
         Err(e) => Err(e.into()),

@@ -2211,6 +2211,7 @@ async fn an_entry_that_builds_as_the_user_cant_name_a_repo_that_requires_signatu
     // An edit that leaves the repo where it is isn't a move.
     register_again(&build, "Acme", "Widget", true).await;
     let renamed = json!({ "name": "renamed", "cloneUrl": "https://github.com/acme/widget" });
+    // A clone URL is matched to the first repo by name, so the other goes last.
     sqlx::query("UPDATE repos SET name = 'zz' WHERE repo = 'Widget'")
         .execute(build.db())
         .await
@@ -2289,13 +2290,22 @@ async fn a_run_approved_without_a_signature_keeps_its_entry_off_a_repo_that_requ
         .execute(build.db())
         .await
         .unwrap();
-    let moved = json!({ "cloneUrl": "https://github.com/acme/other.git" });
-    let (status, body) = build.api.call("PATCH", &repo, Some(moved)).await;
+    let moved = || Some(json!({ "cloneUrl": "https://github.com/acme/other.git" }));
+    let (status, body) = build.api.call("PATCH", &repo, moved()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
         body.to_string().contains("could still merge without one"),
         "{body}"
     );
+
+    // Once merged, the run has nothing left to merge there.
+    sqlx::query("UPDATE factory_tickets SET status = 'merged' WHERE repo_id = $1")
+        .bind(build.repo_id)
+        .execute(build.db())
+        .await
+        .unwrap();
+    let (status, body) = build.api.call("PATCH", &repo, moved()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 /// Otherwise a build starting during the save would run as the user on the
