@@ -223,8 +223,9 @@ With always-on, a heads-down pass can schedule a
 heads-down pass runs with the reminder, rather than a read-only turn, and the
 bell doesn't ring for it. Only a pass can schedule one, never a scheduled task.
 
-- Task messages show in the chat as **Yarvis · scheduled task**, so you can
-  tell them from what you typed.
+- Task messages show in the chat as **Yarvis · scheduled task**, folded to one
+  line like a tool call, so you can tell them from what you typed. Click the
+  line to read the prompt the assistant wrote for itself.
 - A task runs with nobody watching, so it only gets tools that read: it can
   look things up, report and schedule another task. It can't write tasks or
   memories, start sessions, read your browser tabs, or use MCP tools. If you
@@ -591,7 +592,8 @@ Some actions pause and ask you in the approval bar above the message box (press
 **A** to approve, **D** to deny). The bar shows what the assistant says it is
 calling the tool for: it has to give a one-sentence reason with every call that
 needs your approval. It's the assistant's own account, so check it against what
-you asked.
+you asked. A message to a workspace's session also shows the workspace's title,
+which Yarvis looks up itself, or its id if there is no such workspace.
 
 If your answer can't be sent, the call is asked again and the chat shows an
 error. A call nobody answers within five minutes counts as denied, and

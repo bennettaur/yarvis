@@ -206,6 +206,12 @@ export default function ToolApprovalBar({
         </div>
       </div>
       <PromptToolTags prompt={prompt} />
+      {current.workspace && (
+        <p className="mt-1 break-words text-xs text-zinc-300">
+          <span className="text-zinc-500">Workspace: </span>
+          {current.workspace}
+        </p>
+      )}
       {typeof url === "string" && (
         <div className="mt-1 break-all font-mono text-xs text-amber-200">{url}</div>
       )}

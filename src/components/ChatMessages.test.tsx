@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { type ComponentProps, createElement } from "react";
-import { mountForInteraction, renderToHtml, textOf } from "../test/render";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
 import ChatMessages from "./ChatMessages";
 
 const EMPTY_HINT = "Start a conversation.";
@@ -149,6 +149,25 @@ describe("ChatMessages", () => {
     });
     expect(html).toContain("Telegram · @mike");
     expect(html).toContain("check *this*");
+  });
+
+  it("folds a scheduled task's prompt away from the user's words, and opens it on request", async () => {
+    const prompt = "[Scheduled task: Check CI]\nLook at CI again";
+    const host = await mount({
+      messages: [
+        { role: "user", content: prompt, metadata: { source: "scheduled-task" as const } },
+        // The same text typed by the user is the user's: only the stored source counts.
+        { role: "user", content: prompt },
+      ],
+    });
+    const [scheduled, typed] = host.querySelectorAll<HTMLElement>('[data-slot="message"]');
+    expect(scheduled.dataset.align).toBe("start");
+    expect(scheduled.querySelector('[data-slot="bubble"]')).toBeNull();
+    expect(scheduled.textContent).not.toContain("Look at CI again");
+    expect(typed.querySelector('[data-slot="bubble"]')?.textContent).toBe(prompt);
+
+    button(scheduled, "Yarvis · scheduled task")?.click();
+    await waitFor(() => scheduled.textContent?.includes("Look at CI again") ?? false);
   });
 
   it("shows the empty hint until there is something to render", async () => {

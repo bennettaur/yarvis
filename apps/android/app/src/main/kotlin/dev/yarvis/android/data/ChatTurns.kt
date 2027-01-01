@@ -31,6 +31,8 @@ data class PendingApproval(
     val decisionReview: DecisionReview? = null,
     val toolId: String? = null,
     val contentHash: String? = null,
+    /** The workspace a send goes to, named by the server rather than by the call. */
+    val workspace: String? = null,
 ) {
     /** The MCP tool the call is to, as the user was asked about it. Null for a built-in. */
     val mcpTool: SeenTool? get() = toolId?.takeIf { it.startsWith("mcp:") }?.let { SeenTool(it, contentHash.orEmpty()) }
@@ -209,6 +211,7 @@ class ChatTurns(
                             event.decisionReview,
                             event.toolId,
                             event.contentHash,
+                            event.workspace,
                         ),
                 )
             }

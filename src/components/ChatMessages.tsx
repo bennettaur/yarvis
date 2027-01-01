@@ -1,4 +1,4 @@
-import { MessageSquareIcon, PencilIcon, RotateCcwIcon } from "lucide-react";
+import { CalendarClockIcon, MessageSquareIcon, PencilIcon, RotateCcwIcon } from "lucide-react";
 import { type ReactNode, useState } from "react";
 import { messageLabel, type ThreadMessage, type ToolActivity } from "../lib/chat";
 import { ConversationEmptyState } from "./ai-elements/conversation";
@@ -13,6 +13,16 @@ import {
 import ThinkingIndicator from "./ThinkingIndicator";
 import TurnActivity from "./TurnActivity";
 import { Button } from "./ui/button";
+import { CodeBlock, CodeBlockContent } from "./ui/code-block";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "./ui/trace";
 
 /** An assistant turn: what it did to get there, then the reply. */
 function AssistantTurn({ label, children }: { label: string; children: ReactNode }) {
@@ -21,6 +31,32 @@ function AssistantTurn({ label, children }: { label: string; children: ReactNode
       <MessageLabel>{label}</MessageLabel>
       <MessageContent>{children}</MessageContent>
     </Message>
+  );
+}
+
+/**
+ * A scheduled task's prompt, folded to one line like a tool call. It is stored
+ * with the user role, but the assistant wrote it, so it never looks typed.
+ */
+function ScheduledTaskPrompt({ label, prompt }: { label: string; prompt: string }) {
+  return (
+    <Trace>
+      <TraceCollapsible>
+        <TraceCollapsibleTrigger>
+          <TraceLine>
+            <TraceIcon>
+              <CalendarClockIcon />
+            </TraceIcon>
+            <TraceTitle>{label}</TraceTitle>
+          </TraceLine>
+        </TraceCollapsibleTrigger>
+        <TraceCollapsibleContent>
+          <CodeBlock>
+            <CodeBlockContent className="max-h-64">{prompt}</CodeBlockContent>
+          </CodeBlock>
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    </Trace>
   );
 }
 
@@ -41,6 +77,7 @@ function UserMessage({
   const id = message.id;
   const canRewind = message.role === "user" && id != null && onRewind != null;
   const label = messageLabel(message.role, message.metadata);
+  const scheduled = message.metadata?.source === "scheduled-task";
 
   if (draft !== null && canRewind) {
     return (
@@ -78,9 +115,17 @@ function UserMessage({
   }
 
   return (
-    <Message from="user">
-      <MessageLabel>{label}</MessageLabel>
-      <MessageContent className="max-w-[85%] whitespace-pre-wrap">{message.content}</MessageContent>
+    <Message from={scheduled ? "assistant" : "user"}>
+      {scheduled ? (
+        <ScheduledTaskPrompt label={label} prompt={message.content} />
+      ) : (
+        <>
+          <MessageLabel>{label}</MessageLabel>
+          <MessageContent className="max-w-[85%] whitespace-pre-wrap">
+            {message.content}
+          </MessageContent>
+        </>
+      )}
       {canRewind && (
         // Revealed on hover or keyboard focus, so a long thread isn't a column of buttons.
         <MessageActions className="opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">

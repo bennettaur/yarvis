@@ -129,6 +129,22 @@ function showStatus(text) {
   statusLine.hidden = !text;
 }
 
+/** The prompt of a scheduled task, which the assistant wrote for itself: folded, never a user bubble. */
+function addScheduledTask(text) {
+  const item = document.createElement("li");
+  item.className = "scheduled-task";
+  const details = document.createElement("details");
+  const label = document.createElement("summary");
+  label.textContent = "Yarvis · scheduled task";
+  const body = document.createElement("div");
+  body.className = "body";
+  body.textContent = text;
+  details.append(label, body);
+  item.append(details);
+  thread.append(item);
+  item.scrollIntoView({ block: "end" });
+}
+
 function addBubble(role, text) {
   const item = document.createElement("li");
   item.className = `bubble ${role}`;
@@ -165,7 +181,10 @@ async function openSession(id) {
   await chrome.storage.local.set({ [sessionKey(instanceSelect.value)]: id });
   if (id === NEW_CHAT) return;
   const messages = await ask("messages", { sessionId: id }).promise;
-  for (const message of messages) addBubble(message.role, message.content);
+  for (const message of messages) {
+    if (message.scheduledTask) addScheduledTask(message.content);
+    else addBubble(message.role, message.content);
+  }
 }
 
 /** Runs `load` with what is waiting to be sent held until it is done. */
@@ -256,7 +275,8 @@ function renderApproval({ focus = true } = {}) {
   if (!next) return;
   const more = approvals.length > 1 ? ` (+${approvals.length - 1} more)` : "";
   const where = next.server ? ` from ${next.server}` : "";
-  approvalText.textContent = `Yarvis wants to run ${next.name}${where}${more}.`;
+  const workspace = next.workspace ? ` Workspace: ${next.workspace}` : "";
+  approvalText.textContent = `Yarvis wants to run ${next.name}${where}${more}.${workspace}`;
   approvalArgs.textContent = next.args ?? "";
   approvalReview.textContent = reviewText(next.decisionReview);
   approvalReview.hidden = !next.decisionReview;

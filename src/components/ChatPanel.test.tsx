@@ -70,7 +70,10 @@ let sessionGate: Promise<void> | null = null;
 /** How many of those requests have been made. */
 let sessionRequests = 0;
 /** What each chat's messages read answers; a chat not named here is empty. */
-let storedMessages: Record<string, { id: string; role: string; content: string }[]> = {};
+let storedMessages: Record<
+  string,
+  { id: string; role: string; content: string; metadata?: { source: string } }[]
+> = {};
 
 const ARTIFACT_ID = "6f1c2b3a-4d5e-4f60-8a9b-0c1d2e3f4a5b";
 const artifact = {
@@ -331,6 +334,28 @@ function OverlayHost({ onSetter }: { onSetter: (set: (open: boolean) => void) =>
   onSetter(setOpen);
   return createElement(OmniChatOverlayProvider, { value: open }, createElement(ChatPanel));
 }
+
+describe("resending a scheduled task's prompt", () => {
+  it("keeps it marked as the assistant's while the turn runs", async () => {
+    storedMessages = {
+      "chat-a": [
+        { id: "a1", role: "user", content: "check CI", metadata: { source: "scheduled-task" } },
+        { id: "a2", role: "assistant", content: "still running" },
+      ],
+    };
+    scripted = [{ type: "hang" }];
+    const mounted = await mountForInteraction(createElement(ThreadHarness));
+    unmount = mounted.unmount;
+    await waitFor(() => thread?.provider === "anthropic", "the providers");
+    await thread?.loadSession("chat-a");
+    await waitFor(() => thread?.messages.length === 2, "the thread");
+    thread?.rewind("a1", "check CI");
+    await waitFor(() => thread?.messages.length === 1, "the turn to start");
+    expect(thread?.messages).toEqual([
+      { role: "user", content: "check CI", metadata: { source: "scheduled-task" } },
+    ]);
+  });
+});
 
 describe("ChatPanel", () => {
   it("lists the existing sessions and the available providers", async () => {
@@ -764,6 +789,7 @@ describe("ChatPanel", () => {
         server: "Notion",
         args: { query: "roadmap" },
         decisionReview: { decision: "approve", reason: "only searches" },
+        workspace: "Fix the login page",
       },
       { type: "hang" },
     ];
@@ -778,6 +804,7 @@ describe("ChatPanel", () => {
     expect(mounted.host.textContent).toContain(
       "The decision model would approve this: only searches",
     );
+    expect(mounted.host.textContent).toContain("Workspace: Fix the login page");
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();

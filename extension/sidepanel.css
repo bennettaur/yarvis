@@ -116,6 +116,14 @@ pre {
   content: "…";
   color: var(--muted);
 }
+.scheduled-task {
+  color: var(--muted);
+  font-size: 12px;
+}
+.scheduled-task .body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
 .tool-line {
   color: var(--muted);
   font-size: 12px;

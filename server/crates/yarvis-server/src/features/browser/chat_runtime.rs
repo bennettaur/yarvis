@@ -37,6 +37,9 @@ pub struct PanelMessage {
     pub id: Uuid,
     pub role: Role,
     pub content: String,
+    /// The assistant's own note to itself, though its role is the user's.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled_task: bool,
     pub created_at: Timestamp,
 }
 
@@ -67,6 +70,8 @@ pub async fn get_messages(db: &PgPool, session_id: Uuid) -> sqlx::Result<Vec<Pan
         .into_iter()
         .map(|m| PanelMessage {
             id: m.id,
+            scheduled_task: m.metadata().and_then(|meta| meta.source)
+                == Some(MessageSource::ScheduledTask),
             role: m.role,
             content: m.content,
             created_at: m.created_at,
@@ -124,6 +129,9 @@ pub enum PanelEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         server: Option<String>,
         args: String,
+        /// The workspace a send is addressed to.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        workspace: Option<String>,
         #[serde(rename = "decisionReview", skip_serializing_if = "Option::is_none")]
         decision_review: Option<ToolReviewOutcome>,
     },

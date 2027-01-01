@@ -146,6 +146,8 @@ export interface ChatEvent {
   contentHash?: string;
   /** `tool_approval_request`: the decision model's verdict, when it was asked. */
   decisionReview?: DecisionReview;
+  /** `tool_approval_request`: the title of the workspace a send goes to, or its id when it has none. */
+  workspace?: string;
   /** `tool_approval_request` and `tool_call`: the tool, its server, its arguments. */
   name?: string;
   server?: string;
@@ -170,6 +172,8 @@ export interface PendingApproval {
   /** Why the assistant says it is making the call: its own account, not the user's request. */
   reason: string | null;
   decisionReview?: DecisionReview;
+  /** The workspace a send goes to, named by the server rather than by the call. */
+  workspace?: string;
 }
 
 /**
