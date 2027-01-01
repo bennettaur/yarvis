@@ -28,6 +28,23 @@ function Opener() {
   );
 }
 
+/** A dialog with nothing to hand focus back to, gone once it is cancelled. */
+function NoOpener() {
+  const [open, setOpen] = useState(true);
+  return open ? (
+    <ConfirmDialog
+      title="Delete it?"
+      confirmLabel="Delete"
+      busyLabel="Deleting…"
+      opener={null}
+      onConfirm={async () => {}}
+      onClose={() => setOpen(false)}
+    >
+      Gone for good.
+    </ConfirmDialog>
+  ) : null;
+}
+
 let unmount = () => {};
 afterEach(() => unmount());
 
@@ -49,6 +66,24 @@ describe("ConfirmDialog", () => {
     button("Cancel")?.click();
     await waitFor(() => document.activeElement === opener, "focus on the opener");
     expect(button("Cancel")).toBeUndefined();
+  });
+
+  it("leaves focus where something else moved it", async () => {
+    const { button } = await openDialog();
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    elsewhere.focus();
+    button("Cancel")?.click();
+    await waitFor(() => button("Cancel") === undefined, "the dialog to close");
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+  });
+
+  it("closes without an opener", async () => {
+    const mounted = await mountForInteraction(<NoOpener />);
+    unmount = mounted.unmount;
+    [...mounted.host.querySelectorAll("button")].find((b) => b.textContent === "Cancel")?.click();
+    await waitFor(() => mounted.host.textContent === "", "the dialog to close");
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("returns focus to what opened it on Escape", async () => {

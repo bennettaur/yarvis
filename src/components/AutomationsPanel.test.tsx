@@ -1487,6 +1487,21 @@ describe("the other kinds of automation", () => {
     });
   });
 
+  it("returns focus to the kind radio after Keep editing", async () => {
+    await open();
+    await openNew("Watch");
+    await waitFor(() => field(host, "Release 2.4 is out") !== null, "the watch form");
+    type(host, "Release 2.4 is out", "Deploy done");
+    // Clicked, not focused first: WebKit doesn't focus a pressed control.
+    const other = [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+      (radio) => !radio.checked,
+    ) as HTMLInputElement;
+    other.click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+    dialogButton("Keep editing").click();
+    await waitFor(() => document.activeElement === other, "focus on the radio");
+  });
+
   it("starts a watch, and asks before dropping what was typed", async () => {
     await open();
     await openNew("Watch");

@@ -325,15 +325,15 @@ export default function AutomationsPanel() {
     }
   };
 
-  /** Opens a row or a blank form, first asking whether to drop unsaved edits. */
-  const requestSwitch = (to: EditorTarget, from?: HTMLElement) => {
+  /** Opens a row or a blank form, first asking whether to drop unsaved edits.
+   *  `asked` is the control pressed, where that isn't where the pane closes to. */
+  const requestSwitch = (to: EditorTarget, from?: HTMLElement, asked = from) => {
     if (to.kind === "job" && to.id === selectedId) return;
     if (to.kind === "row" && to.key === openKey) return;
     if (to.kind === "new" && to.what === newKind) return;
     if (from) opener.current = from;
     if (formTouched.current || jobDraftIsDirty(draft, baseline.current)) {
-      // The radios pass nothing: they are focused when a key changes them.
-      confirmOpener.current = from ?? (document.activeElement as HTMLElement | null);
+      confirmOpener.current = asked ?? null;
       setPendingSwitch(to);
     } else switchTo(to);
   };
@@ -656,7 +656,9 @@ export default function AutomationsPanel() {
                       type="radio"
                       name="automation-kind"
                       checked={newKind === id}
-                      onChange={() => requestSwitch({ kind: "new", what: id })}
+                      onChange={(e) =>
+                        requestSwitch({ kind: "new", what: id }, undefined, e.currentTarget)
+                      }
                     />
                     {label}
                   </label>

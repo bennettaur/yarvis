@@ -145,6 +145,18 @@ describe("DiskSection", () => {
     expect(field(host, "Pause agents below (GB)").placeholder).toBe("25");
   });
 
+  it("loads the stored values into the fields", async () => {
+    stored = settings({
+      diskWarningFreeGb: 80,
+      diskCriticalFreeGb: 10,
+      sharedCargoTargetDir: "/stored",
+    });
+    const host = await mount();
+    await waitFor(() => field(host, "Warn below (GB)").value === "80", "the thresholds to load");
+    expect(field(host, "Pause agents below (GB)").value).toBe("10");
+    expect(field(host, "Shared Cargo build folder").value).toBe("/stored");
+  });
+
   it("saves typed thresholds, and blank as the default", async () => {
     const host = await mount();
     type(field(host, "Warn below (GB)"), "80");
@@ -209,8 +221,10 @@ describe("DiskSection", () => {
     const host = await mount();
     click(host, "Scan build folders");
     await waitFor(() => host.textContent?.includes("Old fix") ?? false, "the scan");
+    const reads = (disk.getDiskStatus as ReturnType<typeof spyOn>).mock.calls.length;
     click(host, "Clean 1 build folder");
     await waitFor(() => host.textContent?.includes("the cleanup timed out") ?? false, "the error");
+    expect((disk.getDiskStatus as ReturnType<typeof spyOn>).mock.calls.length).toBe(reads + 1);
     await waitFor(() => !host.textContent?.includes("Old fix"), "the old list to go");
   });
 
