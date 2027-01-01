@@ -383,7 +383,7 @@ private struct PrsFileCode: View {
                     annotation: { slot in
                         AnyView(ReviewLineCommentBlock(pr: detail, path: path,
                                                        anchor: ZoneAnchor(side: slot.side, line: slot.line),
-                                                       newLineText: { document.new.line($0) }))
+                                                       shown: detail.seen, newLineText: { document.new.line($0) }))
                     },
                     onLineAction: { perform($0) },
                     canAsk: false,
@@ -417,7 +417,7 @@ private struct PrsFileCode: View {
     private func perform(_ action: CodeLineAction) {
         guard action.kind == .comment else { return }
         store.setNotice(nil, path: path)
-        store.openComposer(path: path, for: action)
+        store.openComposer(path: path, for: action, seen: detail.seen)
     }
 
     /// Shows the patch straight away, then the whole-file version once the head's text is in.

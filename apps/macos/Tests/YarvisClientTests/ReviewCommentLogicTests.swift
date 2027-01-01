@@ -114,6 +114,13 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         })
     }
 
+    @Test func theBasesAreSentOnlyWithContentReadAtThePrsHead() {
+        let pr = SeenCommits(headSha: "b", baseSha: "c", mergeBaseSha: "d")
+        #expect(pr.at(head: "b") == pr)
+        #expect(pr.at(head: nil) == pr)
+        #expect(pr.at(head: "a") == SeenCommits(headSha: "a"))
+    }
+
     @Test func theComposerOpensOnTheDraggedLinesOrGrowsWithShift() {
         let open = CommentTarget(side: .right, line: 6)
         #expect(composerTarget(open, side: .right, lines: 9...12, extend: false)
@@ -123,6 +130,15 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
             == CommentTarget(side: .right, line: 9, startLine: 6))
         #expect(composerTarget(open, side: .right, lines: 2...4, extend: true)
             == CommentTarget(side: .right, line: 6, startLine: 2))
+        // A newer commit's lines start a new comment, and growing keeps the commit.
+        let (old, newer) = (SeenCommits(headSha: "aaaaaaaa1"), SeenCommits(headSha: "bbbbbbbb2"))
+        let atOld = CommentTarget(side: .right, line: 6, seen: old)
+        #expect(composerTarget(atOld, side: .right, lines: 9...9, extend: true, seen: old)
+            == CommentTarget(side: .right, line: 9, startLine: 6, seen: old))
+        #expect(composerTarget(atOld, side: .right, lines: 9...9, extend: true, seen: newer)
+            == CommentTarget(side: .right, line: 9, seen: newer))
+        #expect(composerLabel(atOld, shown: old.headSha) == nil)
+        #expect(composerLabel(atOld, shown: newer.headSha) == "Commenting on line 6 at aaaaaaa")
         // The other side starts a new comment.
         #expect(composerTarget(open, side: .left, lines: 9...9, extend: true) == CommentTarget(side: .left, line: 9))
     }

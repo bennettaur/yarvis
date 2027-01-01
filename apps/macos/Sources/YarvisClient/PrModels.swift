@@ -137,7 +137,7 @@ public func isFullSha(_ s: String?) -> Bool {
 
 /// The commits the page showed when the user commented or reviewed. The
 /// server records the review there, which is where "Since last review" starts.
-public struct SeenCommits: Sendable, Equatable {
+public struct SeenCommits: Sendable, Hashable {
     public var headSha: String?
     public var baseSha: String?
     public var mergeBaseSha: String?
@@ -146,6 +146,14 @@ public struct SeenCommits: Sendable, Equatable {
         self.headSha = headSha
         self.baseSha = baseSha
         self.mergeBaseSha = mergeBaseSha
+    }
+
+    /// The commits to send with something read at `head`, such as a file or a
+    /// report. Once the checkout has moved past it, the bases belong to the
+    /// newer head, so they are left out.
+    public func at(head: String?) -> SeenCommits {
+        guard let head, head != headSha else { return self }
+        return SeenCommits(headSha: head)
     }
 
     /// The request fields, leaving out anything that isn't a full sha.

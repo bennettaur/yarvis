@@ -329,15 +329,23 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
     @Test func requestChangesPostsLineCommentsThenTheVerdict() async {
         let (client, id) = stubbed()
         let outcome = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a"), draft("summary-only", path: nil, line: nil)],
-                                           summary: "s", seen: SeenCommits(), posted: [])
+                                           summary: "s", seen: SeenCommits(), reportSeen: SeenCommits(), posted: [])
         #expect(outcome == RequestChangesOutcome(posted: [], error: nil, landed: [draft("a")]))
         #expect(paths(id) == ["comments", "reviews"])
+    }
+
+    @Test func requestChangesCommentsAtTheReportsCommitAndVotesAtTheOneOnScreen() async {
+        let (client, id) = stubbed()
+        let (read, shown) = (String(repeating: "a", count: 40), String(repeating: "b", count: 40))
+        _ = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a")], summary: "s",
+                                     seen: SeenCommits(headSha: shown), reportSeen: SeenCommits(headSha: read), posted: [])
+        #expect(StubProtocol.recorded(id).map { bodyJSON($0.1)?["headSha"]?.stringValue } == [read, shown])
     }
 
     @Test func requestChangesSendsNoVerdictWhenACommentFails() async {
         let (client, id) = stubbed(failing: "body b")
         let outcome = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a"), draft("b"), draft("c")],
-                                           summary: "s", seen: SeenCommits(), posted: [])
+                                           summary: "s", seen: SeenCommits(), reportSeen: SeenCommits(), posted: [])
         #expect(outcome.posted == ["a"])
         #expect(outcome.landed == [draft("a")])
         #expect(outcome.error != nil)
@@ -347,7 +355,7 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
     @Test func requestChangesRetrySkipsWhatWasPosted() async {
         let (client, id) = stubbed()
         let outcome = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a"), draft("b")], summary: "s",
-                                           seen: SeenCommits(), posted: ["a"])
+                                           seen: SeenCommits(), reportSeen: SeenCommits(), posted: ["a"])
         #expect(outcome.error == nil)
         #expect(paths(id) == ["comments", "reviews"])
         let bodies = StubProtocol.recorded(id).compactMap { bodyJSON($0.1)?["body"]?.stringValue }
@@ -365,7 +373,7 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         let (client, _) = stubbed()
         let outcome = await sendChangesRequest(client: client, ref: ref, chosen: drafts,
                                                summary: "Please fix.\n\n\(drafts[1].body)\n\n\(drafts[3].body)",
-                                               seen: SeenCommits(), posted: [])
+                                               seen: SeenCommits(), reportSeen: SeenCommits(), posted: [])
         let kept = postedFeedback(outcome.landed, items: items())
         #expect(kept.map(\.item.title) == ["On a line", "In the summary"])
         #expect(kept.allSatisfy { $0.runId == "r" && $0.section == "bugs" && $0.change == .action(.postedPr) })
@@ -407,7 +415,7 @@ private let green = [evidence("ci-checks", summary: "All 4 passed")]
         let client = YarvisClient(baseURL: URL(string: "https://yarvis.test")!, token: "t", session: session)
         let summaryOnly = draft("s", path: nil, line: nil)
         let outcome = await sendChangesRequest(client: client, ref: ref, chosen: [draft("a"), summaryOnly],
-                                               summary: summaryOnly.body, seen: SeenCommits(), posted: [])
+                                               summary: summaryOnly.body, seen: SeenCommits(), reportSeen: SeenCommits(), posted: [])
         #expect(outcome.error != nil)
         #expect(outcome.posted == ["a"])
         #expect(outcome.landed == [draft("a")])

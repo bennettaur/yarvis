@@ -12,6 +12,9 @@ struct ReviewFileAnnotations {
     let path: String
     /// The head's text, sent with a question so the agent sees what the reader sees.
     let headContent: String
+    /// The commits the lines on screen were read at. After a refresh the old
+    /// file stays up until the new one loads, so these can trail the PR's.
+    let seen: SeenCommits
     /// Providers take line comments only on files the PR changes.
     let canComment: Bool
     /// Nil where drafts don't show, which is everywhere but a changed file's diff.
@@ -46,7 +49,7 @@ struct ReviewFileAnnotations {
             let headLines = splitFileLines(headContent)
             return AnyView(ReviewLineCommentBlock(
                 pr: context.pr, path: path, anchor: ZoneAnchor(side: slot.side, line: slot.line),
-                newLineText: { headLines.indices.contains($0 - 1) ? headLines[$0 - 1] : nil }))
+                shown: seen, newLineText: { headLines.indices.contains($0 - 1) ? headLines[$0 - 1] : nil }))
         case .insight:
             return AnyView(ReviewInsightBlock(context: context, path: path, line: slot.line))
         case .draft:
@@ -63,7 +66,7 @@ struct ReviewFileAnnotations {
                 store.setNotice("Comments go on files the pull request changes.", path: path)
                 return
             }
-            store.openComposer(path: path, for: action)
+            store.openComposer(path: path, for: action, seen: seen)
         case .ask:
             // An answer is stored against the head's line numbers, so a
             // question about the old file would come back on the wrong lines.
@@ -73,7 +76,7 @@ struct ReviewFileAnnotations {
             }
             store.openAsk(ReviewAsk(path: path, startLine: action.startLine, endLine: action.endLine,
                                     selection: linesText(headContent, start: action.startLine, end: action.endLine),
-                                    headSha: context.pr.seen.headSha))
+                                    headSha: seen.headSha))
         }
     }
 }
@@ -147,6 +150,8 @@ struct ReviewLineCommentBlock: View {
     let pr: any PrProviderSource
     let path: String
     let anchor: ZoneAnchor
+    /// The commits of the code on screen.
+    let shown: SeenCommits
     /// Reads a line of the new file, which a suggested change starts from.
     /// Without it there is no Suggest change.
     var newLineText: ((Int) -> String?)?
@@ -182,10 +187,10 @@ struct ReviewLineCommentBlock: View {
             }
             if let composer {
                 ReviewCommentComposer(
-                    label: needsLineLabel(side: composer.side, startLine: composer.startLine)
-                        ? "Commenting on \(describeLines(line: composer.line, side: composer.side, startLine: composer.startLine))"
-                        : nil,
-                    suggestion: newLineText.flatMap { suggestionText(ref: pr.ref, target: composer, lineText: $0) }
+                    label: composerLabel(composer, shown: shown.headSha),
+                    // The lines are read from the code on screen, which can be newer than the comment's.
+                    suggestion: composer.seen?.headSha != shown.headSha ? nil
+                        : newLineText.flatMap { suggestionText(ref: pr.ref, target: composer, lineText: $0) }
                 ) { body in
                     try await store.submitComment(pr, path: path, target: composer, body: body)
                 } cancel: {

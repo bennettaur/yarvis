@@ -709,7 +709,8 @@ the button. When the PR was raised from a Yarvis
 workspace, **Add to *workspace*** adds it to that workspace's
 [review comments](workspaces.md#the-right-column) instead, where its agent can
 pick it up. There it carries a **report finding** badge, and the agent reads
-it as a problem to check rather than as your request. Nothing is sent until
+it as a problem to check rather than as your request. Its text opens with the PR
+it was raised on, since a workspace can have several. Nothing is sent until
 you click. A check whose result is for an older head offers neither button,
 nor **Ask a follow-up**, since its line numbers may point at different code
 now; re-run it first. You can still say whether its items were right. Like any comment
@@ -1695,8 +1696,11 @@ while the app is in front of you. When someone has pushed past the commit the
 checkout is at, a **New commits pushed — Refresh** banner appears under the
 bar. **Refresh** fetches the new commits and moves the checkout, showing the
 fetch's progress as it goes. Your tabs stay open and show the new commits once it is
-done, and the banner then offers **See what changed since you last reviewed** —
-or, if more commits were pushed while it ran, another **Refresh**.
+done. A comment you had open still goes to the commit its lines were picked at,
+and its box names that commit. A question you had open is refused; ask it again on
+the new lines. When the refresh is done, the banner offers **See what changed since
+you last reviewed** — or, if more commits were pushed while it ran, another
+**Refresh**.
 
 ### PR updated since your review
 

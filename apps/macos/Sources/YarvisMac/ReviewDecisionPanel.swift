@@ -64,7 +64,7 @@ struct ReviewDecisionPanel: View {
             let changed = pr.changedFiles.value.map { Set($0.files.map(\.path)) }
             let drafts = draftComments(report: report, evidence: evidence, currentSections: page.currentSections, changedPaths: changed)
             ReviewRequestChangesForm(
-                drafts: drafts, posted: model.postedIds(head: pr.pr.headSha ?? ""),
+                drafts: drafts, posted: model.postedIds(head: pr.reportSeen.headSha ?? ""),
                 inDrafts: postedAsDraft(drafts, drafts: pr.drafts.value?.drafts ?? []),
                 draftsUnread: pr.drafts.value == nil, draftsError: pr.drafts.error, busy: busy) {
                     model.requestChanges($0, summary: $1, pr: pr) { mode = nil }

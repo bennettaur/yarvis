@@ -48,6 +48,12 @@ public func findingCommentBody(title: String, detail: String, severity: String?,
     return "**\(oneLine(unmention(title)))** (verification report: \(tag))\n\n\(quoted)"
 }
 
+/// A finding as a comment for a coding workspace. It opens with the PR it was
+/// raised on, since the workspace can have several and its agent sees only this text.
+public func workspaceFindingBody(_ commentBody: String, pr: PrRef) -> String {
+    "Raised on PR \(pr.displayRepo)#\(pr.number)\n\n\(commentBody)"
+}
+
 /// Lines either side of a stacked layer's change that still count as near it.
 private let upstackNearbyLines = 3
 
