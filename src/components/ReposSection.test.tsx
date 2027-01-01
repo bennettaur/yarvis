@@ -401,6 +401,36 @@ describe("ReposSection clone URL", () => {
     await waitFor(() => button(host, "Save") === undefined, "the form closed");
     expect(sentUrls()).toEqual(["git@github.com:acme/other.git", REPO.cloneUrl]);
   });
+
+  /** Has the server refuse a new URL, with the setting at `now` by then. */
+  async function refuseUrl(opened: boolean, now: boolean) {
+    listed = { ...REPO, githubIdentity: "app", requireSignedApproval: opened };
+    stubReposApi({
+      updateRepo: async () => {
+        listed = { ...listed, requireSignedApproval: now };
+        throw new SidecarError("update repo failed: turn that off first", 400);
+      },
+    });
+    const host = await openForm();
+    await typeUrl(host, "git@github.com:acme/other.git");
+    button(host, "Save")?.click();
+    await waitFor(() => host.textContent?.includes("turn that off first") ?? false, "the error");
+    return host;
+  }
+
+  it("says when signed approvals were turned on elsewhere since the form opened", async () => {
+    const host = await refuseUrl(false, true);
+    expect(host.textContent).toContain("was turned on somewhere else after you opened this form");
+    expect(urlField(host)?.value).toBe("git@github.com:acme/other.git");
+  });
+
+  it.each([
+    ["was on when the form opened", true, true],
+    ["is still off", false, false],
+  ])("shows the refusal alone when the setting %s", async (_, opened, now) => {
+    const host = await refuseUrl(opened, now);
+    expect(host.textContent).not.toContain("somewhere else");
+  });
 });
 
 describe("ReposSection protected paths", () => {

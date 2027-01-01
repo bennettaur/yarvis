@@ -160,7 +160,7 @@ extension YarvisClient {
                 return try await self.updateRepo(id: id, update)
             } catch {
                 if mayHaveLanded(error) { await maybeStored(update) }
-                throw error
+                throw ReposRules.explained(error, d, latest: latest)
             }
         }
         // A server too old to know the field ignores it and saves the rest.

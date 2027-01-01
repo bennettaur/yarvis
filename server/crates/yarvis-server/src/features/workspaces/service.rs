@@ -35,9 +35,9 @@ pub use remote::{
     primary_clone_path, slugify, workspace_repo_folder,
 };
 pub use repos::{
-    CreateRepoInput, EnvSettings, REQUIRES_SIGNED_APPROVAL, UpdateRepoInput, create_repo,
-    delete_repo, find_registered_repo, get_repo, list_repo_branches, list_repos,
-    normalize_protected_paths, repo_requires_signed_approval, update_repo,
+    CreateRepoInput, EnvSettings, UpdateRepoInput, create_repo, delete_repo, find_registered_repo,
+    get_repo, list_repo_branches, list_repos, normalize_protected_paths,
+    repo_requires_signed_approval, update_repo,
 };
 pub use sync::{
     RepoActionResult, RepoSyncOutcome, SyncMerge, SyncWorkspaceOptions, WorkspaceRepoSync,

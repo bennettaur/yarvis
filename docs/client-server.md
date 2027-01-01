@@ -597,7 +597,8 @@ Devices and the account (token needed):
   createdBy, createdAt, lastUsedAt, revokedAt }]`, revoked ones included.
 - `GET    /api/security-keys/export` (admin) → `{ version: 1, keys: [{ name,
   vendor, credentialId, publicKey, rpId, origin }] }`: the active keys for a
-  verifier outside the server, with each public key as a JWK and the one page
+  verifier outside the server, leaving out any whose address the server no
+  longer takes signatures from, with each public key as a JWK and the one page
   address it was registered from, which is also the only one it can sign from
   here.
 - `DELETE /api/security-keys/{id}` (admin, fresh) → `{ revokedAt }`, or
@@ -643,7 +644,9 @@ Devices and the account (token needed):
     that turns it on covers the repo as it is after the other changes. One
     that turns it off can also point the repo at another one or take it off
     the app identity. A repo another entry requires signatures for keeps
-    needing them.
+    needing them: an entry that builds as the user, or still has an unfinished
+    factory run that does, can't be pointed at it, and a new entry can't be
+    registered for it.
 
 "Fresh" means a sign-in or a TOTP code in the last 10 minutes. Without one
 these routes answer `403 { "error": "reauth_required" }`.

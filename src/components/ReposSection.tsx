@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { SidecarError } from "../lib/api";
 import { GITHUB_ISSUES_PREFIX } from "../lib/issues/cacheKeys";
 import {
   type BuiltInDecisionCheck,
@@ -140,6 +141,9 @@ function draftFromRepo(r: Repo): Draft {
   };
 }
 
+const SIGNING_TURNED_ON_ELSEWHERE =
+  "Require a signed approval was turned on somewhere else after you opened this form. Cancel and edit the repo again to change it.";
+
 /** The tracker a draft describes, or an error naming the missing field. */
 function trackerFromDraft(d: Draft): { tracker: RepoTracker | null } | { error: string } {
   switch (d.trackerProvider) {
@@ -191,10 +195,13 @@ export default function ReposSection() {
 
   const refresh = useCallback(async () => {
     try {
-      setRepos(await listRepos());
+      const latest = await listRepos();
+      setRepos(latest);
       setError(null);
+      return latest;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      return [];
     }
   }, []);
 
@@ -300,8 +307,15 @@ export default function ReposSection() {
       setDraft(blankDraft());
     } catch (e) {
       // The save may have gone through with its answer lost.
-      await refresh();
-      setError(e instanceof Error ? e.message : String(e));
+      const latest = (await refresh()).find((r) => r.id === draft.id);
+      const message = e instanceof Error ? e.message : String(e);
+      // The server's refusal says to turn off a setting this form shows as off.
+      const turnedOnElsewhere =
+        e instanceof SidecarError &&
+        e.status === 400 &&
+        draft.signedApprovalBefore === false &&
+        latest?.requireSignedApproval;
+      setError(turnedOnElsewhere ? `${message}. ${SIGNING_TURNED_ON_ELSEWHERE}` : message);
     } finally {
       savingNow.current = false;
       setSaving(false);

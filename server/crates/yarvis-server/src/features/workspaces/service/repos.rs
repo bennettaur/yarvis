@@ -4,7 +4,7 @@ use std::path::Path;
 
 use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 use uuid::Uuid;
 use yarvis_git::{ensure_primary_clone, fetch_remote, list_remote_branches};
 
@@ -129,7 +129,8 @@ pub async fn create_repo(
         .unwrap_or(&parsed.repo)
         .to_string();
     let clone_path = primary_clone_path(root, &parsed.owner, &parsed.repo);
-    let row = sqlx::query_as(
+    let mut tx = registry_for_writing(db).await?;
+    let row: Repo = sqlx::query_as(
         "INSERT INTO repos
            (name, owner, repo, clone_url, primary_clone_path, setup_script, run_script,
             pull_issues, tracker, playbooks, verification_checks,
@@ -156,7 +157,7 @@ pub async fn create_repo(
     .bind(input.env.path.flatten())
     .bind(input.env.ttl_minutes.flatten())
     .bind(Json(input.decision_checks))
-    .fetch_one(db)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|e| {
         if is_unique_violation(&e) {
@@ -168,6 +169,15 @@ pub async fn create_repo(
             e.into()
         }
     })?;
+    // A new entry builds as the user, whose PRs merge without a signature. The
+    // unique index compares letter case, so it lets a second entry through.
+    if repo_requires_signed_approval(&mut *tx, row.id).await? {
+        return Err(WorkspaceError::invalid(format!(
+            "{}/{} is already registered in other letter case, and requires signed approvals",
+            row.owner, row.repo
+        )));
+    }
+    tx.commit().await?;
     Ok(row)
 }
 
@@ -218,6 +228,18 @@ pub async fn get_repo(db: impl PgExecutor<'_>, id: Uuid) -> sqlx::Result<Option<
         .await
 }
 
+/// A transaction that holds off every other write to the registry, so what is
+/// checked in it still stands when it is written. Reads go on.
+async fn registry_for_writing(
+    db: &PgPool,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut tx = db.begin().await?;
+    sqlx::query("LOCK TABLE repos IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// Saves an edit, its signed-approval requirement included, in one
 /// transaction. `may_change_signing` says the device has a fresh `admin`
 /// sign-in; without it, a save that changes the requirement is refused with
@@ -228,12 +250,7 @@ pub async fn update_repo(
     patch: UpdateRepoInput,
     may_change_signing: bool,
 ) -> WorkspaceResult<Option<UpdatedRepo>> {
-    let mut tx = db.begin().await?;
-    // Holds off every other write to the registry, so what is checked here
-    // still stands when it is written. Reads go on.
-    sqlx::query("LOCK TABLE repos IN SHARE ROW EXCLUSIVE MODE")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = registry_for_writing(db).await?;
     let Some(saved) = get_repo(&mut *tx, id).await? else {
         return Ok(None);
     };
@@ -359,6 +376,11 @@ pub async fn update_repo(
         .push_bind(id)
         .push(" RETURNING *");
     let mut repo: Repo = query.build_query_as().fetch_one(&mut *tx).await?;
+    let moved = !(repo.owner.eq_ignore_ascii_case(&saved.owner)
+        && repo.repo.eq_ignore_ascii_case(&saved.repo));
+    if moved && repo_requires_signed_approval(&mut *tx, id).await? {
+        refuse_builds_as_user(&mut tx, &repo).await?;
+    }
     // Turned on after the edit, so it covers the repo a new clone URL names.
     if signing_change == Some(true) {
         set_signing(&mut *tx, &repo, true).await?;
@@ -375,8 +397,38 @@ pub async fn update_repo(
     }))
 }
 
+/// Refuses an entry moved onto a repo that requires signed approvals when a
+/// build through it could merge there without one: a PR opened as the user
+/// needs no signature, and a run keeps the identity it started with.
+async fn refuse_builds_as_user(db: &mut PgConnection, repo: &Repo) -> WorkspaceResult<()> {
+    let refused = |why: &str| {
+        Err(WorkspaceError::invalid(format!(
+            "another entry requires signed approvals for {}/{}, {why}",
+            repo.owner, repo.repo
+        )))
+    };
+    if repo.github_identity != GithubIdentity::App.as_str() {
+        return refused("so set this one to build as the yarvis GitHub App first");
+    }
+    let builds_as_user: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM factory_tickets
+             WHERE repo_id = $1 AND status IN ('build', 'pr_review', 'pr_open')
+               AND github_identity IS DISTINCT FROM 'app')",
+    )
+    .bind(repo.id)
+    .fetch_one(db)
+    .await?;
+    if builds_as_user {
+        return refused(
+            "and a factory run here still builds as you: let it finish or cancel it first",
+        );
+    }
+    Ok(())
+}
+
 /// Said when an edit would drop a repo's signed-approval requirement.
-pub const REQUIRES_SIGNED_APPROVAL: &str =
+const REQUIRES_SIGNED_APPROVAL: &str =
     "this repo requires signed approvals, so turn that off first";
 
 /// Whether the repo requires signed approvals, by this row or another naming
@@ -430,13 +482,19 @@ async fn set_signing(db: impl PgExecutor<'_>, repo: &Repo, required: bool) -> sq
     Ok(())
 }
 
-/// Deletes a repo. A repo still used by a workspace is refused by its
-/// foreign key, which the caller reports as a conflict.
-pub async fn delete_repo(db: &PgPool, id: Uuid) -> sqlx::Result<bool> {
+/// Deletes a repo, unless it requires signed approvals. A repo still used by a
+/// workspace is refused by its foreign key. The caller reports both as
+/// conflicts.
+pub async fn delete_repo(db: &PgPool, id: Uuid) -> WorkspaceResult<bool> {
+    let mut tx = registry_for_writing(db).await?;
+    if repo_requires_signed_approval(&mut *tx, id).await? {
+        return Err(WorkspaceError::invalid(REQUIRES_SIGNED_APPROVAL));
+    }
     let deleted = sqlx::query("DELETE FROM repos WHERE id = $1")
         .bind(id)
-        .execute(db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok(deleted.rows_affected() > 0)
 }
 

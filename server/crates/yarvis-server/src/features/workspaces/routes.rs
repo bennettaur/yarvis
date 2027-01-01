@@ -457,14 +457,12 @@ async fn delete_repo(State(state): State<AppState>, Path(id): Path<String>) -> A
     let Some(id) = parse_uuid(&id) else {
         return Err(ApiError::not_found());
     };
-    if service::repo_requires_signed_approval(db(&state)?, id).await? {
-        return Err(ApiError::conflict(service::REQUIRES_SIGNED_APPROVAL));
-    }
     match service::delete_repo(db(&state)?, id).await {
         Ok(true) => Ok(Json(json!({"ok": true})).into_response()),
         Ok(false) => Err(ApiError::not_found()),
+        Err(WorkspaceError::Invalid(why)) => Err(ApiError::conflict(why)),
         // The foreign key refuses a repo a workspace still uses.
-        Err(e) if e.as_database_error().is_some() => {
+        Err(WorkspaceError::Db(e)) if e.as_database_error().is_some() => {
             Err(ApiError::conflict("repo is in use by a workspace").with_detail(e.to_string()))
         }
         Err(e) => Err(e.into()),
