@@ -243,6 +243,26 @@ data class Teammates(
     val tmuxMissing: Boolean = false,
 )
 
+/** One file in a repo's worktree. */
+@Serializable
+data class WorktreeFile(
+    val path: String,
+    /** Null when [unreadable] says why. */
+    val content: String? = null,
+    /** `binary`, `too-large` or `encoding`. */
+    val unreadable: String? = null,
+    /** Names the version on disk, for the save. Null for a file too large to read. */
+    val hash: String? = null,
+    /** In bytes. */
+    val size: Long = 0,
+)
+
+@Serializable
+data class SavedFile(val hash: String, val size: Long = 0)
+
+@Serializable
+internal data class FileSave(val path: String, val content: String, val expectedHash: String)
+
 /**
  * PTY session ids, in the web's shapes (`src/components/shell/terminalTabs/sessionIds.ts`).
  * Attention items and the other clients name sessions by these, so they must not change.

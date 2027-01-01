@@ -180,6 +180,29 @@ async fn fills_the_template_into_a_private_ignored_file() {
 }
 
 #[tokio::test]
+async fn an_ignored_env_file_is_listed_when_asked_for_and_can_be_edited() {
+    let f = Fixture::new().await;
+    fs::write(f.file(".env"), "A=1\n").unwrap();
+    let repo = format!("/api/workspaces/{}/repos/{}", f.ws, f.wr);
+
+    let (_, tracked) = f.c.api.get(&format!("{repo}/files")).await;
+    let (status, all) = f.c.api.get(&format!("{repo}/files?untracked=1")).await;
+    assert_eq!(status, StatusCode::OK, "{all}");
+    let has = |list: &Value, path: &str| list.as_array().unwrap().contains(&json!(path));
+    assert!(has(&tracked, ".gitignore") && !has(&tracked, ".env"));
+    assert!(has(&all, ".gitignore") && has(&all, ".env"));
+
+    let (_, file) = f.c.api.get(&format!("{repo}/file?path=.env")).await;
+    let edit = json!({ "path": ".env", "content": "A=2\n", "expectedHash": file["hash"] });
+    let (status, saved) =
+        f.c.api
+            .call("PUT", &format!("{repo}/file"), Some(edit))
+            .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(fs::read_to_string(f.file(".env")).unwrap(), "A=2\n");
+}
+
+#[tokio::test]
 async fn never_shows_a_filled_file_in_the_editor_or_a_diff() {
     let f = Fixture::new().await;
     f.env("POST").await;

@@ -507,7 +507,7 @@ tagged JSON (`{"type": "...", ...}`).
 chat, the attention stream, workspaces, terminals, tasks, artifacts, automations, heads-down mode and the factory: answering tool approvals,
 permission prompts, questions and server approvals from a phone, creating,
 following and archiving workspaces, attaching to their agent sessions and
-shells, and to an agent team's teammates, over `/api/pty/{id}`, working through the task list, reading what the assistant wrote, running heads-down mode, queueing, answering and shaping factory runs, and talking to a chat with the server's speech providers and turn detector. Terminals render with xterm.js in a local WebView.
+shells, and to an agent team's teammates, over `/api/pty/{id}`, making small edits to a worktree's files, working through the task list, reading what the assistant wrote, running heads-down mode, queueing, answering and shaping factory runs, and talking to a chat with the server's speech providers and turn detector. Terminals render with xterm.js in a local WebView.
 It signs in with the passphrase and a code, keeps its token encrypted with a
 Keystore key, and needs an HTTPS origin, normally a `tailscale serve` name. It follows the attention
 SSE stream for the bell's items and `/api/events` for server approvals. It has
@@ -1006,8 +1006,9 @@ Features:
   approvals, permission prompts and agent questions need `approve`, and so
   do merging a PR past its branch rules (`POST .../merge-bypass`) and marking
   one safe to ship (`POST` or `DELETE .../safe-to-ship`).
-  Saving a file into a worktree, or filling or removing its env file, needs
-  `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
+  Reading a worktree's files needs only `read`, ignored ones such as `.env`
+  included (`GET .../files?untracked=1` lists those). Saving a file into a
+  worktree, or filling or removing its env file, needs `terminal`; every other workspace route, starting a workspace or an agent run included, is `chat`. Rules are
   matched on the percent-decoded path, as the router decodes it before
   routing (`SCOPE_RULES` in `features/scopes.rs`, applied by
   `native_guard`). A path with `..`, an encoded slash or backslash, or an

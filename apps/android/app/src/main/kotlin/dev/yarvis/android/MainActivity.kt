@@ -97,6 +97,11 @@ import dev.yarvis.android.ui.factory.PlanReviewScreen
 import dev.yarvis.android.ui.factory.PlanReviewViewModel
 import dev.yarvis.android.ui.factory.ShapingRunScreen
 import dev.yarvis.android.ui.factory.ShapingRunViewModel
+import dev.yarvis.android.ui.files.FileEditorScreen
+import dev.yarvis.android.ui.files.FileEditorViewModel
+import dev.yarvis.android.ui.files.RepoFilesScreen
+import dev.yarvis.android.ui.files.RepoFilesViewModel
+import dev.yarvis.android.ui.files.fileName
 import dev.yarvis.android.ui.headsdown.HeadsDownScreen
 import dev.yarvis.android.ui.headsdown.HeadsDownSettingsViewModel
 import dev.yarvis.android.ui.headsdown.HeadsDownViewModel
@@ -224,6 +229,14 @@ internal sealed interface Route {
     @Serializable
     data class Teammate(val workspaceId: String, val id: String, val name: String) : Route
 
+    /** The files of one of a workspace's repos. */
+    @Serializable
+    data class RepoFiles(val workspaceId: String, val workspaceRepoId: String, val repoName: String) : Route
+
+    /** One of those files, open for editing. */
+    @Serializable
+    data class FileEditor(val workspaceId: String, val workspaceRepoId: String, val path: String) : Route
+
     /** The New workspace form, filled in when it opens from a task. [formId] tells apart two
      * forms for the same task, so the second doesn't open with the first one's edits. */
     @Serializable
@@ -296,8 +309,8 @@ internal data class NavState(
 
     fun select(tab: Tab) = copy(tab = tab)
 
-    /** Tapping the open tab again goes back to its first screen. */
-    fun reselect() = copy(stacks = stacks + (tab to listOf(tab.root())))
+    /** Tapping the open tab again goes back to its first screen, or to a file open for editing under this one. */
+    fun reselect() = copy(stacks = stacks + (tab to keptFor(tab)))
 
     fun push(route: Route) = copy(stacks = stacks + (tab to stack + route))
 
@@ -308,7 +321,7 @@ internal data class NavState(
     /**
      * Goes where an attention item points, building that tab's stack so Back
      * walks up from it: a workspace's terminal sits over the workspace, which
-     * sits over the list.
+     * sits over the list, or over a file open for editing (see [keptFor]).
      */
     fun open(destination: AttentionDestination): NavState = when (destination) {
         is AttentionDestination.Workspace -> {
@@ -331,7 +344,7 @@ internal data class NavState(
     /** Opens the Automations page over the More list. */
     fun openAutomations(): NavState = show(Tab.More, listOf(Route.More, Route.Automations))
 
-    /** Opens the New workspace form over the workspace list, with the task's name and link filled in. */
+    /** Opens the New workspace form over what [keptFor] keeps, normally the workspace list, with the task's name and link filled in. */
     fun openNewWorkspace(task: UserTask, startWork: Boolean, formId: String = UUID.randomUUID().toString()): NavState {
         val form = Route.NewWorkspace(workspaceNameFor(task), WorkspaceTask(task.id, task.title), startWork, formId)
         return show(Tab.Workspaces, listOf(Route.WorkspaceList, form))
@@ -355,7 +368,18 @@ internal data class NavState(
         return show(Tab.Chat, stack).copy(chatArtifact = artifactId)
     }
 
-    private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to stack))
+    /** [stack] starts with the tab's first screen, which [keptFor] already supplies. */
+    private fun show(tab: Tab, stack: List<Route>) = copy(tab = tab, stacks = stacks + (tab to keptFor(tab) + stack.drop(1)))
+
+    /**
+     * What stays on [tab] when it's sent elsewhere: its first screen, or everything up to a file
+     * open for editing, which may have unsaved text that only its own page asks about.
+     */
+    private fun keptFor(tab: Tab): List<Route> {
+        val stack = stacks[tab].orEmpty()
+        val editor = stack.indexOfLast { it is Route.FileEditor }
+        return if (editor < 0) listOf(tab.root()) else stack.take(editor + 1)
+    }
 
     /**
      * A key per screen on every stack, the open tab's top last. A key names the
@@ -471,8 +495,8 @@ private fun SignedInScreens(
             )
         },
         bottomBar = {
-            // A terminal gets the whole height; Back leaves it.
-            if (top !is Route.Terminal && top !is Route.Teammate) {
+            // A terminal and the file editor get the whole height; Back leaves them.
+            if (top !is Route.Terminal && top !is Route.Teammate && top !is Route.FileEditor) {
                 NavigationBar {
                     for (tab in Tab.entries) {
                         NavigationBarItem(
@@ -569,7 +593,18 @@ private fun RouteContent(
                 vm,
                 onOpenTerminal = openTerminal,
                 onOpenTeammates = { navigate { it.push(Route.Teammates(top.id)) } },
+                onOpenFiles = { repo -> navigate { it.push(Route.RepoFiles(top.id, repo.id, repo.repo.name)) } },
             )
+        }
+        is Route.RepoFiles -> {
+            val vm = viewModel(key = "files:${session.id}:${top.workspaceRepoId}") { RepoFilesViewModel(session.client, top.workspaceId, top.workspaceRepoId) }
+            RepoFilesScreen(vm, top.repoName, onOpenFile = { path -> navigate { it.push(Route.FileEditor(top.workspaceId, top.workspaceRepoId, path)) } })
+        }
+        is Route.FileEditor -> {
+            val vm = viewModel(key = "file:${session.id}:${top.workspaceRepoId}:${top.path}") {
+                FileEditorViewModel(session.client, top.workspaceId, top.workspaceRepoId, top.path, session.writes)
+            }
+            FileEditorScreen(vm, top.path, onClose = { navigate { if (it.top == top) it.pop() else it } })
         }
         is Route.Teammates -> {
             val vm = viewModel(key = "teammates:${session.id}:${top.workspaceId}") { TeammatesViewModel(session.client, top.workspaceId) }
@@ -719,6 +754,8 @@ internal fun title(route: Route): String = when (route) {
     is Route.Workspace -> route.name
     is Route.Teammates -> "Teammates"
     is Route.Teammate -> route.name
+    is Route.RepoFiles -> "${route.repoName} files"
+    is Route.FileEditor -> fileName(route.path)
     is Route.NewWorkspace -> "New workspace"
     Route.More -> "More"
     Route.Tasks -> "Tasks"

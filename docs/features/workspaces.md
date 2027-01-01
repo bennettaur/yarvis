@@ -857,6 +857,14 @@ in the same worktree, and saving over its work would drop that work silently.
 The refusal keeps your edits and offers two ways out: reload from disk, or
 overwrite with your version.
 
+In the Android app, **Files** on a workspace's repo opens a plain text editor
+with the same rules, for a small change while you're away from the Mac. You move
+through the repo a folder at a time: tap a folder to open it, and a name in the
+path at the top, or Back, to go up. The search covers every file, whichever
+folder is open. Files git ignores, such as `.env`, are there too, except those
+in a folder that is ignored as a whole. For one of those, type its path in the
+search. As on the web, a file filled in from 1Password can't be opened.
+
 ### Changed, and reviewing your own work
 
 **Changed** lists the files the branch changed. Clicking a row opens its diff.

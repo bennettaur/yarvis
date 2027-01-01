@@ -14,7 +14,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
-use yarvis_git::{GitError, file_diff, list_changed_files, list_files};
+use yarvis_git::{GitError, file_diff, list_changed_files, list_files, list_untracked_files};
 
 use super::agent_sessions::{STOPPED_END_REASON, end_workspace_agent_sessions};
 use super::claude_session::agent_tab_session_key;
@@ -107,16 +107,24 @@ async fn worktrees_route(
     ))
 }
 
-/// Every tracked file in the worktree.
+/// Every tracked file in the worktree. `untracked=1` adds the ones git doesn't
+/// track, so a client can offer an ignored `.env` to edit.
 async fn files_route(
     State(state): State<AppState>,
     Path((_id, wr_id)): Path<(String, String)>,
     query: QueryPairs,
 ) -> ApiResult<Json<Vec<String>>> {
     let target = target(&state, &wr_id, query.get("worktree")).await?;
-    let files = list_files(state.workspaces.git(), &target.path)
-        .await
-        .map_err(git_error)?;
+    let git = state.workspaces.git();
+    let mut files = list_files(git, &target.path).await.map_err(git_error)?;
+    if query.get("untracked") == Some("1") {
+        files.extend(
+            list_untracked_files(git, &target.path)
+                .await
+                .map_err(git_error)?,
+        );
+        files.sort();
+    }
     Ok(Json(files))
 }
 

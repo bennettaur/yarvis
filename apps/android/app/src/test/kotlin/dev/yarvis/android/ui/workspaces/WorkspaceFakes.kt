@@ -1,6 +1,7 @@
 package dev.yarvis.android.ui.workspaces
 
 import dev.yarvis.android.api.AgentConfig
+import dev.yarvis.android.api.ApiException
 import dev.yarvis.android.api.ArchiveRequest
 import dev.yarvis.android.api.NewWorkspace
 import dev.yarvis.android.api.ProvisionEvent
@@ -8,6 +9,7 @@ import dev.yarvis.android.api.PtyApi
 import dev.yarvis.android.api.PtyConnection
 import dev.yarvis.android.api.PtySession
 import dev.yarvis.android.api.Repo
+import dev.yarvis.android.api.SavedFile
 import dev.yarvis.android.api.Teammates
 import dev.yarvis.android.api.WorkspaceDetail
 import dev.yarvis.android.api.WorkspaceFactoryRun
@@ -16,6 +18,7 @@ import dev.yarvis.android.api.WorkspaceSummary
 import dev.yarvis.android.api.WorkspaceSummaryPr
 import dev.yarvis.android.api.WorkspaceTask
 import dev.yarvis.android.api.WorkspacesApi
+import dev.yarvis.android.api.WorktreeFile
 import dev.yarvis.android.data.WorkspaceListPrefs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
@@ -142,6 +145,47 @@ class FakeWorkspacesApi : WorkspacesApi, PtyApi {
         calls += "teammates:$workspaceId"
         teamFailure?.let { throw it }
         return team
+    }
+
+    /** The worktree's files, by path. A file's hash is its content's hashCode. */
+    val files = mutableMapOf<String, String>()
+    var filesFailure: Exception? = null
+
+    /** Paths in [files] that come back described rather than read. */
+    val binary = mutableSetOf<String>()
+
+    /** Set to hold reads back until it completes. */
+    var readGate: CompletableDeferred<Unit>? = null
+
+    /** Set to hold saves back until it completes. */
+    var saveGate: CompletableDeferred<Unit>? = null
+
+    override suspend fun repoFiles(workspaceId: String, workspaceRepoId: String): List<String> {
+        filesFailure?.let { throw it }
+        return files.keys.toList()
+    }
+
+    override suspend fun repoFile(workspaceId: String, workspaceRepoId: String, path: String): WorktreeFile {
+        filesFailure?.let { throw it }
+        readGate?.await()
+        val content = files[path] ?: throw ApiException(404, "file not found")
+        if (path in binary) return WorktreeFile(path, unreadable = "binary", hash = "${content.hashCode()}")
+        return WorktreeFile(path, content, hash = "${content.hashCode()}", size = content.length.toLong())
+    }
+
+    override suspend fun saveRepoFile(
+        workspaceId: String,
+        workspaceRepoId: String,
+        path: String,
+        content: String,
+        expectedHash: String,
+    ): SavedFile {
+        calls += "save:$path"
+        saveGate?.await()
+        filesFailure?.let { throw it }
+        if ("${files[path].hashCode()}" != expectedHash) throw ApiException(409, "file changed on disk since it was opened")
+        files[path] = content
+        return SavedFile("${content.hashCode()}", content.length.toLong())
     }
 
     override suspend fun ptySessions(): List<PtySession> = sessions.toList()

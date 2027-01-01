@@ -62,6 +62,7 @@ fun WorkspaceDetailScreen(
     viewModel: WorkspaceDetailViewModel,
     onOpenTerminal: (TerminalTarget) -> Unit,
     onOpenTeammates: () -> Unit,
+    onOpenFiles: (WorkspaceRepoDetail) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -122,7 +123,7 @@ fun WorkspaceDetailScreen(
                     }
                 }
                 if (detail.repos.isNotEmpty()) item { SectionLabel("Repos") }
-                items(detail.repos, key = { it.id }) { repo -> RepoCard(repo) }
+                items(detail.repos, key = { it.id }) { repo -> RepoCard(repo, onOpenFiles = { onOpenFiles(repo) }) }
                 if (detail.tasks.isNotEmpty() || detail.issues.isNotEmpty()) {
                     item { LinkedWork(detail) }
                 }
@@ -307,7 +308,7 @@ private fun ShellRow(number: Int, shell: PtySession, onClick: () -> Unit) {
 }
 
 @Composable
-private fun RepoCard(repo: WorkspaceRepoDetail) {
+private fun RepoCard(repo: WorkspaceRepoDetail, onOpenFiles: () -> Unit) {
     Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -329,6 +330,7 @@ private fun RepoCard(repo: WorkspaceRepoDetail) {
             val (shown, folded) = foldPrs(repo.prs)
             for (pr in shown) PrRow(repo, pr)
             if (folded.isNotEmpty()) FoldedPrRows(repo, folded)
+            if (repo.status == "ready") TextButton(onClick = onOpenFiles) { Text("Files") }
         }
     }
 }

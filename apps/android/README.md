@@ -44,7 +44,13 @@ Automations and Factory. It does nine things:
   picked or typed existing branch per repo, a linked task) with its
   provisioning log streamed in, and archiving. From a workspace you start,
   open or stop its agent session, open its shells, and open the terminals of its
-  agent team's teammates, one at a time.
+  agent team's teammates, one at a time. **Files** on a repo browses its worktree a
+  folder at a time, with a path at the top to go back up and a search over every
+  file. Ignored files such as `.env` are included (for one in a folder that is
+  ignored as a whole, type its path). A file opens in a plain text editor, which
+  has the web editor's rules: a save is refused if the file changed since you
+  opened it, and you then reload or overwrite. It can't create files, and
+  unsaved text is lost if Android closes the app.
 - **Heads down**: the web's Heads down page. Start, pause, resume, wake and stop
   a run, set when it stops, and clear old work. Questions, approvals and held
   merges wait under **Needs you**, above the tabs, with merge alerts after them.
@@ -96,7 +102,7 @@ Automations and Factory. It does nine things:
   (Android 13 and later). The lock doesn't cover notifications: on an
   unlocked phone the shade still shows their full text.
 
-Changed files, diffs, the editor, settings other than heads-down mode's
+Changed files, diffs, settings other than heads-down mode's
 (setting up voice included), devices and first-time setup stay in the web UI.
 
 ## Build

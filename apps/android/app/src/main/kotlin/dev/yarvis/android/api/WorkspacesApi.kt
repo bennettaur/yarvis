@@ -34,6 +34,18 @@ interface WorkspacesApi {
 
     /** The workspace's running split-pane agent team. */
     suspend fun teammates(workspaceId: String): Teammates
+
+    /** Paths in the repo's worktree, ignored files such as `.env` included, but not what's in an ignored folder. */
+    suspend fun repoFiles(workspaceId: String, workspaceRepoId: String): List<String>
+
+    /** The file as it is on disk now. */
+    suspend fun repoFile(workspaceId: String, workspaceRepoId: String, path: String): WorktreeFile
+
+    /**
+     * Saves over the file if it still has [expectedHash]; a 409 [ApiException]
+     * says it changed. Needs the `terminal` scope.
+     */
+    suspend fun saveRepoFile(workspaceId: String, workspaceRepoId: String, path: String, content: String, expectedHash: String): SavedFile
 }
 
 /** The server's PTY routes. All need the `terminal` scope. */

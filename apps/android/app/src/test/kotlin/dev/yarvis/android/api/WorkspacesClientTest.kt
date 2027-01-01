@@ -335,6 +335,34 @@ class WorkspacesClientTest {
     }
 
     @Test
+    fun `files are listed with the untracked ones, read by path, and saved over a known version`() = runTest {
+        val hash = "a".repeat(64)
+        server.enqueue(json(200, """[".env","src/main.rs"]"""))
+        server.enqueue(json(200, """{"path":"my app/.env","content":"A=1\n","unreadable":null,"hash":"$hash","size":4}"""))
+        server.enqueue(json(200, """{"hash":"b","size":5}"""))
+
+        assertEquals(listOf(".env", "src/main.rs"), client.repoFiles(workspaceId, "wr1"))
+        val file = client.repoFile(workspaceId, "wr1", "my app/.env")
+        assertEquals(WorktreeFile("my app/.env", "A=1\n", hash = hash, size = 4), file)
+        assertEquals(SavedFile("b", 5), client.saveRepoFile(workspaceId, "wr1", "my app/.env", "A=22\n", hash))
+
+        val repo = "/api/sidecar/api/workspaces/$workspaceId/repos/wr1"
+        val list = server.next()
+        assertEquals("$repo/files", list.url.encodedPath)
+        assertEquals("1", list.url.queryParameter("untracked"))
+        val read = server.next()
+        assertEquals("$repo/file", read.url.encodedPath)
+        assertEquals("my app/.env", read.url.queryParameter("path"))
+        val save = server.next()
+        assertEquals("PUT", save.method)
+        assertEquals("$repo/file", save.url.encodedPath)
+        assertEquals(
+            Json.parseToJsonElement("""{"path":"my app/.env","content":"A=22\n","expectedHash":"$hash"}"""),
+            bodyOf(save),
+        )
+    }
+
+    @Test
     fun `teammates decode, with what nothing reported left null`() = runTest {
         server.enqueue(
             json(
