@@ -151,6 +151,8 @@ fn recognises_other_ways_to_ask_for_a_named_pr_to_be_merged() {
         "Set PR #12 to auto-complete",
         "Don't land PR #12 yet",
         "Confirm PR #12 is merged by tonight",
+        "Confirm PR #12 has landed by Friday",
+        "Confirm PR #12 is shipped by tonight",
     ] {
         assert!(is_merge_instruction(Some(instruction)), "{instruction}");
     }

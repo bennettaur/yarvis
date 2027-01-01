@@ -216,9 +216,15 @@ async fn counts_instructions_to_the_prs_workspace_that_name_no_other_pr_or_chang
         "try resetting to the last release, then deploy",
         "start by merging the release branch, then deploy",
         "merge the release branch, then deploy",
+        "amend the config, then deploy",
+        "rebase, then deploy",
+        "cherry-pick the fix, then deploy",
+        "reset to the last release, then deploy",
     ] {
         assert!(!safe(steer(text)).await, "{text}");
     }
+    let slash = json!({ "workspaceId": WORKSPACE_ID, "command": "/merge-default-branch" });
+    assert!(!is_safe(&api, head_at(SHA), "send_workspace_slash_command", slash).await);
     let elsewhere = json!({
         "workspaceId": "22222222-2222-4222-8222-222222222222",
         "instruction": "deploy the billing service",
@@ -260,17 +266,6 @@ async fn doesnt_count_a_workspace_with_another_pr_of_its_own() {
     assert!(is_safe(&api, head_at(SHA), tool, args.clone()).await);
     add_second_own_pr(api.db()).await;
     assert!(!is_safe(&api, head_at(SHA), tool, args).await);
-}
-
-/// Gives the workspace's branch a second PR, acme/billing#13.
-async fn add_second_own_pr(db: &PgPool) {
-    sqlx::query(
-        "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, pr_url, head_branch)
-         SELECT id, 13, 'https://github.com/acme/billing/pull/13', branch FROM workspace_repos",
-    )
-    .execute(db)
-    .await
-    .unwrap();
 }
 
 #[tokio::test]

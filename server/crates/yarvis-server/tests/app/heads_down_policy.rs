@@ -144,6 +144,18 @@ async fn workspace_with_own_pr(db: &PgPool, dismissed: bool) {
     .unwrap();
 }
 
+/// Gives the workspace's branch a second PR, acme/billing#13, which hasn't been
+/// polled yet and so has no URL.
+async fn add_second_own_pr(db: &PgPool) {
+    sqlx::query(
+        "INSERT INTO workspace_repo_pr (workspace_repo_id, pr_number, head_branch)
+         SELECT id, 13, branch FROM workspace_repos",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+}
+
 fn workspace_ref() -> WorkStreamLinkRef {
     WorkStreamLinkRef::Workspace {
         workspace_id: WORKSPACE_ID.into(),

@@ -610,6 +610,7 @@ describe("MergeAlert with a merge held for review feedback", () => {
     expect(dialogText(host)).not.toContain("409");
     expect(button(host, "Approve merge")).toBeUndefined();
     expect(button(host, "Review, don't merge")).toBeUndefined();
+    expect(host.querySelector("textarea")?.disabled).toBe(true);
     button(host, "Close")?.click();
     await waitFor(() => !host.querySelector('[role="alertdialog"]'), "the dialog to close");
     expect(patches).toEqual([{ path: "/api/attention/a4", body: { status: "dismissed" } }]);

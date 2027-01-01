@@ -98,7 +98,7 @@ export default function MergeReviewDialog({
   onNavigate: (target: AttentionNavTarget, title: string) => void;
   onDefer: () => void;
   /**
-   * How long both buttons stay disabled, and Escape ignored, after the dialog
+   * How long the buttons stay disabled, and Escape ignored, after the dialog
    * appears, and again whenever what it shows changes. It pops up over
    * whatever the user is doing, so input already on its way mustn't answer it or put it away.
    */

@@ -952,10 +952,11 @@ async fn own_pr_urls(db: &PgPool, workspace_id: Uuid) -> sqlx::Result<Vec<String
     .bind(workspace_id)
     .fetch_all(db)
     .await?;
+    // A PR that hasn't been polled has no URL yet. It stays in the list as an
+    // empty one, so the workspace doesn't look like it has one PR fewer.
     Ok(urls
         .into_iter()
-        .flatten()
-        .map(|u| canonical_pr_url(&u))
+        .map(|u| canonical_pr_url(&u.unwrap_or_default()))
         .collect())
 }
 
@@ -964,9 +965,8 @@ fn has_only_pr(own_prs: &[String], url: &str) -> bool {
 }
 
 /// Asks a session to change the PR's code, which would ship a commit the user
-/// never marked. A bare "merge" counts, since [`is_merge_instruction`] leaves
-/// out merging a branch ("merging the release branch"), but not "merged", as in
-/// "now that PR #12 is merged, deploy it".
+/// never marked. Merging a branch counts here because [`is_merge_instruction`]
+/// leaves it out. "merged" doesn't, as in "now that PR #12 is merged, deploy it".
 static CHANGES_CODE: LazyLock<Regex> = LazyLock::new(|| {
     regex(concat!(
         r"(?i)\b(commit(s|ted|ting)?|(force[- ]?)?push(es|ed|ing)?|amend(s|ed|ing)?|rebas(e|es|ed|ing)",
@@ -1625,30 +1625,33 @@ fn claim_key(announced: &AnnouncedMerges, key: String) -> bool {
 }
 
 /// The keys of the PRs an instruction to a workspace's session could have it
-/// merge: the workspace's own, and any the instruction names. `None` when a PR
-/// can't be told, because there is none to go by or a number with no repo isn't
-/// one of the workspace's.
+/// merge: those linked to the workspace that aren't merged or closed, and any
+/// the instruction names. `None` when a PR can't be told, because there is none
+/// to go by or a number with no repo isn't one of the workspace's.
 async fn prs_it_may_merge(
     db: &PgPool,
     told: &str,
     workspace_id: Option<Uuid>,
 ) -> sqlx::Result<Option<HashSet<String>>> {
-    let own: Vec<PrId> = match workspace_id {
-        Some(id) => workspace_pr_urls(db, id)
-            .await?
-            .iter()
-            .filter_map(|url| pr_of(url))
-            .collect(),
-        None => Vec::new(),
-    };
+    // Named by repo and number, since a PR has no URL until it is first polled.
+    let linked: Vec<(String, String, i32)> = sqlx::query_as(
+        "SELECT repos.owner, repos.repo, workspace_repo_pr.pr_number FROM workspace_repo_pr
+         JOIN workspace_repos ON workspace_repos.id = workspace_repo_pr.workspace_repo_id
+         JOIN repos ON repos.id = workspace_repos.repo_id
+         WHERE workspace_repos.workspace_id = $1
+           AND COALESCE(workspace_repo_pr.pr_state, 'open') NOT IN ('merged', 'closed')",
+    )
+    .bind(workspace_id)
+    .fetch_all(db)
+    .await?;
     let refs = pr_refs_in(told);
-    let is_own = |n: &i64| own.iter().any(|pr| pr.number == *n);
-    if !refs.bare_numbers.iter().all(is_own) {
+    let is_linked = |n: &i64| linked.iter().any(|(_, _, number)| i64::from(*number) == *n);
+    if !refs.bare_numbers.iter().all(is_linked) {
         return Ok(None);
     }
-    let keys: HashSet<String> = own
+    let keys: HashSet<String> = linked
         .iter()
-        .map(|pr| merge_key(&format!("{}/{}", pr.owner, pr.repo), pr.number))
+        .map(|(owner, repo, number)| merge_key(&format!("{owner}/{repo}"), i64::from(*number)))
         .chain(refs.named.iter().map(|pr| merge_key(&pr.repo, pr.number)))
         .collect();
     Ok((!keys.is_empty()).then_some(keys))
@@ -1672,9 +1675,13 @@ async fn alert_unannounced_merge(
         let workspace = workspace_id
             .as_deref()
             .and_then(|id| Uuid::parse_str(id).ok());
-        if let Some(prs) =
-            prs_it_may_merge(db, told.as_deref().unwrap_or_default(), workspace).await?
-        {
+        let prs = prs_it_may_merge(db, told.as_deref().unwrap_or_default(), workspace)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("[heads-down] reading the PRs an instruction may merge failed: {e}");
+                None
+            });
+        if let Some(prs) = prs {
             let set = announced.lock().unwrap_or_else(|e| e.into_inner());
             if prs.is_subset(&set) {
                 return Ok(());

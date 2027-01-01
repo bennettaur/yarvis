@@ -433,6 +433,54 @@ async fn alerts_for_an_instruction_unless_every_pr_it_may_merge_was_announced() 
 }
 
 #[tokio::test]
+async fn alerts_when_the_workspace_has_another_pr_it_could_still_merge() {
+    let cases = [
+        (None, 1),
+        (Some("open"), 1),
+        (Some("merged"), 0),
+        (Some("closed"), 0),
+    ];
+    for (state, alerts) in cases {
+        let api = Api::new().await;
+        let run = run(api.db(), None).await;
+        workspace_with_own_pr(api.db(), false).await;
+        add_second_own_pr(api.db()).await;
+        sqlx::query("UPDATE workspace_repo_pr SET pr_state = $1 WHERE pr_number = 13")
+            .bind(state)
+            .execute(api.db())
+            .await
+            .unwrap();
+        stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
+        let args = json!({ "workspaceId": WORKSPACE_ID, "instruction": "Merge it" });
+        Hooks::new(&api, &run, announced(&["acme/billing#12"]))
+            .request("ws", "send_workspace_instruction", args)
+            .await;
+        assert_eq!(info_items(api.db()).await, alerts, "{state:?}");
+    }
+}
+
+#[tokio::test]
+async fn doesnt_alert_for_an_announced_azure_devops_pr() {
+    let api = Api::new().await;
+    let run = run(api.db(), None).await;
+    workspace_with_own_pr(api.db(), false).await;
+    sqlx::query("UPDATE repos SET owner = 'Shop'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE workspace_repo_pr SET pr_url = 'https://dev.azure.com/acme/Shop/_git/billing/pullrequest/12'")
+        .execute(api.db())
+        .await
+        .unwrap();
+    stream_linking(api.db(), workspace_ref(), WorkStreamLinkSource::Chat).await;
+    let args = json!({ "workspaceId": WORKSPACE_ID, "instruction": "Merge it" });
+    Hooks::new(&api, &run, announced(&["shop/billing#12"]))
+        .request("ws", "send_workspace_instruction", args)
+        .await;
+    assert_eq!(info_items(api.db()).await, 0);
+}
+
+#[tokio::test]
 async fn alerts_for_a_session_whose_pr_isnt_known_though_a_merge_was_announced() {
     let api = Api::new().await;
     let run = run(api.db(), None).await;

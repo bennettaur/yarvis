@@ -916,9 +916,9 @@ buttons read **Approve sending it** and **Review, don't send**.
   type in the box first goes to the next pass as your directions, such as
   "ask the session to fix the null check, then try again". **Later**, or
   Escape, puts the modal away for now; the approval still waits under **Needs
-  you**. If the approval was settled some other way first, such as on another
-  device or by stopping heads-down mode, the modal says so and only offers
-  **Close**.
+  you**. If the approval is settled some other way, such as on another device
+  or by stopping heads-down mode, the modal goes away. If it is still up when
+  you answer, it says your answer wasn't sent and only offers **Close**.
 
 If it can't check the PR, the merge waits for you the same way, and the modal
 says why. That happens when no GitHub or Azure DevOps token is set, when the
@@ -941,10 +941,10 @@ still get the alert, marked **Risk not assessed**.
 
 You also get one if it sends a workspace's session an instruction that mentions
 merging a PR, unless it already announced merging every PR the instruction could
-mean: the workspace's own and any the instruction names. The instruction may
-only be about review comments, so the alert doesn't call it a merge. It says an
-instruction is being sent, shows its text, and is marked **Risk not assessed**
-too.
+mean: the open ones linked to the workspace and any the instruction names. The
+instruction may only be about review comments, so the alert doesn't call it a
+merge. It says an instruction is being sent, shows its text, and is marked
+**Risk not assessed** too.
 
 ## When it needs you
 
