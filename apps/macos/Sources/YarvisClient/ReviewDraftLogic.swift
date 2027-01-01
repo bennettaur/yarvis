@@ -58,6 +58,27 @@ public struct PostedDrafts: Codable, Sendable, Equatable {
     public var error: String?
 }
 
+/// Parts of the verification report as one comment on the PR. The server
+/// writes the text, so what is shown is exactly what posts.
+public struct ReportCommentPreview: Codable, Sendable, Equatable {
+    public struct Part: Codable, Sendable, Equatable {
+        public var part: String
+        public var label: String
+    }
+
+    /// The parts this report has.
+    public var available: [Part]
+    /// The comment as it would post; empty until a part is picked.
+    public var body: String
+    /// What to know before posting: the PR's newer commits, and tickets the
+    /// comment may quote.
+    public var notice: String?
+    /// Why it can't be posted as it is.
+    public var problem: String?
+
+    public var postable: Bool { !body.isEmpty && problem == nil }
+}
+
 /// Drafts shown on their line in a file's diff: undecided or accepted, and
 /// made at the head on screen, since a line from another commit may point at
 /// different code.
@@ -161,6 +182,13 @@ func mayHaveLanded(_ error: any Error) -> Bool {
     case .http(let status, _, _): status >= 500
     case .unauthorized, .reauthRequired, .invalidURL: false
     }
+}
+
+/// What to say when posting parts of the report failed.
+public func reportCommentFailure(_ error: any Error) -> String {
+    mayHaveLanded(error)
+        ? "The comment may have been posted. Check the pull request before posting again: \(error.localizedDescription)"
+        : error.localizedDescription
 }
 
 /// What to say when posting the drafts failed.

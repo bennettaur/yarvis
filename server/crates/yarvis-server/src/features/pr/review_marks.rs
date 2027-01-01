@@ -355,18 +355,14 @@ impl ReviewMarkProvider for GithubMarks {
         else {
             return Err("not a GitHub pull request".into());
         };
-        let detail = self
-            .0
-            .pr_detail(owner, repo, *number)
-            .await
-            .map_err(|e| e.to_string())?;
-        Ok(Some(detail.head_sha).filter(|sha| !sha.is_empty()))
+        let head = self.0.pr_head(owner, repo, *number).await;
+        head.map(|h| Some(h.head_sha)).map_err(|e| e.to_string())
     }
 }
 
 struct AzureMarks(AzureDevOpsClient);
 
-fn azure_ref(pr_ref: &PrRef) -> Result<AzureRef, String> {
+pub(crate) fn azure_ref(pr_ref: &PrRef) -> Result<AzureRef, String> {
     match pr_ref {
         PrRef::Azure {
             project,
@@ -404,10 +400,16 @@ impl ReviewMarkProvider for AzureMarks {
     }
 
     async fn head_sha(&self, pr_ref: &PrRef) -> Result<Option<String>, String> {
-        self.0
-            .head_sha(&azure_ref(pr_ref)?)
-            .await
-            .map_err(|e| e.to_string())
+        let at = azure_ref(pr_ref)?;
+        match self.0.pr_head(&at).await {
+            Ok(head) => Ok(Some(head.head_sha)),
+            // `pr_head` refuses a fork's PR, so this is the commit Azure last
+            // merged, which can trail a push.
+            Err(yarvis_forge::azure::ClientError::Response(_)) => {
+                self.0.head_sha(&at).await.map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        }
     }
 }
 

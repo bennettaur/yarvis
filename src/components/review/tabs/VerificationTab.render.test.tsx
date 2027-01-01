@@ -802,6 +802,26 @@ describe("VerificationTab", () => {
     expect(md).toContain("**[high] No test for eviction**");
   });
 
+  it("opens the dialog that posts parts of the report, once there is a report", async () => {
+    const asked: string[] = [];
+    stubSidecarApi({
+      sidecarFetch: async (path: string) => {
+        asked.push(path);
+        return Response.json({ available: [{ part: "summary", label: "Summary" }], body: "" });
+      },
+    });
+    const empty = await mount(checklist());
+    expect(button(empty, "Post parts to PR…")).toBeUndefined();
+    unmount();
+    const host = await mount(checklist({ items: answered(goodReport), report: goodReport }));
+    button(host, "Post parts to PR…")?.click();
+    await waitFor(
+      () => host.querySelector('[role="dialog"] input[type="checkbox"]') !== null,
+      "the parts",
+    );
+    expect(asked).toContain("/api/review-workspaces/ws/prs/pr1/report-comment?parts=");
+  });
+
   it("keeps a section's last result under a failed re-run, marked as from an older head", async () => {
     const host = await mount(
       checklist({

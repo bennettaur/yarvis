@@ -467,6 +467,7 @@ final class ReviewVerificationModel: ReviewTabModel {
 /// the decision bar pinned below.
 struct ReviewVerificationTab: View {
     let context: ReviewTabContext
+    @State private var postingReport = false
 
     private var pr: ReviewPrModel { context.pr }
 
@@ -514,6 +515,7 @@ struct ReviewVerificationTab: View {
                 }
             }
         }
+        .sheet(isPresented: $postingReport) { ReviewReportCommentSheet(client: context.client, pr: pr) }
         .onAppear {
             pr.loadChecklist()
             pr.loadViewed()
@@ -559,6 +561,11 @@ struct ReviewVerificationTab: View {
             .buttonStyle(.borderless)
             .help("Copy the whole report as Markdown, to paste into Claude")
             .accessibilityLabel("Copy the whole report as Markdown")
+            if checklist.report != nil {
+                Button("Post parts to PR…") { postingReport = true }
+                    .controlSize(.small)
+                    .help("Pick parts of the report to post to the PR as one comment")
+            }
         } checks: {
             checks(model, checklist, page, ctx)
         }

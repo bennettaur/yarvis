@@ -67,7 +67,7 @@ export const sameAsShown = (shown: ReviewDraft, current: ReviewDraft): boolean =
   JSON.stringify(asShown(shown)) === JSON.stringify(asShown(current));
 
 /** `ensureOk`, but a 409's reason is already a sentence for the user. */
-async function ensureDraftOk(res: Response, context: string): Promise<void> {
+export async function ensureDraftOk(res: Response, context: string): Promise<void> {
   if (res.status === 409) {
     const body = (await res
       .clone()

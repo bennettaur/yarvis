@@ -848,8 +848,9 @@ impl AzureDevOpsClient {
     }
 
     /// The PR's head commit as Azure last merged it, or None before it has one.
+    /// Never from the cache, but it can trail a push.
     pub async fn head_sha(&self, r: &AzureRef) -> Result<Option<String>, ClientError> {
-        Ok(self.commit_pair(r).await?.1)
+        Ok(commit_id(&self.pr_raw(r).await?.last_merge_source_commit))
     }
 
     /// The commits the viewer voted on.
@@ -1412,19 +1413,24 @@ impl AzureDevOpsClient {
         )
         .await?;
         if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
-            let thread = json!({
-                "comments": [{ "content": body, "commentType": COMMENT_TYPE_TEXT }],
-                "status": THREAD_STATUS_ACTIVE,
-            });
-            self.write(
-                Method::POST,
-                &format!("{}/threads", self.pr_base(r)),
-                thread,
-                "post pr comment",
-            )
-            .await?;
+            self.post_pr_comment(r, body).await?;
         }
         Ok(())
+    }
+
+    /// Opens a comment thread on the PR as a whole.
+    pub async fn post_pr_comment(&self, r: &AzureRef, body: &str) -> Result<(), ClientError> {
+        let thread = json!({
+            "comments": [{ "content": body, "commentType": COMMENT_TYPE_TEXT }],
+            "status": THREAD_STATUS_ACTIVE,
+        });
+        self.write(
+            Method::POST,
+            &format!("{}/threads", self.pr_base(r)),
+            thread,
+            "post pr comment",
+        )
+        .await
     }
 
     /// Opens a comment thread on a line or range of the old or new file. A

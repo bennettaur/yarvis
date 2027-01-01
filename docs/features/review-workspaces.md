@@ -429,6 +429,25 @@ is quoted, line breaks in one-line fields are flattened, and hidden and
 control characters are stripped, so that text can't pass for part of the
 report's own structure.
 
+**Post parts to PR…**, beside the copy button, posts parts of the report to
+the PR as one comment. Tick the parts you want: **Summary** (with the
+must-read places), **Verification runs** (each check's newest result and the
+commit it covers, with the commands Yarvis ran for repo verification) or
+**Claim ledger**. Only parts the report has are offered. The dialog shows the
+comment's exact text, and nothing is posted until you press **Post comment**.
+If the report or the PR changed since the text was shown, nothing is posted
+and the dialog shows the new text.
+
+The comment says that AI wrote it and which commit it covers, and whether the
+PR has newer commits. It also says when a result covers only part of the
+change or an older description. Known kinds of secret are removed, `@`
+mentions, links and HTML are broken, and the commands' output is left out. That
+can miss a secret, so read the text before you post: anyone who can see the PR
+can read it. The dialog warns you when the claim ledger may quote linked
+tickets, which those readers may not be able to open. On GitHub it is a comment on the
+conversation, and on Azure DevOps a comment thread on the PR. The assistant
+can't post one.
+
 The report shows each check's newest result. An item whose result is from an
 older head is marked "older head". Every file and line in the report opens the
 diff there. What some of the checks say:

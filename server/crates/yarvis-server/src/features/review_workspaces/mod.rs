@@ -34,6 +34,7 @@ pub mod queue;
 pub mod replay;
 pub mod repo_commands;
 pub mod repo_instructions;
+pub mod report_comment;
 pub mod rereview;
 pub mod review_marks;
 pub mod routes;

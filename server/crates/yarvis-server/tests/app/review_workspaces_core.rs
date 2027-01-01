@@ -3,6 +3,7 @@
 
 pub(crate) mod fixture;
 pub(crate) mod kickoff;
+mod report_comment;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -29,13 +30,13 @@ use yarvis_server::features::core::{CoreError, SpawnReviewSession};
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::pr::review_marks::{
     ProviderMarkSync, ReviewMarkInput, ReviewMarkProvider, ReviewMarkSource, latest_review_mark,
-    record_review_mark, store_provider_marks,
+    record_review_mark, review_mark_provider, store_provider_marks,
 };
 use yarvis_server::features::pr::types::{CommitsSince, PrRef, ViewerReview};
 use yarvis_server::features::review_workspaces::State as ReviewState;
 use yarvis_server::features::review_workspaces::claude_session::ReviewClaudeDeps;
 use yarvis_server::features::review_workspaces::drafts::{
-    DraftInput, DraftPostResult, DraftPoster, OutgoingReview, sync_review_drafts,
+    CommentError, DraftInput, DraftPostResult, DraftPoster, OutgoingReview, sync_review_drafts,
 };
 use yarvis_server::features::review_workspaces::git::{
     GitCredentials, ReviewGit, ReviewGitOptions, review_git,
@@ -258,10 +259,23 @@ struct FakePoster {
     posts: Mutex<Vec<(PrRef, OutgoingReview)>>,
     /// How many drafts reach the provider before it fails; all when `None`.
     fail_after: Mutex<Option<usize>>,
+    comments: Mutex<Vec<(PrRef, String)>>,
+    comment_error: Mutex<Option<CommentError>>,
 }
 
 #[async_trait]
 impl DraftPoster for FakePoster {
+    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), CommentError> {
+        if let Some(error) = self.comment_error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        self.comments
+            .lock()
+            .unwrap()
+            .push((pr_ref.clone(), body.to_string()));
+        Ok(())
+    }
+
     async fn post(&self, pr_ref: &PrRef, review: OutgoingReview) -> DraftPostResult {
         self.posts
             .lock()
@@ -2653,6 +2667,14 @@ async fn refuses_a_summary_on_azure_which_has_no_review_to_post_it_in() {
 struct AzureThreads {
     /// The body of each comment thread sent.
     sent: Mutex<Vec<Value>>,
+    /// Where each of those went.
+    sent_to: Mutex<Vec<String>>,
+    /// The commit the PR's branch is at.
+    tip: Mutex<Option<&'static str>>,
+    /// Whether the PR comes from a fork.
+    fork: Mutex<bool>,
+    /// The status a comment on no file fails with, `None` inside for a lost answer.
+    comment_fails: Mutex<Option<Option<u16>>>,
     /// The file whose comment Azure fails on, with a 500.
     broken: Mutex<Option<&'static str>>,
 }
@@ -2679,13 +2701,43 @@ impl Transport for AzureThreads {
                 .as_str()
                 .unwrap_or_default();
             let broken = *self.broken.lock().unwrap();
+            let comment_fails = *self.comment_fails.lock().unwrap();
+            if let (true, Some(fails)) = (file.is_empty(), comment_fails) {
+                let answer = match fails {
+                    Some(status) => Ok(AzureResponse {
+                        status,
+                        body: b"{}".to_vec(),
+                    }),
+                    None => Err(AzureClientError::Transport("connection reset".into())),
+                };
+                return Box::pin(async move { answer });
+            }
             let status = if broken.is_some_and(|b| file.ends_with(b)) {
                 500
             } else {
                 200
             };
             self.sent.lock().unwrap().push(thread);
+            self.sent_to.lock().unwrap().push(path.to_string());
             (status, json!({}))
+        } else if path.ends_with("/pullRequests/4") {
+            let merged = |sha: &str| json!({ "commitId": sha });
+            let fork = self
+                .fork
+                .lock()
+                .unwrap()
+                .then(|| json!({ "repository": {} }));
+            let pr = json!({
+                "forkSource": fork, "pullRequestId": 4, "status": "active", "sourceRefName": "refs/heads/fix",
+                "lastMergeSourceCommit": merged(HEAD_A), "lastMergeTargetCommit": merged(HEAD_B),
+            });
+            (200, pr)
+        } else if path.ends_with("/refs") {
+            let tip = self.tip.lock().unwrap().unwrap_or(HEAD_A);
+            (
+                200,
+                json!({ "value": [{ "name": "refs/heads/fix", "objectId": tip }] }),
+            )
         } else {
             (404, json!({}))
         };
@@ -2942,6 +2994,7 @@ async fn a_later_review_of_the_same_commit_moves_its_marks_date_forward_never_ba
 struct FakeMarks {
     asked: Mutex<usize>,
     reviews: Mutex<Option<Vec<ViewerReview>>>,
+    head: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -2969,7 +3022,7 @@ impl ReviewMarkProvider for FakeMarks {
     }
 
     async fn head_sha(&self, _pr_ref: &PrRef) -> Result<Option<String>, String> {
-        Ok(None)
+        Ok(self.head.lock().unwrap().clone())
     }
 }
 

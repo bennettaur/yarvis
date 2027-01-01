@@ -335,6 +335,21 @@ extension YarvisClient {
         return try Self.decode(PostedDrafts.self, data)
     }
 
+    // MARK: Report comment
+
+    /// The comment the picked parts of the report would make, and which parts
+    /// there are. Posts nothing.
+    public func previewReportComment(workspaceId: String, prId: String, parts: [String]) async throws -> ReportCommentPreview {
+        try await get(ReportCommentPreview.self,
+                      Self.reviewPrPath(workspaceId, prId, "/report-comment?parts=\(parts.joined(separator: ","))"))
+    }
+
+    /// Refused with a 409 when the comment is no longer the one `shown`.
+    public func postReportComment(workspaceId: String, prId: String, parts: [String], shown: String) async throws {
+        try await send("POST", Self.reviewPrPath(workspaceId, prId, "/report-comment"),
+                       body: .object(["parts": .array(parts.map { .string($0) }), "shown": .string(shown)]))
+    }
+
     // MARK: Decision checks
 
     public func decisionChecks(workspaceId: String, prId: String) async throws -> DecisionChecksState {

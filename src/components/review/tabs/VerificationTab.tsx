@@ -50,6 +50,7 @@ import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
 import DecisionChecks from "./DecisionChecks";
 import DecisionPanel from "./DecisionPanel";
+import ReportCommentDialog from "./ReportCommentDialog";
 import {
   type FeedbackController,
   type FindingPoster,
@@ -602,6 +603,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   }, [polling, refresh]);
   const [actionError, setActionError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [postingReport, setPostingReport] = useState(false);
   // Picked checks that kept their last result at this head, to offer running them anyway.
   const [kept, setKept] = useState<{ headSha?: string | null; sections: ReportSection[] }>();
   const reused = kept?.headSha === checklist.data?.headSha ? (kept?.sections ?? []) : [];
@@ -1038,6 +1040,14 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
 
   return (
     <div ref={pageRef} className="flex h-full flex-col">
+      {postingReport && (
+        <ReportCommentDialog
+          workspaceId={workspaceId}
+          prId={pr.id}
+          prRef={ctx.prRef}
+          onClose={() => setPostingReport(false)}
+        />
+      )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {/* 80% so diagrams grow with the window; never narrower than 48rem unless the pane is. */}
         <div className="mx-auto w-4/5 min-w-[min(100%,48rem)] space-y-4 p-4">
@@ -1067,11 +1077,23 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
               }}
               tools={
                 checklist.data && (
-                  <CopyButton
-                    value={exportMarkdown}
-                    subject="report as Markdown"
-                    title="Copy the whole report as Markdown, to paste into Claude"
-                  />
+                  <>
+                    <CopyButton
+                      value={exportMarkdown}
+                      subject="report as Markdown"
+                      title="Copy the whole report as Markdown, to paste into Claude"
+                    />
+                    {report && (
+                      <button
+                        type="button"
+                        onClick={() => setPostingReport(true)}
+                        title="Pick parts of the report to post to the PR as one comment"
+                        className="rounded border border-zinc-700 px-1.5 py-0.5 text-[10px] text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                      >
+                        Post parts to PR…
+                      </button>
+                    )}
+                  </>
                 )
               }
               checks={checks}
