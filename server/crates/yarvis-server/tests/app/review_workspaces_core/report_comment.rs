@@ -244,29 +244,39 @@ async fn a_report_comment_leaves_out_what_was_dismissed_and_says_what_wasnt_cove
     let mut partial = report();
     partial["claims"]["gaps"] = json!([
         { "title": "No rollback", "detail": "None.", "severity": "high" },
-        { "title": "Dismissed gap", "detail": "No.", "severity": "low" },
+        {
+            "title": "Left a TODO behind", "detail": "No.", "severity": "low", "security": false,
+            "path": "src/a.ts", "line": 7,
+        },
     ]);
     partial["tests"]["findings"] = json!([
         { "title": "Untested", "detail": "No test.", "severity": "high" },
-        { "title": "Dismissed", "detail": "No.", "severity": "low" },
+        {
+            "title": "Sleeps in a test", "detail": "No.", "severity": "low", "security": false,
+            "path": "src/b.test.ts", "line": 9,
+        },
     ]);
     partial["unread"] = json!(["src/c.ts"]);
     add_run(&env.api, &key, HEAD_A, &["claims", "tests"], partial).await;
-    sqlx::query("UPDATE agent_runs SET meta = meta || '{\"storyOutdated\": true}'")
-        .execute(env.api.db())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE agent_runs SET finished_at = now(), meta = meta || '{\"storyOutdated\": true}'",
+    )
+    .execute(env.api.db())
+    .await
+    .unwrap();
     let (run,): (Uuid,) = sqlx::query_as("SELECT id FROM agent_runs")
         .fetch_one(env.api.db())
         .await
         .unwrap();
-    for (section, kind, title) in [
-        ("claims", "gap", "Dismissed gap"),
-        ("tests", "finding", "Dismissed"),
+    for (section, kind, title, place, line) in [
+        ("claims", "gap", "Left a TODO behind", "src/a.ts", 7),
+        ("tests", "finding", "Sleeps in a test", "src/b.test.ts", 9),
     ] {
         let rejection = json!({
             "section": section, "kind": kind, "itemKey": title, "runId": run, "verdict": "rejected",
-            "item": { "title": title, "detail": "No." },
+            "item": {
+                "title": title, "detail": "No.", "rating": "low", "path": place, "line": line,
+            },
         });
         let feedback = format!("/{ws}/prs/{pr}/verification/feedback");
         let (status, body) = env.call("PUT", &feedback, Some(rejection)).await;
@@ -279,7 +289,7 @@ async fn a_report_comment_leaves_out_what_was_dismissed_and_says_what_wasnt_cove
         body.contains("Unfinished work:\n\n- **[high] No rollback**"),
         "{body}"
     );
-    assert!(!body.contains("Dismissed"), "{body}");
+    assert!(!body.contains("TODO") && !body.contains("Sleeps"), "{body}");
     assert!(
         body.contains(
             "| 1 finding (1 high), 1 set aside, covering only part of the change, \

@@ -260,11 +260,10 @@ private let draftJSON = #"""
         #expect(!ReportCommentPreview(available: [], body: "text", problem: "Too long.").postable)
     }
 
-    @Test func onlyARefusedPostIsSurelyNotUp() {
-        #expect(!failedPostMayBeUp(YarvisError.http(status: 409, error: "changed", detail: nil)))
-        #expect(!failedPostMayBeUp(YarvisError.unauthorized))
-        #expect(failedPostMayBeUp(YarvisError.http(status: 502, error: "timed out", detail: nil)))
-        #expect(failedPostMayBeUp(URLError(.timedOut)))
+    @Test func aFailedReportCommentSaysWhenItMayBeUp() {
+        #expect(reportCommentFailure(URLError(.timedOut)).hasPrefix("The comment may have been posted."))
+        let refused = YarvisError.http(status: 409, error: "It changed.", detail: nil)
+        #expect(reportCommentFailure(refused) == "It changed.")
     }
 
     @Test func aPartialPostSaysHowManyWentUp() async throws {

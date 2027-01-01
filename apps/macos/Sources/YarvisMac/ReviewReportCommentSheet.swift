@@ -14,7 +14,6 @@ struct ReviewReportCommentSheet: View {
     @State private var shownParts: [String]?
     @State private var reads = 0
     @State private var error: String?
-    @State private var mayBeUp = false
     @State private var busy = false
     @State private var posted = false
 
@@ -27,7 +26,6 @@ struct ReviewReportCommentSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let preview { details(preview) } else if error == nil { Text("Reading the report…").foregroundStyle(.secondary) }
             if let error { Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
-            if mayBeUp { warning("Check the PR before posting again, in case the comment went up.") }
             if posted { Text("Posted to PR").font(.caption).foregroundStyle(.green) }
             HStack {
                 Spacer()
@@ -79,7 +77,6 @@ struct ReviewReportCommentSheet: View {
 
     private func pick(_ part: String, _ on: Bool) {
         error = nil
-        mayBeUp = false
         picked.removeAll { $0 == part }
         if on { picked.append(part) }
     }
@@ -101,7 +98,6 @@ struct ReviewReportCommentSheet: View {
         guard let preview else { return }
         busy = true
         error = nil
-        mayBeUp = false
         Task {
             do {
                 try await client.postReportComment(workspaceId: pr.workspaceId, prId: pr.prId, parts: picked,
@@ -110,8 +106,7 @@ struct ReviewReportCommentSheet: View {
                 // So the PR's comments show it.
                 pr.loadDetail(force: true)
             } catch {
-                self.error = error.localizedDescription
-                mayBeUp = failedPostMayBeUp(error)
+                self.error = reportCommentFailure(error)
                 if case YarvisError.http(status: 409, _, _) = error { reads += 1 }
             }
             busy = false

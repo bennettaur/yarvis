@@ -105,7 +105,7 @@ describe("ReportCommentDialog", () => {
     button("Post comment")?.click();
     await waitFor(() => host.querySelector('[role="alert"]') !== null, "the failure");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain(
-      "Check the PR before posting again, in case the comment went up.",
+      "The comment may have been posted. Check the pull request before posting again",
     );
   });
 

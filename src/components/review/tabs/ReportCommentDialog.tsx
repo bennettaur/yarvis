@@ -16,6 +16,12 @@ const BUTTON =
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
+/** A post can fail after the provider took the comment, and a retry would double it. */
+const postFailure = (e: unknown) =>
+  e instanceof SidecarError && e.status < 500
+    ? messageOf(e)
+    : `The comment may have been posted. Check the pull request before posting again: ${messageOf(e)}`;
+
 /**
  * Picks parts of the verification report and posts them to the PR as one
  * comment. The server refuses the post when the text is no longer the one
@@ -39,8 +45,6 @@ export default function ReportCommentDialog({
   const [reads, setReads] = useState(0);
   const [state, setState] = useState<"idle" | "posting" | "posted">("idle");
   const [error, setError] = useState<string | null>(null);
-  // A post can fail after the provider took the comment, and a retry would double it.
-  const [mayBeUp, setMayBeUp] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const busy = state === "posting";
 
@@ -74,7 +78,6 @@ export default function ReportCommentDialog({
 
   const toggle = (part: ReportCommentPart) => {
     setError(null);
-    setMayBeUp(false);
     setPicked((was) => (was.includes(part) ? was.filter((p) => p !== part) : [...was, part]));
   };
 
@@ -82,18 +85,15 @@ export default function ReportCommentDialog({
     if (!preview) return;
     setState("posting");
     setError(null);
-    setMayBeUp(false);
     try {
       await postReportComment(workspaceId, prId, picked, preview.body);
       setState("posted");
       // So the PR's comments show it.
       invalidate(prDetailKey(prRef));
     } catch (e) {
-      setError(messageOf(e));
+      setError(postFailure(e));
       setState("idle");
-      const refused = e instanceof SidecarError && e.status < 500;
-      setMayBeUp(!refused);
-      if (refused && e.status === 409) setReads((n) => n + 1);
+      if (e instanceof SidecarError && e.status === 409) setReads((n) => n + 1);
     }
   };
 
@@ -153,11 +153,6 @@ export default function ReportCommentDialog({
         {error && (
           <p role="alert" className="text-xs text-red-400">
             {error}
-            {mayBeUp && (
-              <span className="block">
-                Check the PR before posting again, in case the comment went up.
-              </span>
-            )}
           </p>
         )}
         {posted && (
