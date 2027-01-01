@@ -316,7 +316,8 @@ Native:
     isn't ready, what needs an answer (worst first), what to read, what isn't
     covered, then folds for the rest, with the checks and scores last. Items
     can be posted to the PR or added to the connected workspace, asked
-    about, and answered with "Was this right?". Approve and Request changes
+    about, and answered with "Was this right?". Post parts to PR… posts
+    the report's summary, runs or claims as one comment. Approve and Request changes
     stay at the bottom of the tab. The tests that could prove a claim run from
     a panel above the folds, once you start them; the panel moves in with the
     claims when they have all run. A finding that keeps coming back can carry a

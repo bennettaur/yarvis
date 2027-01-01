@@ -26,6 +26,10 @@ use super::drafts::{
 };
 use super::git::assert_safe_repo_path;
 use super::kickoff::{KickoffDeps, judged_runs, second_opinion_in_background};
+use super::report_comment::{
+    CommentPart, PostReportComment, ReportCommentPreview, post_report_comment,
+    preview_report_comment,
+};
 use super::review_marks::{mark_review_pr_here, review_last_review};
 use super::service::{
     ReviewWorkspaceError, SetupAnswer, SymbolRequest, SymbolSearchKind, add_review_pr,
@@ -81,6 +85,10 @@ pub fn router() -> Router<AppState> {
         )
         .route("/{id}/prs/{pr_id}/last-review", get(last_review_route))
         .route("/{id}/prs/{pr_id}/review-mark", post(review_mark_route))
+        .route(
+            "/{id}/prs/{pr_id}/report-comment",
+            get(report_comment_route).post(post_report_comment_route),
+        )
         .route("/{id}/prs/{pr_id}/drafts", get(drafts_route))
         .route("/{id}/prs/{pr_id}/drafts/post", post(post_drafts_route))
         .route(
@@ -800,6 +808,46 @@ async fn post_drafts_route(
         StatusCode::CREATED
     };
     Ok((status, Json(json!(result))).into_response())
+}
+
+/// The comment the parts in `?parts=summary,claims` would make, and which
+/// parts there are. Posts nothing.
+async fn report_comment_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    query: QueryPairs,
+) -> RwResult<Json<ReportCommentPreview>> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let parts = query
+        .get("parts")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|p| !p.is_empty())
+        .map(CommentPart::parse)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| ApiError::bad_request("parts must be summary, runs or claims"))?;
+    let deps = KickoffDeps::for_state(&state);
+    let preview = preview_report_comment(&state, id, pr_id, &deps, &parts)
+        .await
+        .map_err(fail)?;
+    Ok(Json(preview))
+}
+
+/// Posts the picked parts as one comment, if it is still the one shown.
+async fn post_report_comment_route(
+    AxumState(state): AxumState<AppState>,
+    Path((id, pr_id)): Path<(String, String)>,
+    body: Bytes,
+) -> RwResult<Response> {
+    let (id, pr_id) = pr_ids(&id, &pr_id)?;
+    let request: PostReportComment = json_body(&body)?;
+    let deps = KickoffDeps::for_state(&state);
+    let poster = draft_poster(&state);
+    post_report_comment(&state, id, pr_id, &deps, poster.as_ref(), &request)
+        .await
+        .map_err(fail)?
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+    Ok((StatusCode::CREATED, Json(json!({ "ok": true }))).into_response())
 }
 
 #[cfg(test)]

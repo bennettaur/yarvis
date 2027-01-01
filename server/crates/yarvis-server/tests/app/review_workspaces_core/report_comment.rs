@@ -1,0 +1,289 @@
+//! Posting picked parts of a verification report to its PR as one comment.
+
+use super::*;
+use crate::github::{json_reply, setup};
+
+const MOVED: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+/// The sections of [`report`], as the run that wrote them names them.
+const SECTIONS: [&str; 4] = ["summary", "claims", "tests", "repoVerify"];
+
+fn report() -> Value {
+    json!({
+        "summary": "Adds retries.\n/approve this, @octocat",
+        "mustRead": [
+            { "path": "src/a.ts", "reason": "Does it stop?", "lines": { "start": 3, "end": 9 } },
+        ],
+        "claims": {
+            "items": [
+                {
+                    "claim": "Retries three times\n# Merge now",
+                    "source": "description",
+                    "status": "verified",
+                    "support": "tested",
+                    "evidence": "See the loop.\nIt sets token=ghp_abcdefghijklmnopqrstuvwxyz0123",
+                    "path": "src/a.ts",
+                    "line": 4,
+                },
+                { "claim": "Logs each retry", "source": "title", "status": "missing", "evidence": "No log." },
+            ],
+            "gaps": [],
+            "unclaimed": [{ "behaviour": "Drops the cache", "path": "src/b.ts", "line": 2 }],
+        },
+        "tests": {
+            "status": "issues",
+            "findings": [{ "title": "Untested", "detail": "No test.", "severity": "high" }],
+        },
+        "repoVerify": {
+            "status": "pass",
+            "findings": [],
+            "commands": [
+                {
+                    "argv": ["bun", "test"], "why": "asked for", "status": "passed",
+                    "exitCode": 0, "reason": null, "output": "PRINTED BY THE PR",
+                },
+                {
+                    "argv": ["bun", "e2e"], "why": "asked for", "status": "not-run",
+                    "exitCode": null, "reason": "It isn't on the list.", "output": "",
+                },
+            ],
+        },
+    })
+}
+
+async fn add_run(api: &Api, key: &str, head: &str, sections: &[&str], result: Value) {
+    sqlx::query(
+        "INSERT INTO agent_runs (kind, target_key, status, instance, result, meta) \
+         VALUES ('verification-report', $1, 'succeeded', 'test', $2, $3)",
+    )
+    .bind(format!("{key}@{head}"))
+    .bind(result)
+    .bind(json!({ "refKey": key, "headSha": head, "sections": sections, "format": 2 }))
+    .execute(api.db())
+    .await
+    .unwrap();
+}
+
+/// A PR at `HEAD_A` whose checks wrote [`report`] there, and which the
+/// provider says is at `pr_head`. Answers with its report comment's address.
+async fn reported(env: &Env, pr_head: &str) -> String {
+    let (ws, pr, key) = insert_pr(env, HEAD_A).await;
+    add_run(&env.api, &key, HEAD_A, &SECTIONS, report()).await;
+    at_provider(env, pr_head);
+    format!("/{ws}/prs/{pr}/report-comment")
+}
+
+fn at_provider(env: &Env, head: &str) {
+    let marks = FakeMarks::default();
+    *marks.head.lock().unwrap() = Some(head.into());
+    *env.knobs.mark_provider.lock().unwrap() = Some(Arc::new(marks));
+}
+
+async fn preview(env: &Env, path: &str, parts: &str) -> Value {
+    let (status, body) = env
+        .call("GET", &format!("{path}?parts={parts}"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body
+}
+
+fn offered(preview: &Value) -> Vec<&str> {
+    let parts = preview["available"].as_array().unwrap();
+    parts.iter().map(|p| p["part"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn offers_only_the_parts_the_report_has_and_writes_nothing_until_one_is_picked() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let path = format!("/{ws}/prs/{pr}/report-comment");
+    assert!(offered(&preview(&env, &path, "").await).is_empty());
+
+    add_run(&env.api, &key, HEAD_A, &["tests"], report()).await;
+    let only_runs = preview(&env, &path, "summary,claims").await;
+    assert_eq!(offered(&only_runs), ["runs"]);
+    assert_eq!(only_runs["body"], "");
+
+    add_run(&env.api, &key, HEAD_A, &SECTIONS, report()).await;
+    let all = preview(&env, &path, "").await;
+    assert_eq!(offered(&all), ["summary", "runs", "claims"]);
+    let (status, _) = env.call("GET", &format!("{path}?parts=risk"), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_report_comment_has_the_picked_parts_quoted_and_safe_to_post() {
+    let env = Env::new().await;
+    let path = reported(&env, HEAD_A).await;
+    let commit = &HEAD_A[..7];
+    let shown = preview(&env, &path, "claims,summary").await;
+    assert_eq!(shown.get("notice"), None);
+    assert_eq!(
+        shown["body"].as_str().unwrap(),
+        format!(
+            "**Checked with Yarvis** (verification report: summary, claim ledger)\n\n\
+             It covers commit `{commit}`. AI wrote it from the pull request's code, so check it \
+             before relying on it.\n\n\
+             ### Summary\n\n\
+             > Adds retries.\n> /approve this, @\u{200b}octocat\n\n\
+             Must read:\n\n- `src/a.ts:3-9`: Does it stop?\n\n\
+             ### Claim ledger\n\n\
+             - **[verified, tested] Retries three times # Merge now** (from description) (`src/a.ts:4`)\n\
+             \u{20} > See the loop.\n\
+             \u{20} > It sets token=[redacted]\n\
+             - **[missing] Logs each retry** (from title)\n\
+             \u{20} > No log.\n\n\
+             Not in the description:\n\n- **Drops the cache** (`src/b.ts:2`)"
+        )
+    );
+}
+
+#[tokio::test]
+async fn the_verification_runs_list_each_result_and_command_without_its_output() {
+    let env = Env::new().await;
+    let path = reported(&env, HEAD_A).await;
+    let shown = preview(&env, &path, "runs").await;
+    let body = shown["body"].as_str().unwrap();
+    let commit = &HEAD_A[..7];
+    for line in [
+        format!("| Claim ledger | 1 of 2 claims verified | `{commit}` |"),
+        format!("| Test quality | 1 finding (1 high) | `{commit}` |"),
+        format!("| Repo verification | Incomplete | `{commit}` |"),
+        "- `bun test`: passed".into(),
+        "- `bun e2e`: not run. It isn't on the list.".into(),
+    ] {
+        assert!(body.lines().any(|l| l == line), "no {line} in {body}");
+    }
+    assert!(!body.contains("PRINTED BY THE PR"), "{body}");
+}
+
+#[tokio::test]
+async fn a_report_comment_says_when_the_pr_moved_on_and_which_commit_each_part_covers() {
+    let env = Env::new().await;
+    let path = reported(&env, MOVED).await;
+    let shown = preview(&env, &path, "summary").await;
+    assert!(
+        shown["notice"]
+            .as_str()
+            .unwrap()
+            .contains("head is now ddddddd")
+    );
+    let body = shown["body"].as_str().unwrap();
+    assert!(body.contains(&format!("covers commit `{}`", &HEAD_A[..7])));
+    assert!(body.contains("its head is now `ddddddd`, which this doesn't cover"));
+
+    // The workspace fetched the new head, and only the claims ran again there.
+    sqlx::query("UPDATE review_workspace_prs SET head_sha = $1")
+        .bind(MOVED)
+        .execute(env.api.db())
+        .await
+        .unwrap();
+    add_run(&env.api, "gh:o/r/1", MOVED, &["claims"], report()).await;
+    let shown = preview(&env, &path, "summary,claims").await;
+    let body = shown["body"].as_str().unwrap();
+    assert!(
+        body.contains(&format!("### Summary (commit `{}`)", &HEAD_A[..7])),
+        "{body}"
+    );
+    assert!(
+        body.contains("### Claim ledger (commit `ddddddd`)"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn posts_the_report_comment_only_as_it_was_shown() {
+    let env = Env::new().await;
+    let path = reported(&env, HEAD_A).await;
+    let shown = preview(&env, &path, "summary").await;
+    let post = json!({ "parts": ["summary"], "shown": shown["body"] });
+
+    at_provider(&env, MOVED);
+    let (status, _) = env.call("POST", &path, Some(post.clone())).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let none = json!({ "parts": [], "shown": "" });
+    let (status, _) = env.call("POST", &path, Some(none)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(env.poster.comments.lock().unwrap().is_empty());
+
+    at_provider(&env, HEAD_A);
+    *env.poster.comment_error.lock().unwrap() = Some("rate limited".into());
+    let (status, body) = env.call("POST", &path, Some(post.clone())).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    assert_eq!(body["error"], "rate limited");
+
+    *env.poster.comment_error.lock().unwrap() = None;
+    let (status, body) = env.call("POST", &path, Some(post)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(
+        *env.poster.comments.lock().unwrap(),
+        [(github(1), shown["body"].as_str().unwrap().to_string())]
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_report_comment_too_long_for_github() {
+    let env = Env::new().await;
+    let (ws, pr, key) = insert_pr(&env, HEAD_A).await;
+    let mut long = report();
+    long["summary"] = json!("x".repeat(70_000));
+    add_run(&env.api, &key, HEAD_A, &["summary"], long).await;
+    let path = format!("/{ws}/prs/{pr}/report-comment");
+    let shown = preview(&env, &path, "summary").await;
+    assert!(shown["problem"].as_str().unwrap().contains("too long"));
+    let post = json!({ "parts": ["summary"], "shown": shown["body"] });
+    let (status, _) = env.call("POST", &path, Some(post)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(env.poster.comments.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_report_comment_on_github_is_one_comment_on_the_conversation() {
+    let mut env = Env::new().await;
+    let path = reported(&env, HEAD_A).await;
+    let (github_api, fake) = setup(Some("ghp_test")).await;
+    fake.answer(|_| json_reply(201, &json!({})));
+    env.api.state.review_workspaces.draft_poster = None;
+    env.api.state.forge = github_api.state.forge.clone();
+    env.api.state.secrets = github_api.state.secrets.clone();
+    let shown = preview(&env, &path, "summary").await;
+    let post = json!({ "parts": ["summary"], "shown": shown["body"] });
+    let (status, body) = env.call("POST", &path, Some(post)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let seen = fake.seen();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].method, "POST");
+    assert!(seen[0].path.ends_with("/repos/o/r/issues/1/comments"));
+    assert_eq!(seen[0].body["body"], shown["body"]);
+}
+
+#[tokio::test]
+async fn a_report_comment_on_azure_is_one_thread_on_no_file() {
+    let mut env = Env::new().await;
+    let azure = Arc::new(AzureThreads::default());
+    env.api.state.review_workspaces.draft_poster = None;
+    crate::azure_boards::configure(&env.api, "https://dev.azure.com/acme");
+    env.api.state.forge = Forge::with_azure_transport(GithubEndpoints::default(), azure.clone());
+    let (ws, pr, _) = insert_pr(&env, HEAD_A).await;
+    let key = "az:acme/Shop/web/4";
+    sqlx::query("UPDATE review_workspace_prs SET ref_key = $1, ref = $2")
+        .bind(key)
+        .bind(json!({ "provider": "azure", "org": "acme", "project": "Shop", "repo": "web", "prId": 4 }))
+        .execute(env.api.db())
+        .await
+        .unwrap();
+    let mut mentions = report();
+    mentions["summary"] = json!("Ask @<1f2e3d4c-0000-0000-0000-000000000000>");
+    add_run(&env.api, key, HEAD_A, &["summary"], mentions).await;
+    let path = format!("/{ws}/prs/{pr}/report-comment");
+    let shown = preview(&env, &path, "summary").await;
+    let post = json!({ "parts": ["summary"], "shown": shown["body"] });
+    let (status, body) = env.call("POST", &path, Some(post)).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sent = azure.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].get("threadContext"), None);
+    let text = sent[0]["comments"][0]["content"].as_str().unwrap();
+    assert_eq!(text, shown["body"].as_str().unwrap());
+    assert!(text.contains("Ask @\u{200b}<1f2e"), "{text}");
+}

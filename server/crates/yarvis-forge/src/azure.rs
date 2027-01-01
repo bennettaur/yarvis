@@ -1412,19 +1412,24 @@ impl AzureDevOpsClient {
         )
         .await?;
         if let Some(body) = body.filter(|b| !b.trim().is_empty()) {
-            let thread = json!({
-                "comments": [{ "content": body, "commentType": COMMENT_TYPE_TEXT }],
-                "status": THREAD_STATUS_ACTIVE,
-            });
-            self.write(
-                Method::POST,
-                &format!("{}/threads", self.pr_base(r)),
-                thread,
-                "post pr comment",
-            )
-            .await?;
+            self.post_pr_comment(r, body).await?;
         }
         Ok(())
+    }
+
+    /// Opens a comment thread on the PR as a whole.
+    pub async fn post_pr_comment(&self, r: &AzureRef, body: &str) -> Result<(), ClientError> {
+        let thread = json!({
+            "comments": [{ "content": body, "commentType": COMMENT_TYPE_TEXT }],
+            "status": THREAD_STATUS_ACTIVE,
+        });
+        self.write(
+            Method::POST,
+            &format!("{}/threads", self.pr_base(r)),
+            thread,
+            "post pr comment",
+        )
+        .await
     }
 
     /// Opens a comment thread on a line or range of the old or new file. A

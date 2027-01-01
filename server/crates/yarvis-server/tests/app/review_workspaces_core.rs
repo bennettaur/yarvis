@@ -3,6 +3,7 @@
 
 pub(crate) mod fixture;
 pub(crate) mod kickoff;
+mod report_comment;
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -258,10 +259,23 @@ struct FakePoster {
     posts: Mutex<Vec<(PrRef, OutgoingReview)>>,
     /// How many drafts reach the provider before it fails; all when `None`.
     fail_after: Mutex<Option<usize>>,
+    comments: Mutex<Vec<(PrRef, String)>>,
+    comment_error: Mutex<Option<String>>,
 }
 
 #[async_trait]
 impl DraftPoster for FakePoster {
+    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), String> {
+        if let Some(error) = self.comment_error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        self.comments
+            .lock()
+            .unwrap()
+            .push((pr_ref.clone(), body.to_string()));
+        Ok(())
+    }
+
     async fn post(&self, pr_ref: &PrRef, review: OutgoingReview) -> DraftPostResult {
         self.posts
             .lock()
@@ -2942,6 +2956,7 @@ async fn a_later_review_of_the_same_commit_moves_its_marks_date_forward_never_ba
 struct FakeMarks {
     asked: Mutex<usize>,
     reviews: Mutex<Option<Vec<ViewerReview>>>,
+    head: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -2969,7 +2984,7 @@ impl ReviewMarkProvider for FakeMarks {
     }
 
     async fn head_sha(&self, _pr_ref: &PrRef) -> Result<Option<String>, String> {
-        Ok(None)
+        Ok(self.head.lock().unwrap().clone())
     }
 }
 

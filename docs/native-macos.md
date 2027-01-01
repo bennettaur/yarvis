@@ -161,7 +161,10 @@ Native:
   and the server refuses them with a 409 if they changed; the drafts are then
   read again. Edits in progress are in `ReviewDraftEdits`, by draft id, so
   they last until you sign out or the app quits. A posted draft's `sourceKey` is how Request
-  changes leaves out its finding (`postedAsDraft`). The shortcuts for drafts
+  changes leaves out its finding (`postedAsDraft`). Posting parts of the
+  report reads the comment the server wrote with
+  `GET …/prs/{prId}/report-comment?parts=` and sends it back as `shown` with
+  `POST …/report-comment`, refused with a 409 if it changed. The shortcuts for drafts
   and findings go through `ReviewItems`: a view marked `.reviewItem` or
   `.reviewFinding` is a stop, and hands over the buttons a key may press. What
   the Verification tab shows where is decided in

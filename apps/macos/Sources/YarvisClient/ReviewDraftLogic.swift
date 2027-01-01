@@ -58,6 +58,26 @@ public struct PostedDrafts: Codable, Sendable, Equatable {
     public var error: String?
 }
 
+/// Parts of the verification report as one comment on the PR. The server
+/// writes the text, so what is shown is exactly what posts.
+public struct ReportCommentPreview: Codable, Sendable, Equatable {
+    public struct Part: Codable, Sendable, Equatable {
+        public var part: String
+        public var label: String
+    }
+
+    /// The parts this report has.
+    public var available: [Part]
+    /// The comment as it would post; empty until a part is picked.
+    public var body: String
+    /// What to know about the PR's newer commits.
+    public var notice: String?
+    /// Why it can't be posted as it is.
+    public var problem: String?
+
+    public var postable: Bool { !body.isEmpty && problem == nil }
+}
+
 /// Drafts shown on their line in a file's diff: undecided or accepted, and
 /// made at the head on screen, since a line from another commit may point at
 /// different code.

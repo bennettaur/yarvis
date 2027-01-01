@@ -241,6 +241,25 @@ private let draftJSON = #"""
         #expect(try last(id).body == .object(["summary": .string("Hi"), "shown": .array([])]))
     }
 
+    @Test func aReportCommentIsPreviewedThenPostedAsShown() async throws {
+        let (c, id) = client(200, #"{"available":[{"part":"summary","label":"Summary"}],"body":"text","notice":"moved"}"#)
+        let preview = try await c.previewReportComment(workspaceId: "w", prId: "p", parts: ["summary", "claims"])
+        #expect(preview.available.map(\.label) == ["Summary"])
+        #expect(preview.notice == "moved")
+        #expect(preview.postable)
+        #expect(StubProtocol.recorded(id).last?.0.url?.query == "parts=summary,claims")
+        try await c.postReportComment(workspaceId: "w", prId: "p", parts: ["summary"], shown: preview.body)
+        let sent = try last(id)
+        #expect(sent.method == "POST")
+        #expect(sent.path == "/api/sidecar/api/review-workspaces/w/prs/p/report-comment")
+        #expect(sent.body == .object(["parts": .array([.string("summary")]), "shown": .string("text")]))
+    }
+
+    @Test func aReportCommentWithAProblemOrNoPartCantPost() {
+        #expect(!ReportCommentPreview(available: [], body: "").postable)
+        #expect(!ReportCommentPreview(available: [], body: "text", problem: "Too long.").postable)
+    }
+
     @Test func aPartialPostSaysHowManyWentUp() async throws {
         let (c, _) = client(502, #"{"posted":1,"error":"Azure said no"}"#)
         let result = try await c.postReviewDrafts(workspaceId: "w", prId: "p", shown: [], summary: "", seen: SeenCommits())

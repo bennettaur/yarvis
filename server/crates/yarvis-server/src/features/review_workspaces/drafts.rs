@@ -12,8 +12,10 @@ use serde_json::{Map, Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use yarvis_db::Timestamp;
-use yarvis_forge::azure::{AzureRef, ClientError, is_allowed_azure_org_url, org_from_org_url};
-use yarvis_forge::github::{CommentReview, ReviewLineComment, review_external_id};
+use yarvis_forge::azure::{
+    AzureDevOpsClient, AzureRef, ClientError, is_allowed_azure_org_url, org_from_org_url,
+};
+use yarvis_forge::github::{CommentReview, GithubClient, ReviewLineComment, review_external_id};
 
 use super::checklist::{checklist_entry, report_at_head};
 use super::review_marks::mark_reviewed;
@@ -233,7 +235,7 @@ pub fn drafted_from(source_key: &str) -> Option<String> {
 
 /// Mentions as plain text: a zero-width space after the `@` keeps GitHub from
 /// notifying anyone, or a bot from reading a command addressed to it.
-fn unmention(text: &str) -> String {
+pub(super) fn unmention(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -256,7 +258,7 @@ fn one_kind_of_break(text: &str) -> String {
         .replace(['\r', '\u{2028}', '\u{2029}', '\u{0085}'], "\n")
 }
 
-fn collapse_whitespace(text: &str) -> String {
+pub(super) fn collapse_whitespace(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -642,10 +644,12 @@ pub struct OutgoingReview {
     pub drafts: Vec<OutgoingDraft>,
 }
 
-/// Sends accepted drafts to the PR's provider. Replaced in tests.
+/// Sends accepted drafts, or a comment on the PR as a whole, to the PR's
+/// provider. Replaced in tests.
 #[async_trait]
 pub trait DraftPoster: Send + Sync {
     async fn post(&self, pr_ref: &PrRef, review: OutgoingReview) -> DraftPostResult;
+    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), String>;
 }
 
 /// A test's poster, else the providers.
@@ -740,8 +744,66 @@ struct DefaultDraftPoster {
     state: AppState,
 }
 
+impl DefaultDraftPoster {
+    async fn github(&self) -> Result<GithubClient, String> {
+        github_client(&self.state)
+            .await?
+            .ok_or_else(|| "GitHub isn't signed in.".into())
+    }
+
+    /// The configured client, when it is for the PR's own organization.
+    async fn azure(&self, org: &str) -> Result<AzureDevOpsClient, String> {
+        let not_configured = || "Azure DevOps isn't configured.".to_string();
+        let Ok((Some(_), Some(org_url))) = azure_credentials(&self.state).await else {
+            return Err(not_configured());
+        };
+        if !is_allowed_azure_org_url(&org_url) {
+            return Err(not_configured());
+        }
+        if org_from_org_url(&org_url) != org {
+            return Err("The pull request belongs to a different Azure organization.".into());
+        }
+        match crate::features::azure::azure_client(&self.state).await {
+            Ok(Ok(client)) => Ok(client),
+            _ => Err(not_configured()),
+        }
+    }
+}
+
 #[async_trait]
 impl DraftPoster for DefaultDraftPoster {
+    async fn comment(&self, pr_ref: &PrRef, body: &str) -> Result<(), String> {
+        match pr_ref {
+            PrRef::Github {
+                owner,
+                repo,
+                number,
+            } => self
+                .github()
+                .await?
+                .add_issue_comment(owner, repo, *number, body)
+                .await
+                .map_err(|e| e.to_string()),
+            PrRef::Azure {
+                org,
+                project,
+                repo,
+                pr_id,
+            } => {
+                let target = AzureRef {
+                    project: project.clone(),
+                    repo: repo.clone(),
+                    pr_id: *pr_id,
+                };
+                self.azure(org)
+                    .await?
+                    .post_pr_comment(&target, body)
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
+
     async fn post(&self, pr_ref: &PrRef, review: OutgoingReview) -> DraftPostResult {
         let failed = |error: &str| DraftPostResult {
             error: Some(error.to_string()),
@@ -753,9 +815,8 @@ impl DraftPoster for DefaultDraftPoster {
                 repo,
                 number,
             } => {
-                let client = match github_client(&self.state).await {
-                    Ok(Some(client)) => client,
-                    Ok(None) => return failed("GitHub isn't signed in."),
+                let client = match self.github().await {
+                    Ok(client) => client,
                     Err(e) => return failed(&e),
                 };
                 let body = github_review_body(&review.summary, &review.drafts);
@@ -796,19 +857,9 @@ impl DraftPoster for DefaultDraftPoster {
                 repo,
                 pr_id,
             } => {
-                let not_configured = || failed("Azure DevOps isn't configured.");
-                let Ok((Some(_), Some(org_url))) = azure_credentials(&self.state).await else {
-                    return not_configured();
-                };
-                if !is_allowed_azure_org_url(&org_url) {
-                    return not_configured();
-                }
-                if org_from_org_url(&org_url) != *org {
-                    return failed("The pull request belongs to a different Azure organization.");
-                }
-                let client = match crate::features::azure::azure_client(&self.state).await {
-                    Ok(Ok(client)) => client,
-                    _ => return not_configured(),
+                let client = match self.azure(org).await {
+                    Ok(client) => client,
+                    Err(e) => return failed(&e),
                 };
                 let azure_ref = AzureRef {
                     project: project.clone(),
