@@ -226,6 +226,19 @@ describe("useCachedResource", () => {
     root.unmount();
   });
 
+  it("shows a primed value even when a refresh follows it at once", async () => {
+    const { host, root } = mount(createElement(Probe, { subject: "k" }));
+    await waitFor(() => host.textContent === "first/-:-/-", "the first load");
+
+    const release = holdLoads();
+    primeCache("k", "saved");
+    invalidate("k");
+    await waitFor(() => host.textContent === "saved/-:refreshing/-", "the primed value");
+    release();
+    await waitFor(() => host.textContent === "first/-:-/-", "the refresh");
+    root.unmount();
+  });
+
   it("reloads through the refresh the hook hands back", async () => {
     const { host, root } = mount(createElement(Probe, { subject: "k" }));
     await settle();
