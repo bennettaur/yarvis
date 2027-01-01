@@ -19,7 +19,8 @@ export const SCOPE_LABELS: Record<Scope, string> = {
   read: "see data and events",
   chat: "chat and drive workspaces",
   terminal: "open terminals",
-  approve: "answer approvals",
+  approve:
+    "answer approvals, merge past branch rules, allow PR setup scripts, mark or unmark PRs safe to ship",
   admin: "manage devices and secrets",
 };
 

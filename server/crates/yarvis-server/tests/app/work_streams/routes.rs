@@ -8,6 +8,7 @@ use serde_json::json;
 use tower::ServiceExt;
 use yarvis_forge::azure::{ClientError, Request as AzureRequest, Response, Transport};
 use yarvis_forge::github::GithubEndpoints;
+use yarvis_server::auth::Scope;
 use yarvis_server::features::github::State as Forge;
 use yarvis_server::features::work_streams::quick_task::Decider;
 use yarvis_server::features::work_streams::routes::router_with;
@@ -351,6 +352,39 @@ async fn refuses_to_save_a_link_to_a_workspace_that_doesnt_exist() {
 }
 
 // /api/work-streams/:id/safe-to-ship
+
+#[tokio::test]
+async fn removing_a_mark_needs_approve_and_pausing_only_chat() {
+    let api = Api::new().await;
+    let ship = initial_ship(ShipPr {
+        repo: "acme/api".into(),
+        number: 12,
+        url: PR_URL.into(),
+    });
+    let stream = create_stream(
+        api.db(),
+        CreateStreamInput {
+            ship: Some(ship),
+            ..CreateStreamInput::new("Ship acme/api#12")
+        },
+    )
+    .await
+    .unwrap();
+    let chat = api.token_with(&[Scope::Read, Scope::Chat]).await;
+    let approver = api.token_with(&[Scope::Read, Scope::Approve]).await;
+    let path = format!("/api/work-streams/{}", stream.id);
+    let mark = format!("{path}/safe-to-ship");
+
+    let (status, _) = api.call_as(Some(&chat), "DELETE", &mark, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = api.call_as(Some(&approver), "DELETE", &mark, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, paused) = api
+        .call_as(Some(&chat), "PATCH", &path, Some(json!({ "paused": true })))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(paused["pausedAt"].is_string());
+}
 
 #[tokio::test]
 async fn takes_back_a_safe_to_ship_mark_and_refuses_one_on_a_stream_that_isnt_shipping() {
