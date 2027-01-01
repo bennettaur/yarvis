@@ -629,19 +629,22 @@ mod tests {
 
     #[tokio::test]
     async fn streams_stdout_and_stderr_and_keeps_the_setup_tail() {
-        let mut seen = String::new();
+        let (mut stdout, mut stderr) = (String::new(), String::new());
         let dir = tempfile::tempdir().unwrap();
         let result = run_setup_script(
             dir.path().to_path_buf(),
             "echo out; echo err >&2; exit 2",
-            &mut |_, text: &str| seen.push_str(text),
+            &mut |source, text: &str| match source {
+                OutputSource::Stdout => stdout.push_str(text),
+                OutputSource::Stderr => stderr.push_str(text),
+            },
             vec![],
         )
         .await
         .unwrap();
         assert_eq!(result.exit_code, 2);
-        assert!(seen.contains("out\n") && seen.contains("err\n"), "{seen}");
-        assert_eq!(result.log_tail.len(), seen.len());
+        assert_eq!((stdout.as_str(), stderr.as_str()), ("out\n", "err\n"));
+        assert_eq!(result.log_tail.len(), stdout.len() + stderr.len());
     }
 
     #[test]

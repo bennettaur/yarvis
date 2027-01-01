@@ -151,6 +151,41 @@ describe("SetupTab", () => {
     expect(host.querySelector("pre")?.textContent).toHaveLength(64 * 1024);
   });
 
+  it("keeps to the end of the output until the reader scrolls up", async () => {
+    let more = () => {};
+    const next = new Promise<void>((resolve) => {
+      more = resolve;
+    });
+    let evenMore = () => {};
+    const last = new Promise<void>((resolve) => {
+      evenMore = resolve;
+    });
+    stubReviewApi({
+      followReviewPrProgress: async function* () {
+        yield { type: "log", text: "one\n" };
+        await next;
+        yield { type: "log", text: "two\n" };
+        await last;
+        yield { type: "log", text: "three\n" };
+        await new Promise(() => {});
+      },
+    });
+    const { host } = await mount({ setupStatus: "running", setupLog: null });
+    const pane = host.querySelector("pre") as HTMLPreElement;
+    const shows = (text: string) => waitFor(() => pane.textContent?.endsWith(text) === true, text);
+    await shows("one\n");
+    Object.defineProperty(pane, "scrollHeight", { value: 500 });
+    Object.defineProperty(pane, "clientHeight", { value: 100 });
+    more();
+    await shows("two\n");
+    expect(pane.scrollTop).toBe(500);
+    pane.scrollTop = 50;
+    pane.dispatchEvent(new Event("scroll", { bubbles: true }));
+    evenMore();
+    await shows("three\n");
+    expect(pane.scrollTop).toBe(50);
+  });
+
   it("names no commit once a rerun was declined", async () => {
     const { host } = await mount({ setupStatus: "failed", setupConsent: "declined" });
     expect(host.textContent).toContain("Setup failed");

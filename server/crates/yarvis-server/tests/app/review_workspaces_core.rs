@@ -1067,6 +1067,29 @@ async fn records_skipped_with_no_script_and_failed_with_the_log_tail_on_a_non_ze
 }
 
 #[tokio::test]
+async fn runs_setup_again_when_a_restart_left_it_marked_running() {
+    let env = Env::new().await;
+    let (ws, pr, _) = env.ready_workspace(github_json(1)).await;
+    let head = env.pr_row(&pr).await["headSha"].clone();
+    sqlx::query("UPDATE review_workspace_prs SET setup_status = 'running' WHERE id = $1::uuid")
+        .bind(&pr)
+        .execute(env.api.db())
+        .await
+        .unwrap();
+    env.set_setup_script(Some("true"));
+    let (status, _) = env
+        .setup(
+            &ws,
+            &pr,
+            json!({ "grant": true, "script": "true", "headSha": head }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    env.progress(&ws, &pr).await;
+    assert_eq!(env.pr_row(&pr).await["setupStatus"], "succeeded");
+}
+
+#[tokio::test]
 async fn hides_a_token_setup_prints_from_the_live_output_and_the_kept_log() {
     let env = Env::new().await;
     let (ws, pr, _) = env.ready_workspace(github_json(1)).await;

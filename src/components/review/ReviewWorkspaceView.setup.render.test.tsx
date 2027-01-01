@@ -37,7 +37,7 @@ afterAll(() => {
   invalidate("");
 });
 
-it("brings the output forward once the user agrees to run setup", async () => {
+it("brings the output forward once the user agrees to run setup, then how it ended", async () => {
   let row = asked;
   let finish = () => {};
   const finished = new Promise<void>((resolve) => {
@@ -66,6 +66,7 @@ it("brings the output forward once the user agrees to run setup", async () => {
     followReviewPrProgress: async function* () {
       yield { type: "log", text: "installing packages\n" };
       await finished;
+      yield { type: "done", phase: "setup", status: "failed", error: "setup script exited 1" };
     },
   });
   const mounted = await mountForInteraction(
@@ -90,5 +91,11 @@ it("brings the output forward once the user agrees to run setup", async () => {
   );
   expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain("Setup");
   expect(button("Setup is running · see the output")).toBeDefined();
+  row = { ...row, setupStatus: "failed", setupLog: "installing packages\nsetup script exited 1\n" };
   finish();
+  await waitFor(
+    () => host.querySelector("pre")?.textContent?.endsWith("setup script exited 1\n") === true,
+    "the output kept",
+  );
+  expect(button("Setup failed · see the output")).toBeDefined();
 });
