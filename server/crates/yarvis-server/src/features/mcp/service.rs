@@ -195,9 +195,12 @@ pub async fn update_mcp_server(
     patch.apply_endpoint(&mut after);
     let moved = endpoint_hash(&after) != endpoint_hash(&before);
     if moved {
-        // Before the change, so a failure leaves the server as it was.
+        // Before the change, so a failure never leaves the new address with
+        // the old one's trust or sign-in.
         forget_server_trust(state.db.pool()?, id).await?;
-        // Whether or not OAuth is on now, since turning it on reads what is stored.
+    }
+    if moved && before.transport == Transport::Http {
+        // Even with OAuth off, since turning it on again reads what is stored.
         state
             .mcp
             .oauth_writer(state)
@@ -237,8 +240,6 @@ pub async fn update_mcp_server(
         .await?;
     if moved {
         state.mcp.disconnect(id).await;
-        // Again, for a sign-in started at the old address in between.
-        state.mcp.oauth().forget(id);
     }
     Ok(updated)
 }
@@ -341,7 +342,7 @@ fn scope_of(server: &McpServerRow) -> Option<String> {
 }
 
 /// The server's OAuth provider, or `None` for a server that doesn't use
-/// OAuth. Built once per server and redirect URI, seeded from the secret
+/// OAuth. Built once per server, URL and redirect URI, seeded from the secret
 /// store.
 pub async fn oauth_provider_for(
     state: &AppState,
@@ -350,15 +351,17 @@ pub async fn oauth_provider_for(
     if !server.oauth || server.transport != Transport::Http {
         return Ok(None);
     }
+    let url = server.url.as_deref().unwrap_or_default();
     let redirect = redirect_uri(state);
     let scope = scope_of(server);
     let providers = state.mcp.oauth();
-    if let Some(provider) = providers.cached(&server.id, &redirect, scope.as_deref()) {
+    if let Some(provider) = providers.cached(&server.id, url, &redirect, scope.as_deref()) {
         return Ok(Some(provider));
     }
     let seed = read_server_secrets(state, &server.id).await?.oauth;
     let provider = McpOAuthProvider::new(
         &server.id,
+        url,
         &redirect,
         scope,
         seed,
@@ -1217,6 +1220,21 @@ mod tests {
                 id.into_owned()
             }
 
+            /// Points the server at a second fake, which it returns.
+            async fn move_to_another_server(&mut self) -> Shared {
+                let second = start_fake(None).await;
+                let url = format!("{}/mcp", second.lock().unwrap().base);
+                let patch = McpServerUpdate {
+                    url: Some(Some(url)),
+                    ..McpServerUpdate::default()
+                };
+                self.server = update_mcp_server(&self.state, "s1", patch)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                second
+            }
+
             /// Connects as `connect_and_sync` does, without its URL check,
             /// which refuses loopback. The fake always fails the connect.
             async fn connect(&self) {
@@ -1379,10 +1397,25 @@ mod tests {
             assert!(stored.token_endpoint.unwrap().ends_with("/token-moved"));
         }
 
+        #[tokio::test]
+        async fn the_client_is_kept_when_only_its_token_endpoint_was_recorded() {
+            let env = env(
+                Some(("a", "token-a")),
+                |base| json!({"tokenEndpoint": format!("{base}/token-a")}),
+            )
+            .await;
+            assert_eq!(env.start_sign_in().await, "cl_1");
+            let base = env.fake.lock().unwrap().base.clone();
+            assert_eq!(
+                env.stored().await.authorization_server_url,
+                Some(format!("{base}/a"))
+            );
+        }
+
         /// A server that names no issuer must not stay recorded under the last
         /// one's, or that one's return would look like no change.
         #[tokio::test]
-        async fn a_client_of_a_server_with_no_issuer_isnt_taken_for_the_last_issuers() {
+        async fn going_back_to_an_issuer_after_a_server_with_none_registers_again() {
             let env = env(Some(("a", "token-a")), |base| {
                 json!({
                     "authorizationServerUrl": format!("{base}/a"),
@@ -1397,8 +1430,8 @@ mod tests {
             assert_eq!(env.start_sign_in().await, "cl-a");
         }
 
-        #[tokio::test]
-        async fn a_server_moved_to_a_new_url_isnt_sent_the_old_ones_token() {
+        /// A connected server whose token hasn't expired, saved in settings.
+        async fn signed_in() -> Env {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
@@ -1425,21 +1458,31 @@ mod tests {
                 env.fake.lock().unwrap().authorization,
                 [Some("Bearer at-0".to_string())]
             );
+            env
+        }
 
-            let second = start_fake(None).await;
-            let url = format!("{}/mcp", second.lock().unwrap().base);
-            let patch = McpServerUpdate {
-                url: Some(Some(url)),
-                ..McpServerUpdate::default()
-            };
-            env.server = update_mcp_server(&env.state, "s1", patch)
-                .await
-                .unwrap()
-                .unwrap();
-            env.connect().await;
-            assert_eq!(second.lock().unwrap().authorization, [None]);
+        #[tokio::test]
+        async fn a_server_moved_to_a_new_url_isnt_sent_the_old_ones_token() {
+            let mut env = signed_in().await;
+            let second = env.move_to_another_server().await;
             let secrets = read_server_secrets(&env.state, "s1").await.unwrap();
             assert_eq!(secrets.oauth, None);
+            env.connect().await;
+            assert_eq!(second.lock().unwrap().authorization, [None]);
+        }
+
+        /// As when a code exchange or refresh was waiting on the old server.
+        #[tokio::test]
+        async fn a_token_the_old_server_issues_after_the_move_isnt_sent_to_the_new_one() {
+            let mut env = signed_in().await;
+            let old = env.provider().await;
+            let (tokens, received_at) =
+                (old.tokens().unwrap(), old.credentials().tokens_received_at);
+            let second = env.move_to_another_server().await;
+            old.save_client_information("cl_1".into(), None).await;
+            old.save_tokens(tokens, received_at).await;
+            env.connect().await;
+            assert_eq!(second.lock().unwrap().authorization, [None]);
         }
 
         #[tokio::test]

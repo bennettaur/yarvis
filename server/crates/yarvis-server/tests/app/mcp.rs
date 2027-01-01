@@ -441,6 +441,47 @@ mod mcp_oauth_routes {
         // Only this server's bundle, and a delete rather than an empty one.
         assert_eq!(*recorder.0.lock().unwrap(), [(id.to_string(), None)]);
     }
+
+    /// OAuth is off here, but a sign-in from when it was on could be stored.
+    #[tokio::test]
+    async fn only_a_new_url_forgets_the_bundle() {
+        let env = env().await;
+        let recorder = Arc::new(Recorder::default());
+        env.api.state.mcp.set_oauth_writer(recorder.clone());
+        let id = env.create_plain_server().await;
+        let path = format!("/api/mcp/servers/{id}");
+        let patch = async |body: Value| {
+            let (status, _) = env.api.call("PATCH", &path, Some(body)).await;
+            assert_eq!(status, StatusCode::OK);
+        };
+        patch(json!({ "name": "renamed", "enabled": false })).await;
+        assert!(recorder.0.lock().unwrap().is_empty());
+        patch(json!({ "url": "https://other.example.com/mcp" })).await;
+        assert_eq!(*recorder.0.lock().unwrap(), [(id, None)]);
+    }
+
+    #[tokio::test]
+    async fn a_server_whose_bundle_cant_be_forgotten_keeps_its_url() {
+        struct Broken;
+        impl OAuthWriter for Broken {
+            fn save<'a>(
+                &'a self,
+                _: &'a str,
+                _: Option<Value>,
+            ) -> BoxFuture<'a, Result<(), String>> {
+                Box::pin(async { Err("locked".into()) })
+            }
+        }
+        let env = env().await;
+        env.api.state.mcp.set_oauth_writer(Arc::new(Broken));
+        let id = env.create_plain_server().await;
+        let path = format!("/api/mcp/servers/{id}");
+        let body = json!({ "url": "https://other.example.com/mcp" });
+        let (status, _) = env.api.call("PATCH", &path, Some(body)).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let (_, server) = env.api.get(&path).await;
+        assert_eq!(server["url"], "https://mcp.example.com/mcp");
+    }
 }
 
 mod mcp_oauth_callback {
@@ -1626,6 +1667,7 @@ mod oauth_secret_writes {
 
     use super::*;
 
+    const URL: &str = "https://mcp.example.com/mcp";
     const REDIRECT: &str = "http://127.0.0.1:7777/api/oauth/mcp/callback";
 
     /// One server with a header and an old token, another with its own
@@ -1656,7 +1698,9 @@ mod oauth_secret_writes {
 
     fn provider(state: &yarvis_server::AppState) -> Arc<McpOAuthProvider> {
         let writer = Arc::new(CoreOAuthWriter(Core::new(state)));
-        Arc::new(McpOAuthProvider::new("srv-a", REDIRECT, None, None, writer))
+        Arc::new(McpOAuthProvider::new(
+            "srv-a", URL, REDIRECT, None, None, writer,
+        ))
     }
 
     #[tokio::test]
