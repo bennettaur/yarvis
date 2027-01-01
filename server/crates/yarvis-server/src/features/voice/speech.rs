@@ -440,9 +440,11 @@ impl Call<'_> {
         )
         .await
         .map_err(|_| timed_out(self.what, self.timeout))?
-        .map_err(|e| match self.secrets {
-            Some(secrets) => SpeechError::from_llm(&secrets.saved_values().scrub_error(e)),
-            None => SpeechError::from_llm(&e),
+        .map_err(|e| {
+            SpeechError::from_llm(&match self.secrets {
+                Some(secrets) => secrets.saved_values().scrub_error(e),
+                None => e,
+            })
         })?;
         if !response.status().is_success() {
             return Err(

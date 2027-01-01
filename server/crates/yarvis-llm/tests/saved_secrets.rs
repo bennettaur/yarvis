@@ -119,51 +119,44 @@ async fn an_error_inside_an_open_stream_hides_the_saved_values() {
     assert_scrubbed(&error);
 }
 
-#[tokio::test]
-async fn a_refused_decision_hides_the_saved_values() {
-    for kind in [
-        CustomProviderApiKind::Ollama,
-        CustomProviderApiKind::Systemone,
-    ] {
-        let (_server, ctx) = provider(kind, Reply::with_status(401, echo())).await;
-        let error = decide::<Value>(
-            &ctx,
-            &ModelSelection {
-                provider: "custom:p".into(),
-                model: "m".into(),
-                effort: None,
-            },
-            DecisionRequest {
-                system: "sys",
-                prompt: "question",
-                schema: &json!({ "type": "object" }),
-                system_one: Some(SystemOneDecision {
-                    questions: BTreeMap::from([(
-                        "ok".to_string(),
-                        NoulQuestion {
-                            instructions: "Is it ok?".into(),
-                            criteria: None,
-                        },
-                    )]),
-                    to_answer: Box::new(|_| Value::Null),
-                }),
-                ollama_max_tokens: None,
-                max_retries: Some(0),
-                timeout: None,
-                cancel: CancellationToken::new(),
-            },
-        )
-        .await
-        .unwrap_err();
-        assert_scrubbed(&error);
-    }
+/// The error of a decision call that doesn't go through a chat model.
+async fn decision_error(kind: CustomProviderApiKind, reply: Reply) -> LlmError {
+    let (_server, ctx) = provider(kind, reply).await;
+    decide::<Value>(
+        &ctx,
+        &ModelSelection {
+            provider: "custom:p".into(),
+            model: "m".into(),
+            effort: None,
+        },
+        DecisionRequest {
+            system: "sys",
+            prompt: "question",
+            schema: &json!({ "type": "object" }),
+            system_one: Some(SystemOneDecision {
+                questions: BTreeMap::from([(
+                    "ok".to_string(),
+                    NoulQuestion {
+                        instructions: "Is it ok?".into(),
+                        criteria: None,
+                    },
+                )]),
+                to_answer: Box::new(|_| Value::Null),
+            }),
+            ollama_max_tokens: None,
+            max_retries: Some(0),
+            timeout: None,
+            cancel: CancellationToken::new(),
+        },
+    )
+    .await
+    .unwrap_err()
 }
 
-#[tokio::test]
-async fn a_refused_embedding_hides_the_saved_values() {
-    let server = FakeServer::start(vec![Reply::with_status(401, echo())]).await;
+async fn embedding_error(reply: Reply) -> LlmError {
+    let server = FakeServer::start(vec![reply]).await;
     let headers: Vec<(String, String)> = secrets().headers.into_iter().collect();
-    let error = OpenAiEmbeddings::new(
+    OpenAiEmbeddings::new(
         default_http_client(),
         &server.base,
         "m",
@@ -174,6 +167,43 @@ async fn a_refused_embedding_hides_the_saved_values() {
     .unwrap()
     .embed_many(&["text"], &CancellationToken::new())
     .await
-    .unwrap_err();
-    assert_scrubbed(&error);
+    .unwrap_err()
+}
+
+#[tokio::test]
+async fn a_refused_decision_or_embedding_hides_the_saved_values() {
+    let refusal = Reply::with_status(401, echo());
+    for error in [
+        decision_error(CustomProviderApiKind::Ollama, refusal.clone()).await,
+        decision_error(CustomProviderApiKind::Systemone, refusal.clone()).await,
+        embedding_error(refusal).await,
+    ] {
+        assert_scrubbed(&error);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_of_the_wrong_shape_hides_the_saved_values() {
+    // A gateway can answer 200 with its refusal, which is then kept whole.
+    let answer = Reply::json(echo());
+    for error in [
+        decision_error(CustomProviderApiKind::Ollama, answer.clone()).await,
+        decision_error(CustomProviderApiKind::Systemone, answer.clone()).await,
+        embedding_error(answer).await,
+    ] {
+        assert!(matches!(error, LlmError::InvalidResponse { .. }), "{error}");
+        for text in [error_detail(&error), describe_error(&error)] {
+            assert!(text.contains("refused [redacted] for"), "{text}");
+            for secret in [KEY, "acme-9931", PIN] {
+                assert!(!text.contains(secret), "{text}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_decision_error_keeps_the_content_type_it_names() {
+    let reply = Reply::text(415, "expected application/json");
+    let error = decision_error(CustomProviderApiKind::Systemone, reply).await;
+    assert_eq!(error.message(), "expected application/json");
 }

@@ -28,23 +28,21 @@ pub struct SavedValues(Vec<String>);
 impl SavedValues {
     pub fn new<'a>(values: impl IntoIterator<Item = &'a str>) -> Self {
         let mut all = Vec::new();
-        for value in values {
-            let value = value.trim();
+        for saved in values {
+            let saved = saved.trim();
             // A gateway can name the credential without its scheme.
-            let credential = value
-                .split_once(' ')
-                .filter(|(scheme, _)| {
-                    ["bearer", "basic"]
-                        .iter()
-                        .any(|known| scheme.eq_ignore_ascii_case(known))
-                })
-                .map(|(_, credential)| credential.trim());
-            for value in [Some(value), credential].into_iter().flatten() {
-                // An error body is often JSON, where quotes and backslashes
-                // are escaped.
-                let escaped = serde_json::Value::from(value).to_string();
-                all.push(escaped[1..escaped.len() - 1].to_string());
+            let credential = match saved.split_once(' ') {
+                Some((scheme, rest))
+                    if scheme.eq_ignore_ascii_case("bearer")
+                        || scheme.eq_ignore_ascii_case("basic") =>
+                {
+                    Some(rest.trim())
+                }
+                _ => None,
+            };
+            for value in std::iter::once(saved).chain(credential) {
                 all.push(value.to_string());
+                all.extend(json_escaped(value));
             }
         }
         all.retain(|value| !value.is_empty());
@@ -58,9 +56,7 @@ impl SavedValues {
     /// Replaces the saved values in `text`.
     pub fn scrub(&self, text: &str) -> String {
         self.0.iter().fold(text.to_string(), |out, value| {
-            if !out.contains(value.as_str()) {
-                out
-            } else if value.chars().count() >= MIN_CHARS_TO_MATCH_ANYWHERE {
+            if value.chars().count() >= MIN_CHARS_TO_MATCH_ANYWHERE {
                 out.replace(value.as_str(), REPLACEMENT)
             } else {
                 replace_standing_alone(&out, value)
@@ -101,6 +97,32 @@ impl SavedValues {
     }
 }
 
+/// How `value` can look inside a JSON error body, which is kept as received.
+/// Encoders differ in what they escape by default.
+fn json_escaped(value: &str) -> [String; 4] {
+    let quoted = serde_json::Value::from(value).to_string();
+    // Without the quotes around the string.
+    let plain = &quoted[1..quoted.len() - 1];
+    [
+        plain.to_string(),
+        // PHP
+        plain.replace('/', r"\/"),
+        // Go
+        plain
+            .replace('&', r"\u0026")
+            .replace('<', r"\u003c")
+            .replace('>', r"\u003e"),
+        // .NET
+        plain
+            .replace(r#"\""#, r"\u0022")
+            .replace('&', r"\u0026")
+            .replace('\'', r"\u0027")
+            .replace('+', r"\u002B")
+            .replace('<', r"\u003C")
+            .replace('>', r"\u003E"),
+    ]
+}
+
 /// Replaces `value` where no letter, digit or underscore touches it.
 fn replace_standing_alone(text: &str, value: &str) -> String {
     let in_word = |c: char| c.is_alphanumeric() || c == '_';
@@ -108,7 +130,12 @@ fn replace_standing_alone(text: &str, value: &str) -> String {
     let mut copied = 0;
     for (start, _) in text.match_indices(value) {
         let end = start + value.len();
-        if text[..start].ends_with(in_word) || text[end..].starts_with(in_word) {
+        let before = &text[..start];
+        // In a JSON body, the letter before the value can be a line break's.
+        let after_escape = [r"\n", r"\r", r"\t"]
+            .iter()
+            .any(|escape| before.ends_with(escape));
+        if (before.ends_with(in_word) && !after_escape) || text[end..].starts_with(in_word) {
             continue;
         }
         out.push_str(&text[copied..start]);
@@ -212,10 +239,37 @@ mod tests {
     }
 
     #[test]
-    fn replaces_a_value_escaped_in_json() {
+    fn replaces_a_value_however_its_json_escapes_it() {
+        let value = r#"{"k":"plum/a+b&c<d>'e"}"#;
+        for body in [
+            // serde
+            r#"{\"k\":\"plum/a+b&c<d>'e\"}"#,
+            // PHP
+            r#"{\"k\":\"plum\/a+b&c<d>'e\"}"#,
+            // Go
+            r#"{\"k\":\"plum/a+b\u0026c\u003cd\u003e'e\"}"#,
+            // .NET
+            r#"{\u0022k\u0022:\u0022plum/a\u002Bb\u0026c\u003Cd\u003E\u0027e\u0022}"#,
+        ] {
+            assert_eq!(scrub(&[value], &format!("got {body}.")), "got [redacted].");
+        }
+    }
+
+    #[test]
+    fn replaces_a_short_value_after_an_escaped_line_break() {
+        for escape in [r"\n", r"\r", r"\t"] {
+            assert_eq!(
+                scrub(&["x7q"], &format!("pin:{escape}x7q")),
+                format!("pin:{escape}[redacted]")
+            );
+        }
+    }
+
+    #[test]
+    fn matches_inside_a_word_from_six_characters() {
         assert_eq!(
-            scrub(&[r#"{"k":"plum"}"#], r#"{"got":"{\"k\":\"plum\"}"}"#),
-            r#"{"got":"[redacted]"}"#
+            scrub(&["abcde", "uvwxyz"], "1abcde1 1uvwxyz1"),
+            "1abcde1 1[redacted]1"
         );
     }
 

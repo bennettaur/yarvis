@@ -1854,6 +1854,22 @@ mod speech {
     }
 
     #[tokio::test]
+    async fn keeps_a_saved_header_value_out_of_a_refused_redirect() {
+        let (base, _) = serve(|_, _| redirect("http://[plum-otter")).await;
+        let mut secrets = yarvis_llm::registry::CustomProviderSecrets::default();
+        secrets
+            .headers
+            .insert("X-Gateway".into(), "plum-otter".into());
+        let error = OpenAiCompatibleSpeech::new(&base, secrets, true)
+            .transcribe(transcribe_input("whisper-1"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("invalid redirect location"), "{error}");
+        assert!(!error.contains("plum-otter"), "{error}");
+    }
+
+    #[tokio::test]
     async fn refuses_a_redirect_to_another_host_before_following_it() {
         let (base, log) = serve(|_, _| redirect("http://169.254.169.254/latest/meta-data/")).await;
         let error = openai(&base)

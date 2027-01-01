@@ -463,6 +463,11 @@ Each saved provider has two tests, run with its saved URL and credentials:
   has the model enabled, while the button goes by the tags in the provider
   form.
 
+An error from a custom provider shows `[redacted]` in place of its saved API key
+and header values. A value shorter than 6 characters is only replaced where it
+stands alone, so an error can read oddly when a header is set to a common word
+or number.
+
 ### Effort level
 
 A model tagged `reasoning` gets an effort picker beside its model picker: on

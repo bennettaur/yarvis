@@ -447,6 +447,10 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   per-start token that never leaves the server. A
   saved voice's clip is sent as a file path only to a provider on loopback;
   anywhere else gets the audio, since the path names the user's home folder.
+- A custom provider's errors leave the client that sent its credentials with the
+  saved key and header values replaced (`yarvis-llm`'s `scrub.rs`), since
+  `redact_secrets` only knows common shapes. `resolve_model` covers chat models.
+  A client that sends those credentials any other way scrubs its own errors.
 - Outbound calls to a URL the server doesn't fully trust — speech providers,
   Ollama decision calls, web search, URL ingest, `read_web_page` — go through `yarvis-llm`,
   never a bare HTTP client. Both paths re-run the SSRF guard on every redirect

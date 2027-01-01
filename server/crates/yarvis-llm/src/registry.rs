@@ -367,7 +367,9 @@ pub struct DirectTarget {
 }
 
 impl DirectTarget {
-    /// The header values to keep out of an error. The content type is ours.
+    /// The header values to keep out of an error. The key is among them only as
+    /// `Bearer <key>`, which [`SavedValues::new`] also matches without its
+    /// scheme. The content type is ours.
     pub(crate) fn saved_values(&self) -> SavedValues {
         SavedValues::new(
             self.headers
