@@ -468,6 +468,12 @@ public struct PrDiffCommit: Sendable, Equatable {
         return shown != head
     }
 
+    /// Whether the PR has commits newer than the diff, whose commit is known.
+    public func hasNewCommits(shown: String?) -> Bool {
+        guard let head else { return false }
+        return differs(from: shown) || (pushed != nil && pushed != head)
+    }
+
     /// Why a review or comment can't be sent: there is no commit to put it on.
     public var reviewRefusal: String? {
         if head != nil { return nil }
@@ -490,12 +496,12 @@ public struct PrDiffCommit: Sendable, Equatable {
             return hasDiff ? "The diff's commit isn't known, most likely because of a push while it was loading. "
                 + "Reload it to approve or comment." : nil
         }
-        guard differs(from: shown) || (pushed != nil && pushed != head) else { return nil }
+        guard hasNewCommits(shown: shown) else { return nil }
         let sha = head.prefix(7)
         // An Azure vote names no commit.
         let text = provider == .azure
-            ? "New commits were pushed. The diff stays at \(sha) until you load them, but your vote covers the "
-                + "whole PR, new commits included."
+            ? "New commits were pushed. The diff stays at \(sha) until you load them. An Azure DevOps "
+                + "vote covers the whole PR, so load them before you approve."
             : "New commits were pushed. The diff, and anything you approve or merge, stays at \(sha) until you "
                 + "load them."
         return differs(from: shown)

@@ -46,12 +46,12 @@ afterEach(() => {
   changed = 0;
 });
 
-async function mount(readOnly = false, over: Partial<PrDetail> = {}) {
+async function mount(readOnly = false, over: Partial<PrDetail> = {}, row = pr) {
   primeCache(prDetailKey(ref), detail(over));
   const mounted = await mountForInteraction(
     createElement(ReviewPrBar, {
       workspaceId: "ws",
-      pr,
+      pr: row,
       color: prColor(0),
       readOnly,
       openTab: (kind) => opened.push(kind),
@@ -237,6 +237,16 @@ describe("ReviewPrBar", () => {
     button(mounted.host, "Mark reviewed here")?.click();
     await waitFor(() => mounted.host.textContent?.includes("Marked reviewed at") ?? false, "done");
     expect(marked).toEqual(["pr1"]);
+  });
+
+  it("says in the approval form that the PR has commits this checkout doesn't", async () => {
+    const row = { ...pr, headSha: "a".repeat(40) };
+    const host = await mount(false, { headSha: "b".repeat(40) }, row);
+    button(host, "Approve")?.click();
+    await waitFor(
+      () => host.textContent?.includes("Your approval goes on aaaaaaa only") ?? false,
+      "the notice",
+    );
   });
 
   it("refuses a review while the PR is still being cloned", async () => {

@@ -109,6 +109,7 @@ final class PrsDetailModel: PrProviderSource {
     var newCommitsText: String? {
         diffCommit.newCommitsText(shown: detail.value?.headSha, provider: ref.prProvider)
     }
+    var hasNewerCommits: Bool { diffCommit.hasNewCommits(shown: detail.value?.headSha) }
     var loadLatestLabel: String? { diffCommit.loadLabel }
     /// Whether the checks and reviews on screen are for newer commits than the diff.
     var detailIsNewer: Bool { diffCommit.differs(from: detail.value?.headSha) }

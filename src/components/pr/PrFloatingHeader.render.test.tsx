@@ -557,3 +557,56 @@ describe("PrFloatingHeader signed approval", () => {
     unmount();
   });
 });
+
+describe("PrFloatingHeader approval commit", () => {
+  const OLD = "a".repeat(40);
+  const NEW = "b".repeat(40);
+
+  const header = (diffHeadSha: string, newCommits = false, pr = summary()) =>
+    createElement(PrFloatingHeader, {
+      pr,
+      detail: detail({ viewerReview: "pending" }),
+      diffHeadSha,
+      newCommits,
+      onBack: () => {},
+      starred: false,
+      onToggleStar: async () => {},
+    });
+
+  const open = async () => {
+    const mounted = await mountForInteraction(header(OLD));
+    const approve = () =>
+      [...mounted.host.querySelectorAll("button")].filter((b) => b.textContent === "Approve");
+    await act(async () => approve()[0]?.click());
+    return { ...mounted, approve };
+  };
+
+  it("approves the commit the form was opened at and says the PR moved on", async () => {
+    const sent: (string | null | undefined)[] = [];
+    stubPrApi({
+      applyReviewAction: async (_ref, _action, _body, at) => {
+        sent.push(at?.headSha);
+      },
+    });
+    const { host, approve, rerender, unmount } = await open();
+    expect(host.textContent).not.toContain("Your approval goes on");
+    await act(async () => rerender(header(OLD, true)));
+    expect(host.textContent).toContain("Your approval goes on aaaaaaa only");
+    await act(async () => rerender(header(NEW)));
+    expect(host.textContent).toContain("Your approval goes on aaaaaaa only");
+    await act(async () => approve()[1]?.click());
+    await waitFor(() => sent.length === 1, "the approval");
+    expect(sent).toEqual([OLD]);
+    unmount();
+    resetPrApi();
+  });
+
+  it("closes the form when another PR of the stack is shown", async () => {
+    const { host, rerender, unmount } = await open();
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    const other = summary({ ref: { provider: "github", owner: "octo", repo: "repo", number: 2 } });
+    await act(async () => rerender(header(NEW, false, other)));
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    unmount();
+  });
+});

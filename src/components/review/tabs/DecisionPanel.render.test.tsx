@@ -129,6 +129,7 @@ async function mount(
     items?: ChecklistItem[];
     evidence?: EvidenceItem[];
     seen?: SeenCommits;
+    newCommits?: boolean;
     reportSeen?: SeenCommits;
     currentSections?: string[];
     failRecording?: boolean;
@@ -140,6 +141,7 @@ async function mount(
       prRef,
       seen: at,
       reportSeen: reportAt,
+      newCommits: over.newCommits ?? false,
       page: pageOf(over.report ?? report, {
         evidence: over.evidence ?? green,
         items: over.items ?? ranAll,
@@ -224,6 +226,38 @@ describe("DecisionPanel", () => {
       ["comment", read],
       ["verdict", seen.headSha],
     ]);
+  });
+
+  it("approves the commit its form was opened at after the page moves on", async () => {
+    const sent: (string | null | undefined)[] = [];
+    stubPrApi({
+      applyReviewAction: async (_ref, _action, _body, at) => {
+        sent.push(at?.headSha);
+      },
+    });
+    const newer = { headSha: "b".repeat(40) };
+    const { host, moveTo } = await mount();
+    button(host, "Approve").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Submit approval"), "the form");
+    expect(textOf(host.innerHTML)).not.toContain("Your approval goes on");
+    moveTo(newer);
+    const notice = `Your approval goes on ${seen.headSha?.slice(0, 7)} only`;
+    await waitFor(() => textOf(host.innerHTML).includes(notice), "the notice");
+    button(host, "Submit approval").click();
+    await waitFor(() => sent.length === 1, "the approval");
+    // Opening the form again is how the newer commit gets approved.
+    await waitFor(() => textOf(host.innerHTML).includes("Approved."), "the form to close");
+    button(host, "Approve").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Submit approval"), "the form again");
+    button(host, "Submit approval").click();
+    await waitFor(() => sent.length === 2, "the second approval");
+    expect(sent).toEqual([seen.headSha, newer.headSha]);
+  });
+
+  it("says so when the provider has commits this checkout doesn't", async () => {
+    const { host } = await mount({ newCommits: true });
+    button(host, "Approve").click();
+    await waitFor(() => textOf(host.innerHTML).includes("Your approval goes on"), "the notice");
   });
 
   const kept = () => recorded.map((r) => [r.runId, r.kind, r.item.title, r.action]);
@@ -475,6 +509,7 @@ describe("DecisionPanel", () => {
       createElement(DecisionPanel, {
         prRef,
         seen,
+        newCommits: false,
         reportSeen: seen,
         page: pageOf(r),
         report: r,

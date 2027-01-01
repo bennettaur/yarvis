@@ -165,10 +165,15 @@ commits are loaded. A line under the header says new commits were
 pushed; **Load new commits** brings in the diff, checks and viewed files. If the
 checks on screen are already for the new commits, that line says so. If a
 force-push removed the commit you are reading, GitHub refuses the review and
-Yarvis asks you to reload. An Azure DevOps vote covers the whole PR, new commits
-included, and the line says that instead. An approval on GitHub names the commit
-you read, but it still counts toward merging after a later push, unless the
-branch's rules dismiss stale approvals.
+Yarvis asks you to reload.
+
+An approval goes on the commit that was on screen when you opened the approval
+box, even if newer ones load behind it. If the PR has moved on, the box says so:
+approve the older commit, or load and read the new ones, then close the box and
+open it again. An approval on GitHub still counts toward merging after a later
+push, unless the branch's rules dismiss stale approvals. An Azure DevOps vote
+covers the whole PR, so Yarvis refuses to approve there until you have loaded the
+new commits. For a PR from a fork it can miss a push from the last few moments.
 
 A comment goes on the commit its lines were picked at. **Load new commits** asks
 you to finish a comment you are writing first.

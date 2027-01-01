@@ -215,15 +215,18 @@ struct ReviewPrActionsRow: View {
         case .requestChanges: ("What needs to change?", "Submit")
         case .close: ("Optional comment explaining why…", "Close pull request")
         }
-        return HStack(alignment: .top) {
-            TextField(placeholder, text: $bar.promptBody, axis: .vertical)
-                .textFieldStyle(.roundedBorder)
-                .lineLimit(2...6)
-            Button(confirm) { bar.submitPrompt() }
-                .disabled(bar.busy || (required && bar.promptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
-            Button("Cancel") {
-                bar.prompt = nil
-                bar.promptBody = ""
+        return VStack(alignment: .leading, spacing: 4) {
+            if let notice = bar.approvalNotice { Text(notice).font(.caption).foregroundStyle(.orange) }
+            HStack(alignment: .top) {
+                TextField(placeholder, text: $bar.promptBody, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(2...6)
+                Button(confirm) { bar.submitPrompt() }
+                    .disabled(bar.busy || (required && bar.promptBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                Button("Cancel") {
+                    bar.prompt = nil
+                    bar.promptBody = ""
+                }
             }
         }
         .controlSize(.small)

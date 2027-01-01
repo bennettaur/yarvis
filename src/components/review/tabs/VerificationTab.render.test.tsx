@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { createElement } from "react";
 import { onOpenWorkspace } from "../../../lib/nav";
+import { prDetailKey } from "../../../lib/pr/cache";
 import { type RunChoice, VERIFICATION_SETTINGS_KEY } from "../../../lib/pr/models";
 import type { NewComment, SeenCommits } from "../../../lib/pr/types";
 import { cachedFetch, invalidate, invalidatePrefix, primeCache } from "../../../lib/resourceCache";
@@ -768,6 +769,17 @@ describe("VerificationTab", () => {
     expect(savedFeedback.map((f) => [f.runId, f.section, f.action])).toEqual([
       [withDisproved().items.find((i) => i.section === "tests")?.result?.id, "tests", "posted-pr"],
     ]);
+  });
+
+  it("says in the approval form that the PR has commits this checkout doesn't", async () => {
+    invalidate("");
+    primeCache(prDetailKey(ctx.prRef), { headSha: "f".repeat(40) });
+    const host = await mount(withDisproved());
+    button(host, "Approve")?.click();
+    await waitFor(
+      () => host.textContent?.includes("The PR has commits other than") ?? false,
+      "the notice",
+    );
   });
 
   it("leaves a finding already posted from the diff out of Request changes", async () => {

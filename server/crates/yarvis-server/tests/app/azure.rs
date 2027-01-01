@@ -30,11 +30,17 @@ pub(crate) struct Call {
 pub(crate) struct FakeAzure {
     calls: Mutex<Vec<Call>>,
     status: Mutex<u16>,
+    body: Mutex<Option<Value>>,
 }
 
 impl FakeAzure {
     pub(crate) fn answer(&self, status: u16) {
         *self.status.lock().unwrap() = status;
+    }
+
+    /// The body every later call gets, `{}` until this is set.
+    pub(crate) fn answer_with(&self, body: Value) {
+        *self.body.lock().unwrap() = Some(body);
     }
 
     pub(crate) fn calls(&self) -> Vec<Call> {
@@ -54,10 +60,11 @@ impl Transport for FakeAzure {
                 .unwrap_or(Value::Null),
         });
         let status = *self.status.lock().unwrap();
+        let body = self.body.lock().unwrap().clone().unwrap_or(json!({}));
         Box::pin(async move {
             Ok(Response {
                 status,
-                body: b"{}".to_vec(),
+                body: body.to_string().into_bytes(),
             })
         })
     }
@@ -291,6 +298,64 @@ async fn rejects_vote_minus_10_with_a_whitespace_only_body_with_400() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+/// An Azure whose PR 1 was last pushed to at `head`.
+fn pr_at(fake: &FakeAzure, head: &str) {
+    fake.answer_with(json!({
+        "authenticatedUser": { "id": "user-1" },
+        "sourceRefName": "refs/heads/fix",
+        "status": "active",
+        "value": [{ "name": "refs/heads/fix", "objectId": head }],
+    }));
+}
+
+fn votes_cast(fake: &FakeAzure) -> usize {
+    fake.calls().iter().filter(|c| c.method == "PUT").count()
+}
+
+#[tokio::test]
+async fn approves_only_while_the_pr_is_at_the_commit_the_client_showed() {
+    let (api, fake, _dir) = configured().await;
+    let (read, pushed) = ("a".repeat(40), "b".repeat(40));
+    for vote in [10, 5] {
+        pr_at(&fake, &pushed);
+        let before = votes_cast(&fake);
+        let body = json!({ "vote": vote, "headSha": read });
+        let (status, refused) = api
+            .call("POST", &format!("{PR}/vote"), Some(body.clone()))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("New commits"));
+        assert_eq!(votes_cast(&fake), before);
+
+        pr_at(&fake, &read);
+        let (status, _) = api.call("POST", &format!("{PR}/vote"), Some(body)).await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(votes_cast(&fake), before + 1);
+    }
+}
+
+#[tokio::test]
+async fn refuses_an_approving_vote_that_names_no_commit() {
+    let (api, fake, _dir) = configured().await;
+    pr_at(&fake, &"a".repeat(40));
+    let (status, body) = api
+        .call("POST", &format!("{PR}/vote"), Some(json!({ "vote": 10 })))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("headSha"));
+    assert_eq!(votes_cast(&fake), 0);
+}
+
+#[tokio::test]
+async fn still_rejects_a_pr_that_was_pushed_to() {
+    let (api, fake, _dir) = configured().await;
+    pr_at(&fake, &"b".repeat(40));
+    let body = json!({ "vote": -10, "body": "no", "headSha": "a".repeat(40) });
+    let (status, _) = api.call("POST", &format!("{PR}/vote"), Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(votes_cast(&fake), 1);
 }
 
 // --- azure comment thread routes ---

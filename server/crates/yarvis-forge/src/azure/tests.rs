@@ -1384,6 +1384,23 @@ async fn refuses_the_head_of_a_forks_pr_and_of_one_azure_hasnt_worked_out() {
 }
 
 #[tokio::test]
+async fn reads_the_pushed_head_from_the_branch_and_a_forks_from_the_pr() {
+    let mut fork = raw_pr("active");
+    fork["forkSource"] = json!({ "repository": { "name": "web-fork" } });
+    for (pr, expected) in [(raw_pr("active"), PUSHED), (fork, SHA)] {
+        let fake = routes(vec![
+            containing(
+                "/refs?filter=",
+                json!({ "value": [{ "name": "refs/heads/refunds", "objectId": PUSHED }] }),
+            ),
+            any(pr),
+        ]);
+        let head = client(fake).pushed_head(&pr_41()).await.unwrap();
+        assert_eq!(head.as_deref(), Some(expected));
+    }
+}
+
+#[tokio::test]
 async fn reads_whether_a_repo_is_private() {
     for (visibility, private) in [
         (json!("private"), Some(true)),

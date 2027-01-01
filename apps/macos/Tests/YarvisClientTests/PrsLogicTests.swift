@@ -233,8 +233,10 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
     @Test func anAzureVoteIsSaidToCoverTheNewCommits() {
         let text = diff(at: "old").newCommitsText(shown: "new", provider: .azure)
         #expect(text?.contains("diff stays at old") == true)
-        #expect(text?.contains("your vote covers the whole PR") == true)
+        #expect(text?.contains("vote covers the whole PR, so load them") == true)
         #expect(text?.contains("anything you approve") == false)
+        #expect(diff(at: "old").hasNewCommits(shown: "new"))
+        #expect(!diff(at: "old").hasNewCommits(shown: "old"))
     }
 
     @Test func aDiffWithNoCommitCantBeReviewed() {

@@ -20,7 +20,14 @@ final class ReviewPrBarModel {
     enum Prompt: Equatable { case approve, requestChanges, close }
 
     /// The open comment prompt, if any.
-    var prompt: Prompt?
+    var prompt: Prompt? {
+        didSet {
+            guard prompt != oldValue else { return }
+            approval = prompt == .approve ? source.map { ApprovalForm(ref: $0.ref, opened: $0.seen) } : nil
+        }
+    }
+    /// What the open approval prompt approves.
+    private var approval: ApprovalForm?
     var promptBody = ""
     /// A review, merge or ready action is running; the others wait for it.
     private(set) var busy = false
@@ -91,6 +98,12 @@ final class ReviewPrBarModel {
 
     // MARK: Review and merge
 
+    /// Said in the approval prompt once the PR has moved on from the commit it was opened at.
+    var approvalNotice: String? {
+        guard let pr = source else { return nil }
+        return approval?.notice(shown: pr.seen.headSha, newCommits: pr.hasNewerCommits)
+    }
+
     var approved: Bool { justApproved || source?.detail.value?.viewerReview == .approved }
 
     /// Runs one provider write, then reads back what it changed.
@@ -129,8 +142,9 @@ final class ReviewPrBarModel {
         let body = promptBody.trimmingCharacters(in: .whitespacesAndNewlines)
         switch prompt {
         case .approve:
-            run({ client, ref, seen in
-                try await client.applyReviewAction(ref, .approve, body: body.isEmpty ? nil : body, seen: seen)
+            guard let approval else { return }
+            run({ client, _, _ in
+                try await approval.send(client, body: body.isEmpty ? nil : body)
             }, afterReview: true, onSuccess: { self.justApproved = true })
         case .requestChanges:
             guard !body.isEmpty else { return }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { cancelAgentRun } from "../../../lib/agentRuns";
 import { postPrComment } from "../../../lib/pr/api";
-import { prDetailKey } from "../../../lib/pr/cache";
+import { prDetailKey, usePrDetail, usePrStatus } from "../../../lib/pr/cache";
 import { askAboutLines } from "../../../lib/pr/insights";
 import {
   type RunChoice,
@@ -51,6 +51,7 @@ import type { WorkspaceForPr } from "../../../lib/workspaces";
 import { Loader } from "../../ai-elements/loader";
 import CopyButton from "../../CopyButton";
 import LoadingIndicator from "../../LoadingIndicator";
+import { hasNewCommits } from "../NewCommitsBanner";
 import { useLinkedWorkspace } from "../useLinkedWorkspace";
 import ClaimProofPanel, { unprovenTests } from "./ClaimProofPanel";
 import DecisionChecks from "./DecisionChecks";
@@ -653,6 +654,9 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
   const size = checklist.data?.size ?? null;
   const viewed = useReviewViewed(ctx.prRef);
   const linked = useLinkedWorkspace(ctx.prRef);
+  // The PR bar above keeps both of these read.
+  const { data: prStatus } = usePrStatus(ctx.prRef);
+  const { data: prDetail } = usePrDetail(ctx.prRef);
   // The commits the report's line numbers count in. After a refresh the old
   // report stays on screen until the new one is read.
   const reportSeen = useMemo(
@@ -1097,6 +1101,7 @@ export default function VerificationTab({ ctx }: { ctx: TabContext }) {
         <DecisionPanel
           prRef={ctx.prRef}
           seen={{ headSha: ctx.pr.headSha, mergeBaseSha: ctx.pr.mergeBaseSha }}
+          newCommits={hasNewCommits(pr, prStatus?.headSha ?? prDetail?.headSha)}
           reportSeen={reportSeen}
           page={page}
           report={report}

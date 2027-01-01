@@ -456,6 +456,28 @@ struct VoteBody {
     seen: SeenCommits,
 }
 
+/// Refuses an approving vote unless the PR is still at the commit the user
+/// reviewed. An Azure vote names no commit and covers the whole PR, so it can't
+/// be kept to an older one. A push between this check and the vote still gets in.
+async fn check_reviewed_head(
+    az: &AzureDevOpsClient,
+    r: &AzureRef,
+    seen: &SeenCommits,
+) -> Result<(), Failure> {
+    let Some(reviewed) = seen.head_sha.as_deref() else {
+        return Err(
+            ApiError::bad_request("an approval needs headSha, the commit you reviewed").into(),
+        );
+    };
+    if az.pushed_head(r).await?.as_deref() != Some(reviewed) {
+        return Err(ApiError::conflict(
+            "New commits were pushed since the commit you reviewed, and an Azure DevOps vote covers the whole PR. Load and read them, then approve.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Casts a vote (10 approves, -10 rejects). An optional `body` is posted as a
 /// PR-level comment thread so the user's note isn't dropped.
 async fn vote(
@@ -481,6 +503,9 @@ async fn vote(
             return Err(ApiError::bad_request("rejecting requires a body").into());
         }
         let db = db(&state)?;
+        if vote.vote > 0 {
+            check_reviewed_head(&az, &r, &vote.seen).await?;
+        }
         az.submit_vote(&r, vote.vote, vote.body.as_deref()).await?;
         // Resetting a vote to "no vote" isn't a review of anything.
         if vote.vote != 0 {
