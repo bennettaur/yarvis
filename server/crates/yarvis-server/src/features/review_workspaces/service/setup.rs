@@ -1,7 +1,9 @@
 //! Setup consent: what the prompt shows, and running the script on a yes.
 
 use std::path::PathBuf;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::Serialize;
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -200,12 +202,28 @@ pub async fn answer_review_setup(
     Ok(row)
 }
 
-/// A line this long is sent on without its end: the PR's code decides what is
-/// printed, and could otherwise fill memory with one endless line.
-const MAX_PENDING_LINE: usize = 64 * 1024;
+/// A line longer than this is left out: the PR's code decides what is printed,
+/// and could otherwise fill memory with one endless line. Cutting it instead
+/// could part a secret from the name that gives it away.
+const MAX_LINE: usize = 64 * 1024;
 
-/// How much of an endless line is held back so as not to cut a secret in two.
-const MAX_HELD_WORD: usize = 4 * 1024;
+/// Terminal escape sequences and the other control characters but tab. A colour
+/// code right before a token hides it from the redaction, no client renders
+/// them, and Postgres refuses a NUL.
+static CONTROL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-_])?|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]",
+    )
+    .expect("valid regex")
+});
+
+/// A line one of the script's outputs hasn't finished yet.
+#[derive(Default)]
+struct PendingLine {
+    text: String,
+    /// It got too long, so the rest of it is left out too.
+    too_long: bool,
+}
 
 /// The script's output on its way to the progress stream and the row, which
 /// keeps its tail. It is redacted a line at a time, since a secret can arrive
@@ -215,8 +233,8 @@ struct SetupOutput<'a> {
     redactor: LineRedactor,
     /// The unfinished lines. One each, since the other output can interrupt a
     /// line halfway through a secret.
-    stdout: String,
-    stderr: String,
+    stdout: PendingLine,
+    stderr: PendingLine,
     tail: String,
 }
 
@@ -225,13 +243,13 @@ impl<'a> SetupOutput<'a> {
         Self {
             run,
             redactor: LineRedactor::default(),
-            stdout: String::new(),
-            stderr: String::new(),
+            stdout: PendingLine::default(),
+            stderr: PendingLine::default(),
             tail: String::new(),
         }
     }
 
-    fn pending(&mut self, source: OutputSource) -> &mut String {
+    fn pending(&mut self, source: OutputSource) -> &mut PendingLine {
         match source {
             OutputSource::Stdout => &mut self.stdout,
             OutputSource::Stderr => &mut self.stderr,
@@ -239,41 +257,40 @@ impl<'a> SetupOutput<'a> {
     }
 
     fn push(&mut self, source: OutputSource, text: &str) {
+        const LINE_ENDS: [char; 2] = ['\n', '\r'];
         let pending = self.pending(source);
-        // Postgres refuses a NUL, which would leave the run marked running.
-        // It goes before the redaction, which it would hide a secret from.
-        pending.push_str(&text.replace('\0', ""));
+        pending.text.push_str(text);
         // A carriage return ends a line too, or a progress bar would show
         // only once it is done.
-        if let Some(end) = pending.rfind(['\n', '\r']) {
-            let rest = pending.split_off(end + 1);
-            let lines = std::mem::replace(pending, rest);
+        if let Some(end) = pending.text.rfind(LINE_ENDS) {
+            let rest = pending.text.split_off(end + 1);
+            let mut lines = std::mem::replace(&mut pending.text, rest);
+            if std::mem::take(&mut pending.too_long) {
+                let end = lines.find(LINE_ENDS).map_or(lines.len(), |at| at + 1);
+                lines.drain(..end);
+            }
             self.send_redacted(&lines);
         }
         let pending = self.pending(source);
-        if pending.len() >= MAX_PENDING_LINE {
-            let cut = pending
-                .char_indices()
-                .rfind(|(_, c)| !c.is_alphanumeric() && !"_-.+/=".contains(*c))
-                .map(|(at, c)| at + c.len_utf8())
-                .filter(|cut| pending.len() - cut <= MAX_HELD_WORD)
-                .unwrap_or(pending.len());
-            let rest = pending.split_off(cut);
-            let line = std::mem::replace(pending, rest);
-            self.send_redacted(&line);
+        if pending.text.len() > MAX_LINE {
+            pending.text.clear();
+            if !std::mem::replace(&mut pending.too_long, true) {
+                self.send("[left out a line of over 64 KB]\n".to_string());
+            }
         }
     }
 
     fn send_redacted(&mut self, lines: &str) {
         let mut redacted = String::with_capacity(lines.len());
         for line in lines.split_inclusive(['\n', '\r']) {
-            let body = line.trim_end_matches(['\n', '\r']);
+            let end = line.trim_end_matches(['\n', '\r']).len();
+            let body = CONTROL.replace_all(&line[..end], "");
             // The redactor counts the lines of a private key, and the second
             // half of a CRLF isn't one.
             if !body.is_empty() {
-                redacted.push_str(&self.redactor.redact(body));
+                redacted.push_str(&self.redactor.redact(&body));
             }
-            redacted.push_str(&line[body.len()..]);
+            redacted.push_str(&line[end..]);
         }
         self.send(redacted);
     }
@@ -290,13 +307,16 @@ impl<'a> SetupOutput<'a> {
     fn flush(&mut self) {
         for source in [OutputSource::Stdout, OutputSource::Stderr] {
             let line = std::mem::take(self.pending(source));
-            if !line.is_empty() {
-                self.send_redacted(&line);
+            if !line.too_long {
+                self.send_redacted(&line.text);
             }
         }
     }
 
     fn send(&mut self, text: String) {
+        if text.is_empty() {
+            return;
+        }
         self.tail.push_str(&text);
         keep_tail(&mut self.tail, SETUP_LOG_CAP);
         self.run.emit(ReviewProgressEvent::Log { text });
@@ -432,14 +452,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sends_an_endless_line_on_and_keeps_only_the_end_of_the_output() {
+    async fn leaves_out_an_endless_line_and_keeps_what_follows() {
         let log = kept(|output| {
-            output.push(Stdout, &"é ".repeat(MAX_PENDING_LINE));
-            assert!(output.stdout.is_empty());
-            output.push(Stdout, "end");
+            output.push(Stdout, "before\n");
+            for _ in 0..40 {
+                output.push(Stdout, &"é ".repeat(4 * 1024));
+            }
+            output.push(Stdout, "end of it\nafter\n");
         });
+        assert_eq!(log, "before\n[left out a line of over 64 KB]\nafter\n");
+    }
+
+    #[tokio::test]
+    async fn keeps_only_the_end_of_a_long_output() {
+        let log = kept(|output| output.push(Stdout, &"line\n".repeat(10_000)));
         assert!(log.len() <= SETUP_LOG_CAP, "{}", log.len());
-        assert!(log.ends_with("é end"));
+        assert!(log.ends_with("line\nline\n"));
     }
 
     #[tokio::test]
@@ -455,18 +483,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redacts_a_token_with_nuls_or_across_the_cut_in_an_endless_line() {
+    async fn redacts_a_token_with_control_characters_around_or_in_it() {
         let spaced: String = TOKEN.chars().flat_map(|c| [c, '\0']).collect();
-        let (start, end) = TOKEN.split_at(12);
         let log = kept(|output| {
             output.push(Stdout, &format!("{spaced}\n"));
-            output.push(
-                Stdout,
-                &format!("{}{start}", "x ".repeat(MAX_PENDING_LINE / 2)),
-            );
-            output.push(Stdout, &format!("{end}\n"));
+            output.push(Stdout, &format!("using \x1b[1;32m{TOKEN}\x1b[0m\n"));
+            output.push(Stdout, &format!("\x1b]0;title\x07{TOKEN}\tdone\n"));
         });
-        assert!(!log.contains(end), "{}", &log[log.len() - 200..]);
+        assert!(!log.contains(&TOKEN[4..]), "{log}");
+        assert!(!log.contains(['\0', '\x1b', '\x07']), "{log}");
+        assert!(log.ends_with("\tdone\n"), "{log}");
     }
 
     #[tokio::test]

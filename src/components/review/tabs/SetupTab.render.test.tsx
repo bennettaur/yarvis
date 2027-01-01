@@ -147,7 +147,7 @@ describe("SetupTab", () => {
       () => host.querySelector("pre")?.textContent?.endsWith("last") === true,
       "the end",
     );
-    expect(host.querySelector("pre")?.textContent).toHaveLength(256 * 1024);
+    expect(host.querySelector("pre")?.textContent).toHaveLength(64 * 1024);
   });
 
   it("names no commit once a rerun was declined", async () => {

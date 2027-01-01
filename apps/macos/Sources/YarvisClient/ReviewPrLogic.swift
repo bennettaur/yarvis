@@ -514,7 +514,7 @@ public func setupStatusText(_ pr: ReviewWorkspacePr) -> String? {
 /// behind, or a run started over keeps the PR "running".
 public struct LiveSetupOutput: Sendable, Equatable {
     /// The PR's own code prints this, and could print until the app runs out of memory.
-    static let maxCharacters = 256 * 1024
+    static let maxBytes = 64 * 1024
 
     public private(set) var text = ""
     /// Nothing on the server is running the setup the PR says is running.
@@ -554,7 +554,9 @@ public struct LiveSetupOutput: Sendable, Equatable {
         lost = false
         text += line
         // Twice the cap, so that a long output isn't cut again on every event.
-        if text.utf8.count > 2 * Self.maxCharacters { text = String(text.suffix(Self.maxCharacters)) }
+        if text.utf8.count > 2 * Self.maxBytes {
+            text = String(decoding: text.utf8.suffix(Self.maxBytes), as: UTF8.self)
+        }
     }
 
     public mutating func streamEnded() {

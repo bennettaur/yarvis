@@ -381,10 +381,10 @@ private func detail(state: String = "OPEN", draft: Bool = false, mergeable: Stri
     @Test func aVeryLongSetupOutputKeepsItsEnd() {
         var live = LiveSetupOutput()
         live.streamStarted()
-        live.apply(.log(String(repeating: "x", count: 600 * 1024)))
+        live.apply(.log(String(repeating: "─", count: 200 * 1024)))
         live.apply(.log("last"))
-        #expect(live.text.hasSuffix("last"))
-        #expect(live.text.count < 300 * 1024)
+        #expect(live.text.hasSuffix("─last"))
+        #expect(live.text.utf8.count < 70 * 1024)
     }
 
     @Test func tabOwnerLabelDropsTheRepoWhenThereIsOnlyOne() {

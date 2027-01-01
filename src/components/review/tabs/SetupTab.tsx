@@ -21,7 +21,7 @@ interface LiveOutput {
 const NO_OUTPUT: LiveOutput = { text: "", lost: false, error: null };
 
 /** The PR's own code prints this, and could print until the page runs out of memory. */
-const MAX_LIVE_CHARS = 256 * 1024;
+const MAX_LIVE_CHARS = 64 * 1024;
 
 const FOLLOW_AGAIN_MS = 1_000;
 
