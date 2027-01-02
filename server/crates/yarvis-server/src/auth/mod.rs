@@ -6,6 +6,7 @@
 //! up on every request, which is what makes revoking a device take effect at
 //! once.
 
+use std::collections::HashSet;
 use std::marker::PhantomData;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ pub mod setup_code;
 pub mod totp;
 
 use crate::error::ApiError;
-use crate::store::{Store, StoreError, now_ms};
+use crate::store::{Store, StoreError, now_ms, revoked_devices};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -136,23 +137,19 @@ impl Auth {
     /// token, since every one reads the row. It compares the set of revoked
     /// ids rather than timestamps, which two processes' clocks write and a
     /// clock step could leave behind the poll. In-process revocations are
-    /// seen again here, which is harmless.
+    /// seen again here, which is harmless. Start it once the store is ready,
+    /// or it announces every device ever revoked.
     pub fn watch_outside_revocations(&self) -> tokio::task::JoinHandle<()> {
         let auth = self.clone();
         tokio::spawn(async move {
-            let mut known: Option<std::collections::HashSet<String>> = None;
+            let mut known = auth.store.revoked_at_start();
             loop {
-                let revoked = auth.revoked_ids().await;
-                match revoked {
+                match auth.revoked_ids().await {
                     Ok(revoked) => {
-                        // The first read is the baseline: those were revoked before
-                        // any socket here opened.
-                        if let Some(known) = &known {
-                            for id in revoked.difference(known) {
-                                auth.announce_revocation(id);
-                            }
+                        for id in revoked.difference(&known) {
+                            auth.announce_revocation(id);
                         }
-                        known = Some(revoked);
+                        known = revoked;
                     }
                     Err(e) => tracing::warn!("couldn't check for revoked devices: {e}"),
                 }
@@ -161,12 +158,8 @@ impl Auth {
         })
     }
 
-    async fn revoked_ids(&self) -> Result<std::collections::HashSet<String>, StoreError> {
-        let ids: Vec<String> =
-            sqlx::query_scalar("SELECT id FROM devices WHERE revoked_at IS NOT NULL")
-                .fetch_all(self.store.db()?)
-                .await?;
-        Ok(ids.into_iter().collect())
+    async fn revoked_ids(&self) -> Result<HashSet<String>, StoreError> {
+        Ok(revoked_devices(self.store.db()?).await?)
     }
 
     /// Looks up a live device by its token and records that it was seen.
@@ -486,11 +479,7 @@ mod tests {
         let (id, token) = create_device(&store, "phone", "token", &Scope::ALL, None)
             .await
             .unwrap();
-        sqlx::query("UPDATE devices SET revoked_at = 1 WHERE id = $1")
-            .bind(id)
-            .execute(store.db().unwrap())
-            .await
-            .unwrap();
+        revoke(&store, &id).await;
         assert!(auth.authenticate(&token).await.unwrap().is_none());
     }
 
@@ -509,6 +498,44 @@ mod tests {
             .await
             .unwrap();
         assert!(auth.authenticate(&token).await.unwrap().is_none());
+    }
+
+    async fn revoke(store: &Store, id: &str) {
+        sqlx::query("UPDATE devices SET revoked_at = 1 WHERE id = $1")
+            .bind(id)
+            .execute(store.db().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// Of the revoked devices, only those revoked once the store was ready can
+    /// have a socket open. Announcing the older ones too could overflow the
+    /// channel, which closes every socket.
+    #[tokio::test]
+    async fn the_watcher_announces_a_device_revoked_before_its_first_check_but_not_before_start() {
+        use crate::store::testing::{new_schema, test_database_url};
+        let schema = new_schema().await;
+        let earlier = Store::connect(&test_database_url(), &schema).await.unwrap();
+        let (old, _) = create_device(&earlier, "old", "token", &[Scope::Read], None)
+            .await
+            .unwrap();
+        let (bot, _) = create_device(&earlier, "bot", "token", &[Scope::Read], None)
+            .await
+            .unwrap();
+        revoke(&earlier, &old).await;
+
+        let store = Store::connect(&test_database_url(), &schema).await.unwrap();
+        let auth = Auth::new(store.clone());
+        let mut revoked = auth.subscribe_revocations();
+        revoke(&store, &bot).await;
+        let watch = auth.watch_outside_revocations();
+        let announced = tokio::time::timeout(Duration::from_secs(10), revoked.recv())
+            .await
+            .expect("the revocation wasn't announced")
+            .unwrap();
+        assert_eq!(announced, bot);
+        assert!(revoked.try_recv().is_err(), "the old one was announced too");
+        watch.abort();
     }
 
     #[test]

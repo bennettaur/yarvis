@@ -375,6 +375,14 @@ async fn start_when_database_ready(state: AppState, booted_at: chrono::DateTime<
     if let Err(e) = state.store.migrate_with_retry(None).await {
         fail(format!("couldn't set up the database: {e}"));
     }
+    // Before the app's migrations, which can wait on the user for a retry:
+    // devices can sign in and open sockets already.
+    let watch = state.auth.watch_outside_revocations();
+    tokio::spawn(async move {
+        if let Err(e) = watch.await {
+            tracing::error!("stopped closing sockets of devices revoked by the CLI: {e}");
+        }
+    });
     // Keep serving: /health reports the error, and the app's loading screen
     // shows it until the user asks for another try.
     while let Err(e) = state.db.migrate_with_retry(None).await {
@@ -405,12 +413,6 @@ async fn start_when_database_ready(state: AppState, booted_at: chrono::DateTime<
         Ok(None) => {}
         Err(e) => fail(e),
     }
-    let watch = state.auth.watch_outside_revocations();
-    tokio::spawn(async move {
-        if let Err(e) = watch.await {
-            tracing::error!("stopped closing sockets of devices revoked by the CLI: {e}");
-        }
-    });
     // Every instance listens, so each one's streams hear the others' changes.
     state.db_notify.spawn(state.db.clone());
     start_core(&state, booted_at).await

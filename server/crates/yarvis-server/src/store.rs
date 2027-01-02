@@ -9,8 +9,9 @@
 //! `server.toml` picks another, so a dev instance or a test can share the
 //! database without sharing an account.
 
-use std::sync::Arc;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use sqlx::migrate::{Migration, MigrationType, Migrator};
@@ -119,6 +120,8 @@ pub struct Store {
     /// Set once the migrations have run. Until then every query is refused
     /// with [`StoreError::Unavailable`], so nothing reads a half-made schema.
     ready: Arc<AtomicBool>,
+    /// The devices already revoked when the store became ready.
+    revoked_at_start: Arc<OnceLock<HashSet<String>>>,
 }
 
 impl Store {
@@ -154,6 +157,7 @@ impl Store {
             pool,
             schema: schema.into(),
             ready: Arc::default(),
+            revoked_at_start: Arc::default(),
         })
     }
 
@@ -208,6 +212,10 @@ impl Store {
         // app schema's own.
         migrator.dangerous_set_table_name(format!("\"{}\"._sqlx_migrations", self.schema));
         migrator.run(&self.pool).await?;
+        // Read before `ready` lets any token be checked, so no device in this
+        // set has a socket open here.
+        let revoked = revoked_devices(&self.pool).await?;
+        let _ = self.revoked_at_start.set(revoked);
         self.ready.store(true, Ordering::Release);
         Ok(())
     }
@@ -232,6 +240,20 @@ impl Store {
     pub fn schema(&self) -> &str {
         &self.schema
     }
+
+    /// The devices revoked before this store could authenticate anyone, so
+    /// none of them has a socket open here. Empty until the store is ready.
+    pub(crate) fn revoked_at_start(&self) -> HashSet<String> {
+        self.revoked_at_start.get().cloned().unwrap_or_default()
+    }
+}
+
+pub(crate) async fn revoked_devices(pool: &PgPool) -> Result<HashSet<String>, sqlx::Error> {
+    let ids: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM devices WHERE revoked_at IS NOT NULL")
+            .fetch_all(pool)
+            .await?;
+    Ok(ids.into_iter().collect())
 }
 
 /// The schema name goes into SQL unescaped, so only plain names are allowed.
