@@ -39,6 +39,8 @@
 //!   [`error::describe_error`], [`error::redact_secrets`] and
 //!   [`error::is_transient_error`] are for logging and retries;
 //!   [`error::is_context_window_error`] says a conversation outgrew the model.
+//!   A custom provider's errors leave its client without its saved key and
+//!   header values ([`scrub::SavedValues`]).
 //! - **URLs.** [`url_safety::validate_outbound_url`] is the static SSRF check
 //!   a user-supplied base URL gets. [`guarded::get_same_origin`] is a GET to
 //!   such a URL that follows only same-origin redirects, checking each hop.
@@ -75,6 +77,7 @@ pub mod ollama;
 pub mod providers;
 pub mod registry;
 pub mod schema;
+pub mod scrub;
 pub mod system_one;
 pub mod testing;
 pub mod types;

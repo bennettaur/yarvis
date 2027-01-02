@@ -674,33 +674,9 @@ const DECISION_TEST_QUESTION: &str = "Is the front door open?";
 /// address, which is in the public domain. 16 kHz mono, the rate speech models
 /// take.
 const TEST_SPEECH: &[u8] = include_bytes!("../../assets/voice/test_speech.wav");
-/// Shorter values are too likely to match ordinary text to be worth
-/// scrubbing. Counted in UTF-16 units.
-const MIN_SCRUBBED_SECRET_CHARS: usize = 6;
 
 fn elapsed_ms(started: Instant) -> u64 {
     (started.elapsed().as_secs_f64() * 1000.0).round() as u64
-}
-
-/// Replaces this provider's saved key and header values in `text`.
-///
-/// `redact_secrets` only knows common credential shapes and header names. A
-/// gateway that echoes back the request it refused can repeat a custom
-/// header with any name, and this text is what the UI offers to copy into a
-/// bug report.
-pub(crate) fn scrub_saved_secrets(secrets: &CustomProviderSecrets, text: String) -> String {
-    secrets
-        .api_key
-        .iter()
-        .chain(secrets.headers.values())
-        .filter(|value| value.encode_utf16().count() >= MIN_SCRUBBED_SECRET_CHARS)
-        .fold(text, |out, value| {
-            if out.contains(value.as_str()) {
-                out.replace(value.as_str(), "[redacted]")
-            } else {
-                out
-            }
-        })
 }
 
 /// Why a test failed: the line for the log, the one the UI shows, and the
@@ -741,7 +717,8 @@ fn failure(
     started: Instant,
     failure: TestFailure,
 ) -> TestResult {
-    let scrub = |text: String| scrub_saved_secrets(secrets, text);
+    let saved = secrets.saved_values();
+    let scrub = |text: String| saved.scrub(&text);
     tracing::warn!(
         "[custom-providers] {what} for {provider_name} failed: {}",
         scrub(failure.log)
@@ -837,12 +814,21 @@ async fn test_provider_connection(
 ) -> TestResult {
     let started = Instant::now();
     let (url, headers) = model_list_request(row, secrets);
-    let fail =
-        |error: &LlmError| failure(secrets, &row.name, "connection test", started, error.into());
+    let fail = |error: LlmError| {
+        // Before the error is cut short, which could leave part of a value.
+        let error = secrets.saved_values().scrub_error(error);
+        failure(
+            secrets,
+            &row.name,
+            "connection test",
+            started,
+            (&error).into(),
+        )
+    };
     // Shaped like a provider's error answer, so the usual helpers redact it
     // and keep the body.
     let http_failure = |message: &str, status: StatusCode, body: String| {
-        fail(&LlmError::Api(ProviderError {
+        fail(LlmError::Api(ProviderError {
             message: message.to_string(),
             status: Some(status.as_u16()),
             url: Some(url.clone()),
@@ -853,7 +839,7 @@ async fn test_provider_connection(
     let fetched = match get_same_origin(&default_http_client(), &url, &headers, LIST_TIMEOUT).await
     {
         Ok(fetched) => fetched,
-        Err(e) => return fail(&e),
+        Err(e) => return fail(e),
     };
     // A web `Response.text()` drops a leading byte order mark; `JSON.parse`
     // then reads what is left.
@@ -979,7 +965,9 @@ async fn test_provider_model(
                 latency_ms: elapsed_ms(started),
                 models: None,
                 reply: Some(
-                    scrub_saved_secrets(&secrets, reply)
+                    secrets
+                        .saved_values()
+                        .scrub(&reply)
                         .trim_matches(is_js_space)
                         .chars()
                         .take(MAX_REPLY_CHARS)

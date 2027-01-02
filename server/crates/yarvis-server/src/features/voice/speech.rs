@@ -28,7 +28,6 @@ use yarvis_llm::registry::CustomProviderSecrets;
 use yarvis_llm::url_safety::OutboundUrlOptions;
 
 use crate::custom_providers::validate_header_name;
-use crate::features::custom_providers::scrub_saved_secrets;
 
 /// Largest utterance accepted, matching the Hugging Face Inference API's cap.
 pub const MAX_AUDIO_BYTES: usize = 25 * 1024 * 1024;
@@ -369,7 +368,7 @@ async fn speech_error(
         .unwrap_or_default();
     let mut body = String::from_utf8_lossy(&body).into_owned();
     if let Some(secrets) = secrets {
-        body = scrub_saved_secrets(secrets, body);
+        body = secrets.saved_values().scrub(&body);
     }
     let redacted = redact_secrets(js_trim(&body));
     let detail: String = redacted.chars().take(300).collect();
@@ -441,7 +440,12 @@ impl Call<'_> {
         )
         .await
         .map_err(|_| timed_out(self.what, self.timeout))?
-        .map_err(|e| SpeechError::from_llm(&e))?;
+        .map_err(|e| {
+            SpeechError::from_llm(&match self.secrets {
+                Some(secrets) => secrets.saved_values().scrub_error(e),
+                None => e,
+            })
+        })?;
         if !response.status().is_success() {
             return Err(
                 speech_error(self.what, response, deadline, self.timeout, self.secrets).await,

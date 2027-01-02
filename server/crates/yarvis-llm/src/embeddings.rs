@@ -10,6 +10,7 @@ use crate::error::LlmError;
 use crate::generate::with_retries;
 use crate::http::{HttpClient, header_map, join_url, json_body, post, read_json};
 use crate::providers::gemini::{self, model_path};
+use crate::scrub::SavedValues;
 
 /// Most texts in one request. OpenAI takes 2048, but a gateway can front a
 /// model with a much lower cap (Vertex's gemini-embedding-001 takes 250), and
@@ -25,6 +26,7 @@ pub struct OpenAiEmbeddings {
     http: HttpClient,
     url: String,
     headers: HeaderMap,
+    saved: SavedValues,
     model: String,
     /// Asked for with the `dimensions` parameter. Models that support
     /// Matryoshka truncation (Qwen3, OpenAI text-embedding-3) honor it, and
@@ -61,6 +63,11 @@ impl OpenAiEmbeddings {
         api_key: Option<&str>,
         headers: &[(String, String)],
     ) -> Result<Self, LlmError> {
+        let saved = SavedValues::new(
+            api_key
+                .into_iter()
+                .chain(headers.iter().map(|(_, value)| value.as_str())),
+        );
         let bearer = api_key
             .filter(|k| !k.is_empty())
             .map(|k| format!("Bearer {k}"));
@@ -75,6 +82,7 @@ impl OpenAiEmbeddings {
             http,
             url: join_url(base_url, "embeddings"),
             headers,
+            saved,
             model: model.to_string(),
             dimensions,
         })
@@ -150,7 +158,8 @@ impl OpenAiEmbeddings {
             .await?;
             read_json(response, &self.url, cancel).await
         })
-        .await?;
+        .await
+        .map_err(|e| self.saved.scrub_error(e))?;
         // Batches are joined by position, so one missing vector would shift
         // every later one onto the wrong text.
         if parsed.data.len() != texts.len() {

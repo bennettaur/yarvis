@@ -110,6 +110,7 @@ pub async fn ollama_chat(
         options: request.options,
     })?;
     let url = &request.target.url;
+    let scrub = |e| request.target.saved_values().scrub_error(e);
     let response = post_same_origin(
         http,
         url,
@@ -118,8 +119,11 @@ pub async fn ollama_chat(
         request.timeout,
         request.cancel,
     )
-    .await?;
-    let parsed: Response = read_json(response, url, request.cancel).await?;
+    .await
+    .map_err(scrub)?;
+    let parsed: Response = read_json(response, url, request.cancel)
+        .await
+        .map_err(scrub)?;
     Ok(OllamaChatReply {
         content: parsed.message.content,
         truncated: parsed.done_reason.as_deref() == Some("length"),

@@ -1238,6 +1238,49 @@ mod connection_tests {
     }
 
     #[tokio::test]
+    async fn keeps_a_saved_header_value_cut_short_out_of_a_refusal() {
+        let env = env().await;
+        // The detail keeps 4000 characters of the body, ending inside the value.
+        let proxy = serve(|_, _| {
+            (
+                StatusCode::UNAUTHORIZED,
+                format!("{}{TENANT}", "x ".repeat(1995)),
+            )
+                .into_response()
+        })
+        .await;
+        let id = openai_provider(&env, &proxy).await;
+        let body = test(&env, &id).await;
+        let detail = body["detail"].as_str().unwrap();
+        assert!(detail.contains("x x"), "{detail}");
+        assert!(!detail.contains(&TENANT[..6]), "{detail}");
+    }
+
+    #[tokio::test]
+    async fn scrubs_a_short_saved_value_only_where_it_stands_alone() {
+        let env = env().await;
+        let proxy = serve(|_, _| {
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "bad pin x7q for box7qa" })),
+            )
+                .into_response()
+        })
+        .await;
+        let id = openai_provider(&env, &proxy).await;
+        set_custom_provider_secret(
+            &env.api.state.secrets,
+            id.clone(),
+            "header:X-Pin".into(),
+            "x7q".into(),
+        )
+        .unwrap();
+        let body = test(&env, &id).await;
+        let detail = body["detail"].as_str().unwrap();
+        assert!(detail.contains("bad pin [redacted] for box7qa"), "{detail}");
+    }
+
+    #[tokio::test]
     async fn tests_a_model_tagged_reasoning_with_an_effort() {
         let env = env().await;
         let proxy = serve(|_, _| responses_reply("OK")).await;
@@ -1251,6 +1294,15 @@ mod connection_tests {
         .await;
         test_model(&env, &id, json!({ "model": "m1" })).await;
         assert_eq!(proxy.seen()[0].body["reasoning"]["effort"], "low");
+    }
+
+    #[tokio::test]
+    async fn scrubs_a_saved_header_value_out_of_a_models_reply() {
+        let env = env().await;
+        let proxy = serve(|_, _| responses_reply(&format!("OK {TENANT}"))).await;
+        let id = openai_provider(&env, &proxy).await;
+        let (_, body) = test_model(&env, &id, json!({ "model": "m1" })).await;
+        assert_eq!(only_check(&body, "chat")["reply"], "OK [redacted]");
     }
 
     #[tokio::test]
