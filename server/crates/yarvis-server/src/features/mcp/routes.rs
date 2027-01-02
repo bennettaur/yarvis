@@ -250,6 +250,7 @@ fn server_change_error(error: ServerChangeError) -> ApiError {
         ServerChangeError::Settings(e) => ApiError::from(e),
         ServerChangeError::Db(e) => ApiError::from(e),
         ServerChangeError::DbUnavailable(e) => ApiError::from(e),
+        ServerChangeError::Secrets(_) => ApiError::internal(error),
     }
 }
 

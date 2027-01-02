@@ -83,6 +83,10 @@ fn now_secs() -> u64 {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct McpOAuthCredentials {
+    /// The MCP server the sign-in was made for. Missing on a bundle stored
+    /// before it was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,6 +99,7 @@ pub struct McpOAuthCredentials {
     /// authorization time.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
+    /// The issuer of the authorization server the client was registered with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub authorization_server_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -117,6 +122,7 @@ impl McpOAuthCredentials {
         let object = value.as_object()?;
         let text = |key: &str| object.get(key)?.as_str().map(str::to_string);
         Some(Self {
+            server_url: text("serverUrl"),
             client_id: text("clientId"),
             client_secret: text("clientSecret"),
             redirect_uri: text("redirectUri"),
@@ -131,6 +137,20 @@ impl McpOAuthCredentials {
 
     fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Whether the client was registered with another authorization server
+    /// than the one `metadata` describes. Issuers decide where both are known,
+    /// since a server can move its token endpoint, and otherwise the token
+    /// endpoints do. A bundle that names neither keeps its client.
+    pub fn registered_elsewhere(&self, metadata: &AuthorizationMetadata) -> bool {
+        match (&self.authorization_server_url, &metadata.issuer) {
+            (Some(known), Some(current)) => known != current,
+            _ => self
+                .token_endpoint
+                .as_ref()
+                .is_some_and(|known| *known != metadata.token_endpoint),
+        }
     }
 
     fn drop_tokens(&mut self) {
@@ -209,6 +229,7 @@ struct ProviderState {
 /// browser's callback.
 pub struct McpOAuthProvider {
     server_id: String,
+    server_url: String,
     redirect_uri: String,
     scope: Option<String>,
     writer: Arc<dyn OAuthWriter>,
@@ -218,6 +239,7 @@ pub struct McpOAuthProvider {
 impl McpOAuthProvider {
     pub fn new(
         server_id: &str,
+        server_url: &str,
         redirect_uri: &str,
         scope: Option<String>,
         seed: Option<McpOAuthCredentials>,
@@ -232,8 +254,18 @@ impl McpOAuthProvider {
         {
             credentials = McpOAuthCredentials::default();
         }
+        // A token request in flight while the server's URL changed can store
+        // the old server's tokens afterwards. They mustn't go to the new one.
+        if credentials
+            .server_url
+            .as_deref()
+            .is_some_and(|known| known != server_url)
+        {
+            credentials = McpOAuthCredentials::default();
+        }
         Self {
             server_id: server_id.to_string(),
+            server_url: server_url.to_string(),
             redirect_uri: redirect_uri.to_string(),
             scope,
             writer,
@@ -344,9 +376,7 @@ impl McpOAuthProvider {
         let snapshot = {
             let mut state = self.lock();
             let c = &mut state.credentials;
-            if url.is_some() {
-                c.authorization_server_url = url;
-            }
+            c.authorization_server_url = url;
             c.token_endpoint = Some(token_endpoint);
             c.clone()
         };
@@ -436,10 +466,13 @@ impl McpOAuthProvider {
 
     /// A failed write only warns: authorization still works for this run,
     /// it just won't survive a restart.
-    async fn persist(&self, credentials: McpOAuthCredentials) {
+    async fn persist(&self, mut credentials: McpOAuthCredentials) {
+        // A bundle holding only the URL is empty, so it is forgotten.
+        credentials.server_url = None;
         let value = if credentials.is_empty() {
             None
         } else {
+            credentials.server_url = Some(self.server_url.clone());
             match serde_json::to_value(&credentials) {
                 Ok(value) => Some(value),
                 Err(e) => {
@@ -784,8 +817,8 @@ pub async fn discover_protected_resource_scopes(
 /// One provider per server, plus the flows waiting on a browser.
 #[derive(Default)]
 pub struct OAuthProviders {
-    /// Keyed by server id, with the `redirect|scope` the provider was built
-    /// for: a change to either rebuilds it.
+    /// Keyed by server id, with the `url|redirect|scope` the provider was
+    /// built for: a change to any of them rebuilds it.
     by_server: Mutex<HashMap<String, (String, Arc<McpOAuthProvider>)>>,
     pub pending: Arc<PendingStates>,
     /// The manager that issued each server's pending authorization URL. Its
@@ -794,18 +827,19 @@ pub struct OAuthProviders {
 }
 
 impl OAuthProviders {
-    fn key(redirect_uri: &str, scope: Option<&str>) -> String {
-        format!("{redirect_uri}|{}", scope.unwrap_or(""))
+    fn key(server_url: &str, redirect_uri: &str, scope: Option<&str>) -> String {
+        format!("{server_url}|{redirect_uri}|{}", scope.unwrap_or(""))
     }
 
-    /// The cached provider, when it was built for this redirect and scope.
+    /// The cached provider, when it was built for this URL, redirect and scope.
     pub fn cached(
         &self,
         server_id: &str,
+        server_url: &str,
         redirect_uri: &str,
         scope: Option<&str>,
     ) -> Option<Arc<McpOAuthProvider>> {
-        let key = Self::key(redirect_uri, scope);
+        let key = Self::key(server_url, redirect_uri, scope);
         let map = self.by_server.lock().unwrap_or_else(|e| e.into_inner());
         map.get(server_id)
             .filter(|(k, _)| *k == key)
@@ -815,7 +849,11 @@ impl OAuthProviders {
     /// Caches `provider`, unless another request cached one for the same key
     /// first. Returns the one in the cache.
     pub fn insert(&self, provider: McpOAuthProvider) -> Arc<McpOAuthProvider> {
-        let key = Self::key(&provider.redirect_uri, provider.scope.as_deref());
+        let key = Self::key(
+            &provider.server_url,
+            &provider.redirect_uri,
+            provider.scope.as_deref(),
+        );
         let mut map = self.by_server.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((k, existing)) = map.get(&provider.server_id)
             && *k == key
@@ -857,6 +895,7 @@ impl OAuthProviders {
 mod tests {
     use super::*;
 
+    const URL: &str = "https://mcp.example.com/mcp";
     const REDIRECT: &str = "http://127.0.0.1:5000/api/oauth/mcp/callback";
 
     /// Records every bundle written, as the secret store would hold it.
@@ -879,7 +918,14 @@ mod tests {
     }
 
     fn provider(scope: Option<&str>, seed: Option<McpOAuthCredentials>) -> McpOAuthProvider {
-        McpOAuthProvider::new("s1", REDIRECT, scope.map(str::to_string), seed, writer())
+        McpOAuthProvider::new(
+            "s1",
+            URL,
+            REDIRECT,
+            scope.map(str::to_string),
+            seed,
+            writer(),
+        )
     }
 
     fn seeded(scope: Option<&str>) -> McpOAuthCredentials {
@@ -946,7 +992,7 @@ mod tests {
         #[tokio::test]
         async fn records_the_registrations_redirect_uri_when_saving_client_information() {
             let w = writer();
-            let p = McpOAuthProvider::new("s1", REDIRECT, None, None, w.clone());
+            let p = McpOAuthProvider::new("s1", URL, REDIRECT, None, None, w.clone());
             p.save_client_information("cl_2".into(), None).await;
             assert_eq!(p.client_information().unwrap().client_id, "cl_2");
             assert!(p.status().registered);
@@ -1004,7 +1050,7 @@ mod tests {
         #[tokio::test]
         async fn forgets_everything_when_cleared() {
             let w = writer();
-            let p = McpOAuthProvider::new("s1", REDIRECT, None, Some(seeded(None)), w.clone());
+            let p = McpOAuthProvider::new("s1", URL, REDIRECT, None, Some(seeded(None)), w.clone());
             p.clear().await;
             assert_eq!(
                 p.status(),
@@ -1130,17 +1176,32 @@ mod tests {
         use super::*;
 
         fn build(redirect: &str, scope: Option<&str>) -> McpOAuthProvider {
-            McpOAuthProvider::new("s1", redirect, scope.map(str::to_string), None, writer())
+            McpOAuthProvider::new(
+                "s1",
+                URL,
+                redirect,
+                scope.map(str::to_string),
+                None,
+                writer(),
+            )
         }
 
         #[test]
         fn caches_one_provider_per_server_so_a_flow_spans_both_requests() {
             let providers = OAuthProviders::default();
             let first = providers.insert(build(REDIRECT, None));
-            let cached = providers.cached("s1", REDIRECT, None).unwrap();
+            let cached = providers.cached("s1", URL, REDIRECT, None).unwrap();
             assert!(Arc::ptr_eq(&first, &cached));
             providers.forget("s1");
-            assert!(providers.cached("s1", REDIRECT, None).is_none());
+            assert!(providers.cached("s1", URL, REDIRECT, None).is_none());
+        }
+
+        #[test]
+        fn rebuilds_when_the_servers_url_changes() {
+            let providers = OAuthProviders::default();
+            providers.insert(build(REDIRECT, None));
+            let moved = providers.cached("s1", "https://other.example.com/mcp", REDIRECT, None);
+            assert!(moved.is_none());
         }
 
         #[test]
@@ -1148,7 +1209,7 @@ mod tests {
             let providers = OAuthProviders::default();
             providers.insert(build(REDIRECT, None));
             let other = "http://127.0.0.1:5001/api/oauth/mcp/callback";
-            assert!(providers.cached("s1", other, None).is_none());
+            assert!(providers.cached("s1", URL, other, None).is_none());
             let second = providers.insert(build(other, None));
             assert_eq!(second.redirect_url(), other);
         }
@@ -1157,7 +1218,11 @@ mod tests {
         fn rebuilds_when_the_requested_scope_changes() {
             let providers = OAuthProviders::default();
             providers.insert(build(REDIRECT, None));
-            assert!(providers.cached("s1", REDIRECT, Some("api:read")).is_none());
+            assert!(
+                providers
+                    .cached("s1", URL, REDIRECT, Some("api:read"))
+                    .is_none()
+            );
             let second = providers.insert(build(REDIRECT, Some("api:read")));
             assert_eq!(second.client_metadata()["scope"], "api:read");
         }
@@ -1236,6 +1301,7 @@ mod tests {
         let w = writer();
         let p = Arc::new(McpOAuthProvider::new(
             "s1",
+            URL,
             REDIRECT,
             None,
             Some(seeded(None)),

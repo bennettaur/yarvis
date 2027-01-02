@@ -181,7 +181,8 @@ pub async fn create_mcp_server(
 
 /// Pointing a server at another address or command takes away the user's trust
 /// in it and drops its connection, so no call goes to the old one under trust
-/// given to the new one.
+/// given to the new one. It also forgets the OAuth sign-in, so the old server's
+/// token isn't sent to the new one.
 pub async fn update_mcp_server(
     state: &AppState,
     id: &str,
@@ -194,8 +195,19 @@ pub async fn update_mcp_server(
     patch.apply_endpoint(&mut after);
     let moved = endpoint_hash(&after) != endpoint_hash(&before);
     if moved {
-        // Before the change, so a failure leaves the server as it was.
+        // Before the change, so a failure never leaves the new address with
+        // the old one's trust or sign-in.
         forget_server_trust(state.db.pool()?, id).await?;
+    }
+    if moved && [before.transport, after.transport].contains(&Transport::Http) {
+        // Even with OAuth off, since turning it on again reads what is stored.
+        state
+            .mcp
+            .oauth_writer(state)
+            .save(id, None)
+            .await
+            .map_err(ServerChangeError::Secrets)?;
+        state.mcp.oauth().forget(id);
     }
     let row_id = id.to_string();
     let updated = state
@@ -227,6 +239,8 @@ pub async fn update_mcp_server(
         })
         .await?;
     if moved {
+        // Again, for a sign-in started at the old address in between.
+        state.mcp.oauth().forget(id);
         state.mcp.disconnect(id).await;
     }
     Ok(updated)
@@ -241,6 +255,8 @@ pub enum ServerChangeError {
     Db(#[from] sqlx::Error),
     #[error(transparent)]
     DbUnavailable(#[from] yarvis_db::DbError),
+    #[error("could not forget the server's sign-in: {0}")]
+    Secrets(String),
 }
 
 /// Deletes a server, its connection, its OAuth state and its registry rows.
@@ -328,7 +344,7 @@ fn scope_of(server: &McpServerRow) -> Option<String> {
 }
 
 /// The server's OAuth provider, or `None` for a server that doesn't use
-/// OAuth. Built once per server and redirect URI, seeded from the secret
+/// OAuth. Built once per server, URL and redirect URI, seeded from the secret
 /// store.
 pub async fn oauth_provider_for(
     state: &AppState,
@@ -337,15 +353,17 @@ pub async fn oauth_provider_for(
     if !server.oauth || server.transport != Transport::Http {
         return Ok(None);
     }
+    let url = server.url.as_deref().unwrap_or_default();
     let redirect = redirect_uri(state);
     let scope = scope_of(server);
     let providers = state.mcp.oauth();
-    if let Some(provider) = providers.cached(&server.id, &redirect, scope.as_deref()) {
+    if let Some(provider) = providers.cached(&server.id, url, &redirect, scope.as_deref()) {
         return Ok(Some(provider));
     }
     let seed = read_server_secrets(state, &server.id).await?.oauth;
     let provider = McpOAuthProvider::new(
         &server.id,
+        url,
         &redirect,
         scope,
         seed,
@@ -479,7 +497,14 @@ async fn start_authorization(
     manager.set_metadata(metadata.clone());
     provider.set_metadata(metadata.clone());
     let known = provider.credentials();
-    if known.token_endpoint.as_deref() != Some(metadata.token_endpoint.as_str()) {
+    if known.registered_elsewhere(&metadata) {
+        // The new authorization server doesn't know this client, and mustn't
+        // get its secret.
+        provider.invalidate_credentials(Invalidate::Client).await;
+    }
+    if known.token_endpoint.as_deref() != Some(metadata.token_endpoint.as_str())
+        || known.authorization_server_url != metadata.issuer
+    {
         provider
             .save_authorization_server(metadata.issuer.clone(), metadata.token_endpoint.clone())
             .await;
@@ -512,6 +537,13 @@ async fn start_authorization(
         }
     }
 
+    // This flow replaces any earlier one, whose callback would otherwise send
+    // its code to this flow's authorization server.
+    state
+        .mcp
+        .oauth()
+        .pending
+        .forget_server(provider.server_id());
     let url = manager
         .get_authorization_url(&scope_refs)
         .await
@@ -981,7 +1013,7 @@ mod tests {
         use std::sync::Mutex;
 
         use axum::extract::{Path, State};
-        use axum::http::StatusCode;
+        use axum::http::{HeaderMap, StatusCode, header};
         use axum::routing::{get, post};
         use axum::{Form, Json, Router};
         use rmcp::transport::AuthError;
@@ -1000,6 +1032,8 @@ mod tests {
             /// `None` publishes no metadata, so rmcp guesses `/token`.
             published: Option<(&'static str, &'static str)>,
             sent: Vec<(String, String)>,
+            /// The `Authorization` header of each request to `/mcp`.
+            authorization: Vec<Option<String>>,
         }
 
         type Shared = Arc<Mutex<Fake>>;
@@ -1030,8 +1064,25 @@ mod tests {
                 "issuer": issuer(&fake, name),
                 "authorization_endpoint": format!("{}/{name}/authorize", fake.base),
                 "token_endpoint": format!("{}/{token}", fake.base),
+                "registration_endpoint": format!("{}/{name}/register", fake.base),
                 "response_types_supported": ["code"],
             })))
+        }
+
+        async fn register(Path(name): Path<String>, Json(asked): Json<Value>) -> Json<Value> {
+            Json(json!({
+                "client_id": format!("cl-{name}"),
+                "redirect_uris": asked["redirect_uris"],
+            }))
+        }
+
+        /// The MCP endpoint: records what it was sent, then fails the connect.
+        async fn mcp(State(fake): State<Shared>, headers: HeaderMap) -> StatusCode {
+            let sent = headers
+                .get(header::AUTHORIZATION)
+                .map(|v| v.to_str().unwrap().to_string());
+            fake.lock().unwrap().authorization.push(sent);
+            StatusCode::INTERNAL_SERVER_ERROR
         }
 
         /// Issues tokens that have already expired, so each use refreshes.
@@ -1057,17 +1108,13 @@ mod tests {
             server: McpServerRow,
         }
 
-        /// A sign-in whose access token expired, stored with `oauth` added.
-        async fn env(
-            published: Option<(&'static str, &'static str)>,
-            oauth: impl FnOnce(&str) -> Value,
-        ) -> Env {
+        async fn start_fake(published: Option<(&'static str, &'static str)>) -> Shared {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
             let fake = Arc::new(Mutex::new(Fake {
-                base: base.clone(),
+                base,
                 published,
-                sent: Vec::new(),
+                ..Fake::default()
             }));
             let app = Router::new()
                 .route("/.well-known/oauth-protected-resource/mcp", get(resource))
@@ -1075,10 +1122,21 @@ mod tests {
                     "/.well-known/oauth-authorization-server/{name}",
                     get(metadata),
                 )
+                .route("/{name}/register", post(register))
+                .route("/mcp", post(mcp))
                 .route("/{endpoint}", post(token))
                 .with_state(fake.clone());
             tokio::spawn(async move { axum::serve(listener, app).await });
+            fake
+        }
 
+        /// A sign-in whose access token expired, stored with `oauth` added.
+        async fn env(
+            published: Option<(&'static str, &'static str)>,
+            oauth: impl FnOnce(&str) -> Value,
+        ) -> Env {
+            let fake = start_fake(published).await;
+            let base = fake.lock().unwrap().base.clone();
             let config = Config::default();
             let mut bundle = json!({
                 "clientId": "cl_1",
@@ -1126,10 +1184,7 @@ mod tests {
             /// provider is read from the secret store again.
             async fn access_token(&self) -> Result<String, AuthError> {
                 self.state.mcp.oauth().forget("s1");
-                let provider = oauth_provider_for(&self.state, &self.server)
-                    .await
-                    .unwrap()
-                    .unwrap();
+                let provider = self.provider().await;
                 let url = Url::parse(self.server.url.as_deref().unwrap()).unwrap();
                 connect_manager(&self.state, &provider, &url)
                     .await
@@ -1147,9 +1202,72 @@ mod tests {
                 self.fake.lock().unwrap().sent.clone()
             }
 
-            async fn stored_issuer(&self) -> Option<String> {
+            async fn stored(&self) -> McpOAuthCredentials {
                 let secrets = read_server_secrets(&self.state, "s1").await.unwrap();
-                secrets.oauth.unwrap().issuer
+                secrets.oauth.unwrap()
+            }
+
+            async fn stored_issuer(&self) -> Option<String> {
+                self.stored().await.issuer
+            }
+
+            async fn provider(&self) -> Arc<McpOAuthProvider> {
+                oauth_provider_for(&self.state, &self.server)
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }
+
+            /// Starts a sign-in and returns the client id its page is opened with.
+            async fn start_sign_in(&self) -> String {
+                let provider = self.provider().await;
+                let started = authorize_after_401(&self.state, &self.server, &provider, None).await;
+                let url = started.authorization_url.as_deref().map(Url::parse);
+                let Some(Ok(url)) = url else {
+                    panic!("{started:?}");
+                };
+                let (_, id) = url.query_pairs().find(|(k, _)| k == "client_id").unwrap();
+                id.into_owned()
+            }
+
+            /// The `state` of the sign-in waiting on the browser.
+            async fn pending_csrf(&self) -> String {
+                let url = self.provider().await.authorization_url().unwrap();
+                let url = Url::parse(&url).unwrap();
+                let (_, csrf) = url.query_pairs().find(|(k, _)| k == "state").unwrap();
+                csrf.into_owned()
+            }
+
+            /// Points the server at a second fake, which it returns.
+            async fn move_to_another_server(&mut self) -> Shared {
+                let second = start_fake(None).await;
+                let url = format!("{}/mcp", second.lock().unwrap().base);
+                let patch = McpServerUpdate {
+                    url: Some(Some(url)),
+                    ..McpServerUpdate::default()
+                };
+                self.server = update_mcp_server(&self.state, "s1", patch)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                second
+            }
+
+            /// Connects as `connect_and_sync` does, without its URL check,
+            /// which refuses loopback. The fake always fails the connect.
+            async fn connect(&self) {
+                let url = self.server.url.clone().unwrap();
+                let parsed = Url::parse(&url).unwrap();
+                let auth = connect_manager(&self.state, &self.provider().await, &parsed)
+                    .await
+                    .unwrap();
+                let transport = McpTransport::Http {
+                    url,
+                    headers: BTreeMap::new(),
+                    auth: auth.map(Box::new),
+                };
+                let connected = self.state.mcp.connect("s1", "locker", transport).await;
+                assert!(connected.is_err());
             }
 
             async fn assert_refused(&self) {
@@ -1250,22 +1368,166 @@ mod tests {
         async fn a_sign_in_left_halfway_doesnt_tie_old_tokens_to_the_new_server() {
             let env = env(
                 Some(("a", "token-a")),
-                |base| json!({"tokenEndpoint": format!("{base}/token-a")}),
+                |base| json!({"clientSecret": "cs-a", "tokenEndpoint": format!("{base}/token-a")}),
             )
             .await;
             env.publish("b", "token-b");
-            let provider = oauth_provider_for(&env.state, &env.server)
-                .await
-                .unwrap()
-                .unwrap();
-            let started = authorize_after_401(&env.state, &env.server, &provider, None).await;
-            assert!(started.authorization_url.is_some(), "{started:?}");
+            assert_eq!(env.start_sign_in().await, "cl-b");
 
-            let stored = read_server_secrets(&env.state, "s1").await.unwrap();
-            let stored = stored.oauth.unwrap();
+            let stored = env.stored().await;
             assert!(stored.token_endpoint.unwrap().ends_with("/token-b"));
             assert_eq!(stored.tokens, None);
+            assert_eq!(stored.client_id.as_deref(), Some("cl-b"));
+            assert_eq!(stored.client_secret, None);
             assert_eq!(env.sent(), []);
+        }
+
+        #[tokio::test]
+        async fn another_issuer_gets_its_own_client_even_at_the_same_token_endpoint() {
+            let env = env(Some(("b", "token-a")), |base| {
+                json!({
+                    "authorizationServerUrl": format!("{base}/a"),
+                    "tokenEndpoint": format!("{base}/token-a"),
+                })
+            })
+            .await;
+            assert_eq!(env.start_sign_in().await, "cl-b");
+            let base = env.fake.lock().unwrap().base.clone();
+            assert_eq!(
+                env.stored().await.authorization_server_url,
+                Some(format!("{base}/b"))
+            );
+        }
+
+        #[tokio::test]
+        async fn the_client_is_kept_when_its_issuer_moves_its_token_endpoint() {
+            let env = env(Some(("a", "token-moved")), |base| {
+                json!({
+                    "clientSecret": "cs-a",
+                    "authorizationServerUrl": format!("{base}/a"),
+                    "tokenEndpoint": format!("{base}/token-a"),
+                })
+            })
+            .await;
+            assert_eq!(env.start_sign_in().await, "cl_1");
+            let stored = env.stored().await;
+            assert_eq!(stored.client_secret.as_deref(), Some("cs-a"));
+            assert!(stored.token_endpoint.unwrap().ends_with("/token-moved"));
+        }
+
+        #[tokio::test]
+        async fn the_client_is_kept_when_only_its_token_endpoint_was_recorded() {
+            let env = env(
+                Some(("a", "token-a")),
+                |base| json!({"tokenEndpoint": format!("{base}/token-a")}),
+            )
+            .await;
+            assert_eq!(env.start_sign_in().await, "cl_1");
+            let base = env.fake.lock().unwrap().base.clone();
+            assert_eq!(
+                env.stored().await.authorization_server_url,
+                Some(format!("{base}/a"))
+            );
+        }
+
+        /// A server that names no issuer must not stay recorded under the last
+        /// one's, or that one's return would look like no change.
+        #[tokio::test]
+        async fn going_back_to_an_issuer_after_a_server_with_none_registers_again() {
+            let env = env(Some(("a", "token-a")), |base| {
+                json!({
+                    "authorizationServerUrl": format!("{base}/a"),
+                    "tokenEndpoint": format!("{base}/token-a"),
+                })
+            })
+            .await;
+            let provider = env.provider().await;
+            provider
+                .save_authorization_server(None, "https://as.example.com/token".into())
+                .await;
+            assert_eq!(env.start_sign_in().await, "cl-a");
+        }
+
+        /// A saved server with an unexpired token, which one connect has sent it.
+        async fn signed_in() -> Env {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let mut env = env(Some(("a", "token-a")), |base| {
+                json!({
+                    "issuer": format!("{base}/a"),
+                    "tokenEndpoint": format!("{base}/token-a"),
+                    "tokensReceivedAt": now,
+                })
+            })
+            .await;
+            (_, env.state.db) = crate::store::testing::store_and_db().await;
+            let section = Section::from([("s1".to_string(), env.server.clone())]);
+            env.state
+                .settings
+                .with_section_async(SETTINGS_KEY, move |_: Option<Section>| {
+                    (SectionUpdate::Save(section), ())
+                })
+                .await
+                .unwrap();
+            env.connect().await;
+            assert_eq!(
+                env.fake.lock().unwrap().authorization,
+                [Some("Bearer at-0".to_string())]
+            );
+            env
+        }
+
+        #[tokio::test]
+        async fn a_server_moved_to_a_new_url_isnt_sent_the_old_ones_token() {
+            let mut env = signed_in().await;
+            let second = env.move_to_another_server().await;
+            let secrets = read_server_secrets(&env.state, "s1").await.unwrap();
+            assert_eq!(secrets.oauth, None);
+            env.connect().await;
+            assert_eq!(second.lock().unwrap().authorization, [None]);
+        }
+
+        /// As when a code exchange or refresh was waiting on the old server.
+        #[tokio::test]
+        async fn a_token_the_old_server_issues_after_the_move_isnt_sent_to_the_new_one() {
+            let mut env = signed_in().await;
+            let old = env.provider().await;
+            let (tokens, received_at) =
+                (old.tokens().unwrap(), old.credentials().tokens_received_at);
+            let second = env.move_to_another_server().await;
+            old.save_tokens(tokens, received_at).await;
+            env.connect().await;
+            assert_eq!(second.lock().unwrap().authorization, [None]);
+        }
+
+        /// Checks that the browser tab holding `csrf` can no longer finish its sign-in.
+        async fn assert_cant_finish(env: &Env, csrf: &str) {
+            let finished = complete_authorization(&env.state, "code", csrf, None).await;
+            assert_eq!(
+                finished.unwrap_err(),
+                "unknown or expired authorization request"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_sign_in_started_before_the_move_cant_be_finished_after_it() {
+            let mut env = signed_in().await;
+            env.start_sign_in().await;
+            let csrf = env.pending_csrf().await;
+            env.move_to_another_server().await;
+            assert_cant_finish(&env, &csrf).await;
+        }
+
+        #[tokio::test]
+        async fn a_code_from_the_old_authorization_server_isnt_sent_to_the_new_one() {
+            let env = signed_in().await;
+            env.start_sign_in().await;
+            let csrf = env.pending_csrf().await;
+            env.publish("b", "token-b");
+            assert_eq!(env.start_sign_in().await, "cl-b");
+            assert_cant_finish(&env, &csrf).await;
         }
 
         #[tokio::test]
