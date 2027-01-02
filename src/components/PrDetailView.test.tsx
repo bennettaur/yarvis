@@ -404,13 +404,20 @@ describe("PrDetailView after a push", () => {
   it("keeps an Azure review on the diff's commit when a newer detail lands", async () => {
     mounted = await mountView(azureRef);
     await waitFor(() => text().includes("first"), "the diff");
+    await clickButton("Approve");
+    await waitFor(() => !!prompt(), "the prompt");
+    expect(text()).not.toContain("moved on from");
+    await clickButton("Cancel");
     head = NEW;
     await approve();
     await waitFor(() => text().includes("New commits were pushed"), "the notice");
     await approve();
     await waitFor(() => sent.length === 2, "both votes");
     expect(sent.map((s) => s.headSha)).toEqual([OLD, OLD]);
-    expect(text()).toContain("your vote covers the whole PR");
+    expect(text()).toContain("vote covers the whole PR, so load them");
+    await clickButton("Approve");
+    await waitFor(() => text().includes("Yarvis refuses this one"), "the form's notice");
+    await clickButton("Cancel");
     expect(new Set(patchRefs)).toEqual(new Set([OLD]));
 
     patch = "@@ -1 +1 @@\n-old\n+second";

@@ -402,7 +402,7 @@ final class ReviewVerificationModel: ReviewTabModel {
         pr.invalidateLastReview()
     }
 
-    func approve(_ body: String, pr: ReviewPrModel, done: @escaping @MainActor () -> Void) {
+    func approve(_ body: String, form: ApprovalForm, pr: ReviewPrModel, done: @escaping @MainActor () -> Void) {
         guard !deciding else { return }
         clearDecisionMessages()
         if let refusal = pr.reviewRefusal {
@@ -410,10 +410,10 @@ final class ReviewVerificationModel: ReviewTabModel {
             return
         }
         deciding = true
-        let (seen, text) = (pr.pr.seen, body.trimmingCharacters(in: .whitespacesAndNewlines))
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
         run("decide") { [self] in
             do {
-                try await client.applyReviewAction(ref, .approve, body: text.isEmpty ? nil : text, seen: seen)
+                try await form.send(client, body: text.isEmpty ? nil : text)
                 refreshAfterDecision(pr)
                 decisionDone = "Approved."
                 done()

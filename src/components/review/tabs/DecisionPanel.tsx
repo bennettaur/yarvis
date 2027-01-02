@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { applyReviewAction, postPrComment } from "../../../lib/pr/api";
+import { approvalNotice, requireOpenedCommit } from "../../../lib/pr/approval";
 import { prDetailKey, prStackKey } from "../../../lib/pr/cache";
 import type { PrRef, SeenCommits } from "../../../lib/pr/types";
 import { invalidate } from "../../../lib/resourceCache";
@@ -30,10 +31,13 @@ const BUTTON =
 /** What the reviewer sends with an approval; nothing more than a note. */
 function ApproveForm({
   page,
+  notice,
   onSubmit,
   busy,
 }: {
   page: ReviewPage;
+  /** Set once the PR has moved on from the commit this form was opened at. */
+  notice: string | null;
   onSubmit: (body: string) => void;
   busy: boolean;
 }) {
@@ -45,6 +49,11 @@ function ApproveForm({
   const gaps = page.notCovered.length;
   return (
     <div className="space-y-2">
+      {notice && (
+        <p role="status" className="text-xs text-amber-300">
+          {notice}
+        </p>
+      )}
       {(problems > 0 || unsettled || gaps > 0) && (
         <p className="text-xs text-amber-300">
           {problems > 0 &&
@@ -204,6 +213,7 @@ function RequestChangesForm({
 export default function DecisionPanel({
   prRef,
   seen,
+  newCommits,
   reportSeen,
   page,
   report,
@@ -216,6 +226,8 @@ export default function DecisionPanel({
   prRef: PrRef;
   /** The head the review is of, recorded with the verdict. */
   seen: SeenCommits;
+  /** Whether the provider has commits newer than `seen`. */
+  newCommits: boolean;
   /** The head the report's line numbers count in, which its comments go on. */
   reportSeen: SeenCommits;
   /** What the page above shows, for what approving would pass over. */
@@ -241,6 +253,8 @@ export default function DecisionPanel({
     [drafts, reviewDrafts.data],
   );
   const [mode, setMode] = useState<Mode | null>(null);
+  // What was on screen when the approval form opened, which the approval goes on.
+  const [approving, setApproving] = useState<SeenCommits | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [doneMessage, setDoneMessage] = useState<string | null>(null);
@@ -274,7 +288,8 @@ export default function DecisionPanel({
     setError(null);
     try {
       requireCommit(seen);
-      await applyReviewAction(prRef, "approve", body.trim() || undefined, seen);
+      const at = requireOpenedCommit(approving);
+      await applyReviewAction(prRef, "approve", body.trim() || undefined, at);
       refreshPr();
       setDoneMessage("Approved.");
       setMode(null);
@@ -327,7 +342,12 @@ export default function DecisionPanel({
       className="min-h-0 space-y-2 overflow-y-auto border-t border-zinc-700 bg-zinc-950 py-3 outline-none focus:ring-2 focus:ring-sky-400"
     >
       {mode === "approve" && (
-        <ApproveForm page={page} onSubmit={(b) => void approve(b)} busy={busy} />
+        <ApproveForm
+          page={page}
+          notice={approvalNotice(prRef.provider, approving?.headSha, seen.headSha, newCommits)}
+          onSubmit={(b) => void approve(b)}
+          busy={busy}
+        />
       )}
       {mode === "request_changes" && (
         <RequestChangesForm
@@ -349,6 +369,7 @@ export default function DecisionPanel({
             onClick={() => {
               setDoneMessage(null);
               setMode(mode === m ? null : m);
+              setApproving(seen);
             }}
             className={`${BUTTON} ${mode === m ? "bg-zinc-800" : ""}`}
           >

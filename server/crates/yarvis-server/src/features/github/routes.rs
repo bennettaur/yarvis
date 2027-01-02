@@ -496,6 +496,13 @@ async fn submit_review(
         if review.event == ReviewEvent::RequestChanges && !has_body {
             return Err(ApiError::bad_request("request changes requires a body").into());
         }
+        // With no commit named, GitHub approves the newest one, read or not.
+        if review.event == ReviewEvent::Approve && review.seen.head_sha.is_none() {
+            return Err(ApiError::bad_request(
+                "an approval needs headSha, the commit you reviewed",
+            )
+            .into());
+        }
         let db = db(&state)?;
         let submitted = gh
             .submit_review(

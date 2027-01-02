@@ -8,6 +8,7 @@ import {
   mergePr,
   type ReviewAction,
 } from "../../lib/pr/api";
+import { approvalNotice, requireOpenedCommit } from "../../lib/pr/approval";
 import { OUTDATED_SERVER } from "../../lib/pr/azure";
 import { invalidate, invalidatePrReview, prDetailKey, prStackKey } from "../../lib/pr/cache";
 import { MERGE_METHOD_LABEL, NO_REVIEWED_COMMIT } from "../../lib/pr/mergeMethods";
@@ -94,6 +95,7 @@ const STATUS_COLOR: Record<PrUiStatus, string> = {
  */
 function CommentPrompt({
   label,
+  notice,
   placeholder,
   required,
   pending,
@@ -101,6 +103,8 @@ function CommentPrompt({
   onCancel,
 }: {
   label: string;
+  /** Something to know before confirming, above the comment box. */
+  notice?: string | null;
   placeholder: string;
   required: boolean;
   pending: boolean;
@@ -122,6 +126,11 @@ function CommentPrompt({
       aria-label={label}
       className="flex flex-col gap-2 rounded-md border border-zinc-700 bg-zinc-900 p-2 shadow-lg"
     >
+      {notice && (
+        <p role="status" className="w-72 text-xs text-amber-300">
+          {notice}
+        </p>
+      )}
       <textarea
         ref={textareaRef}
         value={text}
@@ -361,7 +370,7 @@ const TOO_MANY_FILES =
  * The handlers invalidate the PR cache so the cached detail (which fed the
  * draft / mergeable state) is refetched after a publish or vote. `seen` is the
  * head the surface is showing, which a review records as where the user
- * reviewed.
+ * reviewed. An approval goes on the head shown when its form was opened.
  */
 export function usePrActions(
   prRef: PrRef,
@@ -371,12 +380,15 @@ export function usePrActions(
     mergeHeadSha = seen?.headSha,
     mergeRefusal,
     reviewRefusal,
+    newCommits = false,
   }: {
     mergeHeadSha?: string | null;
     /** Why there's no commit to review. Set, it stops approvals and requests for changes. */
     reviewRefusal?: string;
     /** Why there's no commit to pin to, when it isn't that none is known yet. */
     mergeRefusal?: string;
+    /** Whether the provider has commits newer than the ones on screen. */
+    newCommits?: boolean;
   } = {},
 ) {
   // Publishing, approving or merging changes both how this pull request reads
@@ -385,7 +397,15 @@ export function usePrActions(
     invalidate(prDetailKey(ref));
     invalidate(prStackKey(ref));
   };
-  const [open, setOpen] = useState<ReviewAction | null>(null);
+  const [openAction, setOpenAction] = useState<ReviewAction | null>(null);
+  // What was on screen when the approval form opened. Keyed by PR, since this
+  // header stays mounted across a stack's layers.
+  const [approving, setApproving] = useState<{ prKey: string; seen?: SeenCommits } | null>(null);
+  const open = openAction === "approve" && approving?.prKey !== refKey(prRef) ? null : openAction;
+  const setOpen = (next: ReviewAction | null) => {
+    setOpenAction(next);
+    setApproving(next === "approve" ? { prKey: refKey(prRef), seen } : null);
+  };
   const [pending, setPending] = useState<ReviewAction | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Merge controls run on their own pending flag so a merge in flight and a
@@ -416,7 +436,8 @@ export function usePrActions(
     setPending(action);
     setError(null);
     try {
-      await applyReviewAction(prRef, action, body, seen);
+      const at = action === "approve" ? requireOpenedCommit(approving?.seen) : seen;
+      await applyReviewAction(prRef, action, body, at);
       if (action !== "publish") {
         setSubmittedReview({ prKey: refKey(prRef), state: reviewStateFor(action) });
         invalidateLastReview(prRef);
@@ -508,6 +529,12 @@ export function usePrActions(
     mergeRefusal,
     open,
     setOpen,
+    approvalNotice: approvalNotice(
+      prRef.provider,
+      approving?.seen?.headSha,
+      seen?.headSha,
+      newCommits,
+    ),
     pending,
     error,
     setError,
@@ -637,6 +664,7 @@ export function PrActionButtons({
               <div className="absolute right-0 top-full z-20 mt-1">
                 <CommentPrompt
                   label={cfg.confirmLabel}
+                  notice={cfg.key === "approve" ? state.approvalNotice : null}
                   placeholder={cfg.placeholder}
                   required={cfg.requireBody}
                   pending={isPending}
@@ -813,6 +841,7 @@ export default function PrFloatingHeader({
   onBack,
   starred,
   onToggleStar,
+  newCommits = false,
 }: {
   pr: PrSummary;
   detail: PrDetail | null;
@@ -824,6 +853,8 @@ export default function PrFloatingHeader({
   diffHeadSha?: string | null;
   /** Whether the diff on screen stops short of the PR's last file. Merge is refused then. */
   diffIncomplete?: boolean;
+  /** Whether the PR has commits newer than the diff on screen. */
+  newCommits?: boolean;
   /** Whether the diff's commit is unknown because the server is too old to send it. */
   outdatedServer?: boolean;
   /**
@@ -848,6 +879,7 @@ export default function PrFloatingHeader({
     { headSha: diffHeadSha },
     {
       reviewRefusal: diffHeadSha ? undefined : outdatedServer ? OUTDATED_SERVER : NO_DIFF_COMMIT,
+      newCommits,
       ...(prRef.provider !== "github"
         ? { mergeHeadSha: null }
         : diffIncomplete

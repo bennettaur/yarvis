@@ -557,3 +557,95 @@ describe("PrFloatingHeader signed approval", () => {
     unmount();
   });
 });
+
+describe("PrFloatingHeader approval commit", () => {
+  const OLD = "a".repeat(40);
+  const NEW = "b".repeat(40);
+
+  afterAll(resetPrApi);
+
+  const header = (diffHeadSha: string | null, newCommits = false, pr = summary()) =>
+    createElement(PrFloatingHeader, {
+      pr,
+      detail: detail({ viewerReview: "pending" }),
+      diffHeadSha,
+      newCommits,
+      onBack: () => {},
+      starred: false,
+      onToggleStar: async () => {},
+    });
+
+  const open = async (at: string | null = OLD) => {
+    const mounted = await mountForInteraction(header(at));
+    const approve = () =>
+      [...mounted.host.querySelectorAll("button")].filter((b) => b.textContent === "Approve");
+    await act(async () => approve()[0]?.click());
+    return { ...mounted, approve };
+  };
+
+  it("approves the commit the form was opened at and says the PR moved on", async () => {
+    const sent: (string | null | undefined)[] = [];
+    stubPrApi({
+      applyReviewAction: async (_ref, _action, _body, at) => {
+        sent.push(at?.headSha);
+      },
+    });
+    const { host, approve, rerender, unmount } = await open();
+    expect(host.textContent).not.toContain("Your approval goes on");
+    await act(async () => rerender(header(OLD, true)));
+    expect(host.textContent).toContain("Your approval goes on aaaaaaa only");
+    await act(async () => rerender(header(NEW)));
+    expect(host.textContent).toContain("Your approval goes on aaaaaaa only");
+    await act(async () => approve()[1]?.click());
+    await waitFor(() => sent.length === 1, "the approval");
+    expect(sent).toEqual([OLD]);
+    await waitFor(() => !host.querySelector('[role="dialog"]'), "the form to close");
+    unmount();
+  });
+
+  it("sends nothing from a form opened before any commit was on screen", async () => {
+    const sent: unknown[] = [];
+    stubPrApi({
+      applyReviewAction: async (...args) => {
+        sent.push(args);
+      },
+    });
+    const { host, approve, rerender, unmount } = await open(null);
+    await act(async () => rerender(header(NEW)));
+    await act(async () => approve()[1]?.click());
+    await waitFor(() => host.textContent?.includes("open it again") ?? false, "the refusal");
+    expect(sent).toEqual([]);
+    unmount();
+  });
+
+  it("requests changes on the commit on screen", async () => {
+    const sent: unknown[] = [];
+    stubPrApi({
+      applyReviewAction: async (_ref, action, body, at) => {
+        sent.push([action, body, at?.headSha]);
+      },
+    });
+    const { host, rerender, unmount } = await mountForInteraction(header(OLD));
+    const click = (label: string) =>
+      act(async () =>
+        [...host.querySelectorAll("button")].find((b) => b.textContent === label)?.click(),
+      );
+    await click("Request changes");
+    await act(async () => rerender(header(NEW)));
+    const box = host.querySelector("textarea");
+    await act(async () => box && typeInto(box, "Fix it"));
+    await click("Submit");
+    await waitFor(() => sent.length === 1, "the review");
+    expect(sent).toEqual([["request_changes", "Fix it", NEW]]);
+    unmount();
+  });
+
+  it("closes the form when another PR of the stack is shown", async () => {
+    const { host, rerender, unmount } = await open();
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+    const other = summary({ ref: { provider: "github", owner: "octo", repo: "repo", number: 2 } });
+    await act(async () => rerender(header(NEW, false, other)));
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    unmount();
+  });
+});

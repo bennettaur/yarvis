@@ -208,6 +208,7 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
         let pushed = diff.admits(polled: "new", shown: "old")
         #expect(!pushed)
         #expect(diff.head == "old")
+        #expect(diff.hasNewCommits(shown: "old"))
         let text = diff.newCommitsText(shown: "old", provider: .github)
         #expect(text?.contains("stays at old until") == true)
         #expect(text?.contains("checks") == false)
@@ -233,8 +234,10 @@ private func check(_ status: String, _ conclusion: String?) -> PrCheck {
     @Test func anAzureVoteIsSaidToCoverTheNewCommits() {
         let text = diff(at: "old").newCommitsText(shown: "new", provider: .azure)
         #expect(text?.contains("diff stays at old") == true)
-        #expect(text?.contains("your vote covers the whole PR") == true)
+        #expect(text?.contains("vote covers the whole PR, so load them") == true)
         #expect(text?.contains("anything you approve") == false)
+        #expect(diff(at: "old").hasNewCommits(shown: "new"))
+        #expect(!diff(at: "old").hasNewCommits(shown: "old"))
     }
 
     @Test func aDiffWithNoCommitCantBeReviewed() {

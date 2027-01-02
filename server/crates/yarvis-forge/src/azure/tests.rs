@@ -1384,6 +1384,35 @@ async fn refuses_the_head_of_a_forks_pr_and_of_one_azure_hasnt_worked_out() {
 }
 
 #[tokio::test]
+async fn reads_the_commit_last_pushed_to_a_pr() {
+    let mut fork = raw_pr("active");
+    fork["forkSource"] = json!({ "repository": { "name": "web-fork" } });
+    let branch = json!({ "value": [{ "name": "refs/heads/refunds", "objectId": PUSHED }] });
+    let none = json!({ "value": [] });
+    for (pr, refs, pushes, expected) in [
+        (raw_pr("active"), &branch, &two_pushes(), Some(PUSHED)),
+        (fork.clone(), &branch, &two_pushes(), Some("newest")),
+        // The branch was deleted.
+        (raw_pr("active"), &none, &two_pushes(), Some("newest")),
+        // A branch reused after the PR was abandoned isn't part of it.
+        (raw_pr("abandoned"), &branch, &two_pushes(), Some("newest")),
+        // The PR's own commit can trail a push, so it isn't an answer.
+        (raw_pr("active"), &none, &none, None),
+        (fork, &branch, &none, None),
+        // A branch reused after the merge isn't part of the PR.
+        (raw_pr("completed"), &branch, &none, Some(SHA)),
+    ] {
+        let fake = routes(vec![
+            containing("/refs?filter=", refs.clone()),
+            ending("/iterations", pushes.clone()),
+            any(pr),
+        ]);
+        let head = client(fake).pushed_head(&pr_41()).await.unwrap();
+        assert_eq!(head.as_deref(), expected);
+    }
+}
+
+#[tokio::test]
 async fn reads_whether_a_repo_is_private() {
     for (visibility, private) in [
         (json!("private"), Some(true)),

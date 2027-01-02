@@ -806,7 +806,7 @@ async fn logs_the_review_under_its_github_id_which_the_sync_then_recognises() {
         .call(
             "POST",
             "/api/github/pr/o/r/1/reviews",
-            Some(json!({ "event": "APPROVE" })),
+            Some(json!({ "event": "APPROVE", "headSha": "a".repeat(40) })),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -824,7 +824,7 @@ async fn reviews_the_commit_the_client_showed() {
     let head = "a".repeat(40);
     for body in [
         json!({ "event": "APPROVE", "headSha": head }),
-        json!({ "event": "APPROVE" }),
+        json!({ "event": "COMMENT", "body": "hi" }),
     ] {
         let (status, _) = api
             .call("POST", "/api/github/pr/o/r/1/reviews", Some(body))
@@ -834,6 +834,22 @@ async fn reviews_the_commit_the_client_showed() {
     let sent = fake.seen();
     assert_eq!(sent[0].body["commit_id"], head);
     assert!(sent[1].body.get("commit_id").is_none());
+}
+
+#[tokio::test]
+async fn refuses_an_approval_that_names_no_commit() {
+    let (api, fake) = setup(Some("ghp_test")).await;
+    fake.always(json!({ "node_id": "PRR_9" }));
+    let (status, body) = api
+        .call(
+            "POST",
+            "/api/github/pr/o/r/1/reviews",
+            Some(json!({ "event": "APPROVE" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body["error"].as_str().unwrap().contains("headSha"));
+    assert!(fake.seen().is_empty());
 }
 
 #[tokio::test]
@@ -866,7 +882,7 @@ async fn still_logs_the_review_when_githubs_reply_has_no_node_id() {
         .call(
             "POST",
             "/api/github/pr/o/r/1/reviews",
-            Some(json!({ "event": "APPROVE" })),
+            Some(json!({ "event": "APPROVE", "headSha": "a".repeat(40) })),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -906,7 +922,7 @@ async fn approving_retires_the_prs_guide() {
     api.call(
         "POST",
         "/api/github/pr/o/r/1/reviews",
-        Some(json!({ "event": "APPROVE" })),
+        Some(json!({ "event": "APPROVE", "headSha": "a".repeat(40) })),
     )
     .await;
     let (left,): (i64,) = sqlx::query_as("SELECT count(*) FROM pr_guides")

@@ -24,7 +24,7 @@ import {
   usePrActions,
 } from "../pr/PrFloatingHeader";
 import ConfirmDialog from "./ConfirmDialog";
-import NewCommitsBanner from "./NewCommitsBanner";
+import NewCommitsBanner, { hasNewCommits } from "./NewCommitsBanner";
 import { prLabel } from "./ReviewNav";
 import type { PrColor, StaticTabKind } from "./tabs/types";
 import { useDismiss } from "./useDismiss";
@@ -208,7 +208,11 @@ export default function ReviewPrBar({
 }) {
   const { data: detail, loading, refreshing } = usePrDetail(pr.ref);
   const { data: prStatus, refresh: refreshStatus } = usePrStatus(pr.ref);
-  const actions = usePrActions(pr.ref, seenAt(pr), { reviewRefusal: reviewRefusal(seenAt(pr)) });
+  const providerHead = prStatus?.headSha ?? detail?.headSha;
+  const actions = usePrActions(pr.ref, seenAt(pr), {
+    reviewRefusal: reviewRefusal(seenAt(pr)),
+    newCommits: hasNewCommits(pr, providerHead),
+  });
   const linked = useLinkedWorkspace(pr.ref);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [confirmingRemove, setConfirmingRemove] = useState(false);
@@ -227,7 +231,6 @@ export default function ReviewPrBar({
     }, NEW_COMMITS_POLL_MS);
     return () => clearInterval(timer);
   }, [refreshStatus]);
-  const providerHead = prStatus?.headSha ?? detail?.headSha;
 
   const runCheckout = async (op: () => Promise<unknown>) => {
     setCheckoutBusy(true);

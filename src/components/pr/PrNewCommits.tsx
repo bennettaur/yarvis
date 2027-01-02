@@ -32,7 +32,7 @@ export default function PrNewCommits({
         ) : provider === "azure" ? (
           <>
             New commits were pushed. The diff stays at <code>{diffHead.slice(0, 7)}</code> until you
-            load them, but your vote covers the whole PR, new commits included.
+            load them. An Azure DevOps vote covers the whole PR, so load them before you approve.
           </>
         ) : (
           <>

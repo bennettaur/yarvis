@@ -16,6 +16,8 @@ protocol PrProviderSource: AnyObject {
     var mergePin: (head: String?, refusal: String?) { get }
     /// Why a review or comment can't be sent now, or nil.
     var reviewRefusal: String? { get }
+    /// Whether the provider has commits newer than the ones on screen.
+    var hasNewerCommits: Bool { get }
     func loadDetail(force: Bool)
     func loadStack(force: Bool)
     /// A review or comment moved the last-review mark.
@@ -26,6 +28,7 @@ protocol PrProviderSource: AnyObject {
 
 extension PrProviderSource {
     var reviewRefusal: String? { nil }
+    var hasNewerCommits: Bool { false }
 }
 
 extension ReviewPrModel: PrProviderSource {
@@ -34,5 +37,8 @@ extension ReviewPrModel: PrProviderSource {
     /// report stays on screen until the new one is read.
     var reportSeen: SeenCommits { pr.seen.at(head: checklist.value?.headSha) }
     var reviewRefusal: String? { pr.reviewRefusal }
+    var hasNewerCommits: Bool {
+        hasNewCommits(pr, providerHead: status.value?.headSha ?? detail.value?.headSha)
+    }
     var mergePin: (head: String?, refusal: String?) { (pr.seen.headSha, nil) }
 }

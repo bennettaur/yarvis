@@ -346,6 +346,9 @@ The verdict is a summary, not a gate. Both buttons work whatever it says:
 
 - **Approve** says how many things above need an answer and how many checks
   haven't run on this commit, or that something wasn't covered, takes an optional comment, and approves the PR when you submit it.
+  The approval goes on the commit that was on screen when you opened the form.
+  If the PR has moved on since, the form says so; on Azure DevOps, where a vote
+  covers the whole PR, **Refresh** and open the form again to approve.
 - **Request changes** drafts the review from the report: unmet claims,
   outlier questions, high and medium findings, unfinished work, risk concerns
   (with their suggested fix) and failing CI. The ones a reviewer almost
@@ -1569,7 +1572,7 @@ through the whole PR again.
 
 **Where you last reviewed** is recorded for you. Submitting a review (approve,
 request changes or comment) or posting a line comment through Yarvis records
-the commit you were looking at, from a review workspace or the PRs tab. Your
+the commit it went on, from a review workspace or the PRs tab. Your
 own reviews on GitHub, and your votes on Azure DevOps, count too: GitHub says
 which commit each review was made on, and an Azure vote is matched to the push
 it came after. **⋯ → Mark reviewed here** in the PR bar records the checkout's

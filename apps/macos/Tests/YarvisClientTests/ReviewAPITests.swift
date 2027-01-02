@@ -186,6 +186,31 @@ private let workspaceJSON = #"""
         #expect(body?["headSha"] == .string(sha) && body?["endLine"] == .number(3))
     }
 
+    @Test func anApprovalGoesToTheCommitItsFormWasOpenedAt() async throws {
+        let (c, id) = client(200, #"{"ok":true}"#)
+        let base = String(repeating: "c", count: 40)
+        let form = ApprovalForm(ref: gh, opened: SeenCommits(headSha: sha, mergeBaseSha: base))
+        try await form.send(c, body: nil)
+        let (_, body) = try only(id)
+        #expect(body == .object(["event": .string("APPROVE"), "headSha": .string(sha), "mergeBaseSha": .string(base)]))
+        await #expect(throws: ReviewRefused.self) {
+            try await ApprovalForm(ref: gh, opened: SeenCommits()).send(c, body: nil)
+        }
+        #expect(StubProtocol.recorded(id).count == 1)
+    }
+
+    @Test func anApprovalFormSaysWhenThePrHasMovedOn() {
+        let newer = String(repeating: "b", count: 40)
+        let form = ApprovalForm(ref: gh, opened: SeenCommits(headSha: sha))
+        #expect(form.notice(shown: sha, newCommits: false) == nil)
+        #expect(form.notice(shown: nil, newCommits: false) == nil)
+        for notice in [form.notice(shown: newer, newCommits: false), form.notice(shown: sha, newCommits: true)] {
+            #expect(notice?.contains("Your approval goes on aaaaaaa only") == true)
+        }
+        let azure = ApprovalForm(ref: az, opened: SeenCommits(headSha: sha))
+        #expect(azure.notice(shown: newer, newCommits: false)?.contains("Yarvis refuses this one unless aaaaaaa") == true)
+    }
+
     @Test func reviewVerdictsUseEachProvidersVocabulary() async throws {
         let (c, id) = client(200, #"{"ok":true}"#)
         try await c.applyReviewAction(gh, .requestChanges, body: "fix", seen: SeenCommits(headSha: sha))

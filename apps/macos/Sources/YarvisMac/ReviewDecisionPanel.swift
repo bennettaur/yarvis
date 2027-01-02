@@ -19,6 +19,7 @@ struct ReviewDecisionPanel: View {
     }
 
     @State private var mode: Mode?
+    @State private var approval: ApprovalForm?
     @State private var formHeight: CGFloat = 0
 
     private var pr: ReviewPrModel { context.pr }
@@ -37,6 +38,7 @@ struct ReviewDecisionPanel: View {
                     Toggle(m.rawValue, isOn: Binding(get: { mode == m }, set: { on in
                         model.clearDecisionMessages()
                         mode = on ? m : nil
+                        approval = on && m == .approve ? ApprovalForm(ref: pr.ref, opened: pr.seen) : nil
                     }))
                     .toggleStyle(.button)
                 }
@@ -58,7 +60,12 @@ struct ReviewDecisionPanel: View {
         let busy = model.deciding
         switch mode {
         case .approve?:
-            ReviewApproveForm(page: page, busy: busy) { model.approve($0, pr: pr) { mode = nil } }
+            if let approval {
+                ReviewApproveForm(page: page, busy: busy,
+                                  notice: approval.notice(shown: pr.seen.headSha, newCommits: pr.hasNewerCommits)) {
+                    model.approve($0, form: approval, pr: pr) { mode = nil }
+                }
+            }
         case .requestChanges?:
             // GitHub takes a comment only on a file the PR changes; until they are read, any line will do.
             let changed = pr.changedFiles.value.map { Set($0.files.map(\.path)) }
@@ -84,11 +91,14 @@ private struct FormHeight: PreferenceKey {
 private struct ReviewApproveForm: View {
     let page: ReviewPage
     let busy: Bool
+    /// Set once the PR has moved on from the commit this form was opened at.
+    let notice: String?
     let submit: (String) -> Void
     @State private var text = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let notice { Text(notice).font(.caption).foregroundStyle(.orange) }
             if let warning = approvalWarning(page) { Text(warning).font(.caption).foregroundStyle(.orange) }
             TextField("Optional comment for the author", text: $text, axis: .vertical)
                 .lineLimit(2...6)
