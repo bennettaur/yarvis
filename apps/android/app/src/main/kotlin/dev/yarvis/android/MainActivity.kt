@@ -231,7 +231,7 @@ internal sealed interface Route {
 
     /** The files of one of a workspace's repos. */
     @Serializable
-    data class RepoFiles(val workspaceId: String, val workspaceRepoId: String, val repoName: String) : Route
+    data class RepoFiles(val workspaceId: String, val workspaceRepoId: String, val repoName: String, val worktreePath: String = "") : Route
 
     /** One of those files, open for editing. */
     @Serializable
@@ -593,11 +593,13 @@ private fun RouteContent(
                 vm,
                 onOpenTerminal = openTerminal,
                 onOpenTeammates = { navigate { it.push(Route.Teammates(top.id)) } },
-                onOpenFiles = { repo -> navigate { it.push(Route.RepoFiles(top.id, repo.id, repo.repo.name)) } },
+                onOpenFiles = { repo -> navigate { it.push(Route.RepoFiles(top.id, repo.id, repo.repo.name, repo.worktreePath)) } },
             )
         }
         is Route.RepoFiles -> {
-            val vm = viewModel(key = "files:${session.id}:${top.workspaceRepoId}") { RepoFilesViewModel(session.client, top.workspaceId, top.workspaceRepoId) }
+            val vm = viewModel(key = "files:${session.id}:${top.workspaceRepoId}") {
+                RepoFilesViewModel(session.client, top.workspaceId, top.workspaceRepoId, top.worktreePath)
+            }
             RepoFilesScreen(vm, top.repoName, onOpenFile = { path -> navigate { it.push(Route.FileEditor(top.workspaceId, top.workspaceRepoId, path)) } })
         }
         is Route.FileEditor -> {

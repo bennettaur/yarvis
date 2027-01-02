@@ -47,10 +47,11 @@ Automations and Factory. It does nine things:
   agent team's teammates, one at a time. **Files** on a repo browses its worktree a
   folder at a time, with a path at the top to go back up and a search over every
   file. Ignored files such as `.env` are included (for one in a folder that is
-  ignored as a whole, type its path). A file opens in a plain text editor, which
-  has the web editor's rules: a save is refused if the file changed since you
-  opened it, and you then reload or overwrite. It can't create files, and
-  unsaved text is lost if Android closes the app.
+  ignored as a whole, type its path). A full path works too, if it's in the
+  repo's own worktree. A file opens in a plain text editor, which has the web
+  editor's rules: a save is refused if the file changed since you opened it, and
+  you then reload or overwrite. It can't create files, and unsaved text is lost
+  if Android closes the app. A markdown file also has a **Preview** button.
 - **Heads down**: the web's Heads down page. Start, pause, resume, wake and stop
   a run, set when it stops, and clear old work. Questions, approvals and held
   merges wait under **Needs you**, above the tabs, with merge alerts after them.
@@ -224,9 +225,10 @@ devices list, so you can revoke it there.
   reaches a WebView: markdown renders as a reply does, and
   `ui/artifacts/Diagram.kt` keeps only the properties the web keeps, which
   `DiagramView.kt` draws on a Compose canvas. Web links open in the browser, and
-  one from an untrusted artifact shows its full address and asks first.
-  `yarvis://artifact/` links open the artifact and `yarvis://tab/` links open the
-  page, if the app has it. An untrusted artifact's do nothing.
+  one from an untrusted artifact or a previewed markdown file shows its full
+  address and asks first. `yarvis://artifact/` links open the artifact and
+  `yarvis://tab/` links open the page, if the app has it. Those in an untrusted
+  artifact or a previewed file do nothing.
 - Terminals attach over `/api/pty/{id}` with OkHttp (`api/PtyConnection.kt`).
   The token goes in the first message, a reconnect resumes from the last byte
   received, and an agent session's id is checked with `pty_exists` before each

@@ -837,6 +837,16 @@ The column beside the terminals shows the workspace's files and PR state.
 The editor is CodeMirror with the file's own syntax highlighting. A file type
 it doesn't know opens without colors.
 
+To open a file by its path, such as one Claude just wrote, paste the path into
+the field above the list and press Enter. It takes a full path (not one starting
+with `~`), or one relative to the worktree or to the workspace folder. The file
+has to be in one of the workspace's worktrees: a file elsewhere on the Mac, or
+in the workspace folder itself, isn't opened. Ignored files work too.
+
+A markdown file has **Edit** and **Preview** in its header, and one opened by its
+path starts on **Preview**. The preview includes your unsaved edits. Raw HTML
+isn't rendered, and images aren't loaded.
+
 Binary files, files that aren't valid UTF-8, and files over 2 MB are described
 instead of opened. Saving one back would rewrite bytes the editor never showed
 you.
@@ -863,7 +873,8 @@ through the repo a folder at a time: tap a folder to open it, and a name in the
 path at the top, or Back, to go up. The search covers every file, whichever
 folder is open. Files git ignores, such as `.env`, are there too, except those
 in a folder that is ignored as a whole. For one of those, type its path in the
-search. As on the web, a file filled in from 1Password can't be opened.
+search. A full path in the repo's own worktree works there too, and a markdown
+file has a **Preview** button. As on the web, a file filled in from 1Password can't be opened.
 
 ### Changed, and reviewing your own work
 

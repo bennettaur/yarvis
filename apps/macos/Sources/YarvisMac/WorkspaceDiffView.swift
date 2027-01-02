@@ -284,7 +284,10 @@ struct WorkspaceEditorView: View {
                 Text(model.path).font(.callout.monospaced()).lineLimit(1).truncationMode(.head)
                 if model.dirty { Text("●").foregroundStyle(.orange) }
                 Spacer()
-                if let error = model.buffer.error { Text(error).font(.caption).foregroundStyle(.red).lineLimit(2) }
+                if model.buffer.loaded, let error = model.buffer.error {
+                    Text(error).font(.caption).foregroundStyle(.red).lineLimit(2)
+                }
+                if model.canPreview { DiffPreviewPicker(preview: $model.preview, sourceLabel: "Edit") }
                 Button(model.dirty ? "Revert" : "Reload", action: model.revert).controlSize(.small)
                 Button("Save", action: model.save)
                     .controlSize(.small)
@@ -308,8 +311,12 @@ struct WorkspaceEditorView: View {
                 Text("\(message) (\(model.buffer.size) bytes)")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if !model.buffer.loaded, let error = model.buffer.error {
+                Text(error).foregroundStyle(.red).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if !model.buffer.loaded {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.canPreview, model.preview {
+                MarkdownPreview(content: model.buffer.text)
             } else {
                 TextEditor(text: $model.buffer.text)
                     .font(.system(.callout, design: .monospaced))

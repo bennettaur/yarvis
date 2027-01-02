@@ -15,6 +15,8 @@ final class WorkspaceEditorModel {
     private unowned let app: AppModel
 
     var buffer = EditorBuffer()
+    /// Showing a markdown file rendered rather than as its source.
+    var preview = false
     private(set) var saving = false
     private var tasks: [Task<Void, Never>] = []
 
@@ -37,6 +39,8 @@ final class WorkspaceEditorModel {
     private func run(_ body: @escaping @MainActor () async -> Void) {
         tasks.append(Task { await body() })
     }
+
+    var canPreview: Bool { isMarkdownPath(path) }
 
     var dirty: Bool { buffer.dirty }
 

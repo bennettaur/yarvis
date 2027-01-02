@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
@@ -43,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -61,6 +63,9 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.mikepenz.markdown.m3.Markdown
+import com.mikepenz.markdown.model.rememberMarkdownState
+import dev.yarvis.android.ui.artifacts.ModelLinks
 
 /** A repo's folders and files. A search covers the whole repo, whichever folder is open. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -215,6 +220,7 @@ private val FolderIcon: ImageVector by lazy {
 fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     var pendingAction by remember { mutableStateOf<PendingAction?>(null) }
+    var preview by rememberSaveable(path) { mutableStateOf(false) }
     // A running save counts too: the text may have been changed back to what was last saved.
     val unsettled = state.dirty || state.saving
     BackHandler(enabled = unsettled) { pendingAction = PendingAction.Leave }
@@ -242,6 +248,7 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
                 modifier = Modifier.weight(1f),
             )
             if (state.editable) {
+                if (isMarkdownPath(path)) TextButton(onClick = { preview = !preview }) { Text(if (preview) "Edit" else "Preview") }
                 TextButton(onClick = { pendingAction = PendingAction.Reload }, enabled = state.dirty && !state.busy) { Text("Revert") }
                 Button(onClick = viewModel::save, enabled = state.dirty && !state.busy && !state.conflict) {
                     Text(if (state.saving) "Saving…" else "Save")
@@ -259,6 +266,7 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(12.dp),
             )
+            preview -> MarkdownFile(state.text, Modifier.weight(1f))
             else -> UnlearnedInput {
                 OutlinedTextField(
                     value = state.text,
@@ -294,6 +302,18 @@ fun FileEditorScreen(viewModel: FileEditorViewModel, path: String, onClose: () -
             },
             dismissButton = { TextButton(onClick = { pendingAction = null }) { Text("Keep editing") } },
         )
+    }
+}
+
+/** A markdown file, rendered. Anyone may have written it, so a link shows its address and asks before it opens. */
+@Composable
+private fun MarkdownFile(text: String, modifier: Modifier) {
+    Box(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        if (text.isBlank()) {
+            Text("This file is empty.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            ModelLinks(untrusted = true, onOpenArtifact = null) { Markdown(rememberMarkdownState(text, retainState = true)) }
+        }
     }
 }
 

@@ -141,7 +141,7 @@ export default function TerminalTabs({
   onFileEditorOpened,
   renderFileEditor,
   dirtyEditorKeys,
-  onDiscardEditor,
+  onCloseEditor,
   openSetupLog = null,
   onSetupLogOpened,
   renderSetupLog,
@@ -184,9 +184,9 @@ export default function TerminalTabs({
    * and the only way closing one knows to ask first.
    */
   dirtyEditorKeys?: ReadonlySet<string>;
-  /** Called when an editor tab with unsaved edits is closed and the user
-   *  confirmed losing them, so the owner can drop the buffer it is holding. */
-  onDiscardEditor?: (file: FileTabTarget) => void;
+  /** Called when an editor tab is closed, once the user has confirmed losing any
+   *  unsaved edits, so the owner can drop what it is holding for the file. */
+  onCloseEditor?: (file: FileTabTarget) => void;
   /**
    * A workspace repo's setup log to open in a tab, using the same
    * request/consume pattern as `openFileDiff`. Setting this opens a new tab or
@@ -558,10 +558,13 @@ export default function TerminalTabs({
       if (!tab) return;
       // An editor tab's buffer belongs to the surface's owner and closing the tab
       // is what drops it, so this is the last chance to keep the edits.
-      if (tab.kind === "editor" && dirtyTabIds.has(tabId)) {
-        const ok = window.confirm(`“${tab.title}” has unsaved changes. Close it and lose them?`);
-        if (!ok) return;
-        onDiscardEditor?.({ repoId: tab.repoId, path: tab.path, worktree: tab.worktree });
+      if (tab.kind === "editor") {
+        if (
+          dirtyTabIds.has(tabId) &&
+          !window.confirm(`“${tab.title}” has unsaved changes. Close it and lose them?`)
+        )
+          return;
+        onCloseEditor?.({ repoId: tab.repoId, path: tab.path, worktree: tab.worktree });
       }
       // Only terminal tabs own PTYs; the rest close with no busy check or kill.
       const leafIds = tab.kind === "terminal" ? allLeafIds(tab.root) : [];
@@ -582,7 +585,7 @@ export default function TerminalTabs({
       );
       setState((prev) => stateAfterCloseTab(prev, tabId, initialTab, pinnedIds));
     },
-    [state.tabs, storageKey, initialTab, pinnedIds, dirtyTabIds, onDiscardEditor],
+    [state.tabs, storageKey, initialTab, pinnedIds, dirtyTabIds, onCloseEditor],
   );
 
   const splitFocused = useCallback(

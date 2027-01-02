@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { clipboardSafePath, clipboardSafeText, clipboardSafeUrl } from "../lib/clipboard";
+import { setEditorPreview } from "../lib/editorPreviews";
+import { draftKey } from "../lib/fileDrafts";
 import { buildFileTree } from "../lib/fileTree";
 import { requestOpenPr } from "../lib/nav";
+import { locatePastedPath, type RepoWorktree } from "../lib/pastedPath";
 import { pollWhileVisible } from "../lib/pollWhileVisible";
 import { refKey } from "../lib/pr/ref";
 import type { PrSummary } from "../lib/pr/types";
@@ -119,11 +122,27 @@ export default function WorkspaceSidePanel({
   const worktreePath = worktree.primary ? undefined : worktree.path;
   const optionCount = repos.reduce((n, r) => n + worktreesFor(r).length, 0);
 
-  const fileRequest = (path: string): OpenFileDiff => ({
-    repoId: repo.id,
+  const viewed: RepoWorktree = { repoId: repo.id, worktree };
+  const fileRequest = (path: string, source = viewed): OpenFileDiff => ({
+    repoId: source.repoId,
     path,
-    ...(worktreePath ? { worktree: worktreePath, worktreeLabel: worktreeLabel(worktree) } : {}),
+    ...(source.worktree.primary
+      ? {}
+      : { worktree: source.worktree.path, worktreeLabel: worktreeLabel(source.worktree) }),
   });
+
+  /** Opens a pasted path in the editor, a markdown file on its preview. False
+   *  when the path isn't in any of the workspace's worktrees. */
+  const openPastedPath = (pasted: string, files: string[]): boolean => {
+    const all = repos.flatMap((r) => worktreesFor(r).map((w) => ({ repoId: r.id, worktree: w })));
+    const file = locatePastedPath(pasted, all, viewed, files);
+    if (!file) return false;
+    const request = fileRequest(file.path, file);
+    // The editor ignores this for a file that isn't markdown.
+    setEditorPreview(draftKey(workspaceId, request.repoId, request.path, request.worktree), true);
+    onEditFile(request);
+    return true;
+  };
 
   const worktreeOptions = (r: WorkspaceRepoDetail) =>
     worktreesFor(r).map((w) => (
@@ -200,6 +219,7 @@ export default function WorkspaceSidePanel({
             repoId={repo.id}
             worktree={worktreePath}
             onEditFile={(path) => onEditFile(fileRequest(path))}
+            onOpenPath={openPastedPath}
           />
         )}
         {view === "changes" && (
@@ -354,16 +374,53 @@ function FileListHeader({ paths, noun }: { paths: string[]; noun: string }) {
   );
 }
 
+/** Opens a file by its path, such as one the agent just printed. */
+function OpenPathForm({ onOpen }: { onOpen: (pasted: string) => boolean }) {
+  const [pasted, setPasted] = useState("");
+  const [notFound, setNotFound] = useState(false);
+  return (
+    <form
+      className="mb-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!pasted.trim()) return;
+        const opened = onOpen(pasted);
+        setNotFound(!opened);
+        if (opened) setPasted("");
+      }}
+    >
+      <input
+        aria-label="Open a file by path"
+        placeholder="Paste a file path and press Enter"
+        value={pasted}
+        onChange={(e) => {
+          setPasted(e.target.value);
+          setNotFound(false);
+        }}
+        className="w-full rounded-md border border-zinc-700 bg-zinc-800 px-2 py-1 font-mono text-xs outline-none"
+      />
+      {notFound && (
+        <p role="alert" className="mt-1 text-xs text-red-400">
+          That isn't in this workspace's worktrees. Paste a full path (not one starting with ~), or
+          one relative to the repo.
+        </p>
+      )}
+    </form>
+  );
+}
+
 function FilesView({
   workspaceId,
   repoId,
   worktree,
   onEditFile,
+  onOpenPath,
 }: {
   workspaceId: string;
   repoId: string;
   worktree: string | undefined;
   onEditFile: (path: string) => void;
+  onOpenPath: (pasted: string, files: string[]) => boolean;
 }) {
   const load = useCallback(
     () => workspaceRepoFiles(workspaceId, repoId, worktree),
@@ -375,11 +432,24 @@ function FilesView({
   // this list is the whole worktree and the poll re-runs every few seconds.
   const tree = useMemo(() => (data ? buildFileTree(data, (path) => path) : []), [data]);
 
-  if (error) return <p className="text-xs text-red-400">{error}</p>;
-  if (!data) return <LoadingIndicator className="text-xs text-zinc-500" />;
-  if (data.length === 0) return <p className="text-xs text-zinc-500">No files.</p>;
+  const openPathForm = <OpenPathForm onOpen={(pasted) => onOpenPath(pasted, data ?? [])} />;
+  if (error || !data || data.length === 0) {
+    return (
+      <>
+        {openPathForm}
+        {error ? (
+          <p className="text-xs text-red-400">{error}</p>
+        ) : data ? (
+          <p className="text-xs text-zinc-500">No files.</p>
+        ) : (
+          <LoadingIndicator className="text-xs text-zinc-500" />
+        )}
+      </>
+    );
+  }
   return (
     <>
+      {openPathForm}
       <FileListHeader paths={data} noun="file" />
       <ul className="space-y-0.5 font-mono text-xs text-zinc-400">
         <FileTreeRows

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getEditorPlace, setEditorPlace } from "../../lib/editorPlaces";
+import { setEditorPreview, useEditorPreview } from "../../lib/editorPreviews";
 import { clearDraft, draftKey, getDraft, setDraft, useDraft } from "../../lib/fileDrafts";
+import { isMarkdownPath } from "../../lib/markdownFile";
 import {
   FileConflictError,
   type FileUnreadable,
@@ -8,6 +10,7 @@ import {
   type WorkspaceFile,
   workspaceRepoFile,
 } from "../../lib/workspaces";
+import { DiffPreviewToggle, MarkdownPreview } from "../diff/MarkdownPreview";
 import CodeEditor from "../editor/CodeEditor";
 import LoadingIndicator from "../LoadingIndicator";
 
@@ -59,6 +62,8 @@ export default function WorkspaceFileEditor({
 
   const key = draftKey(workspaceId, repoId, path, worktree);
   const draft = useDraft(key);
+  const canPreview = isMarkdownPath(path);
+  const showPreview = useEditorPreview(key) && canPreview;
 
   /** `live` is false once a newer read has been asked for, so two reads that
    *  resolve out of order can't leave the older one's file on screen. */
@@ -172,12 +177,28 @@ export default function WorkspaceFileEditor({
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-zinc-950">
+    // biome-ignore lint/a11y/noStaticElementInteractions: focusable so Cmd+S also works in the preview, where CodeMirror and its keymap are gone
+    <div
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (!showPreview || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "s") return;
+        e.preventDefault();
+        void save(draft?.baseHash ?? file?.hash ?? null);
+      }}
+      className="flex h-full min-h-0 flex-col bg-zinc-950 outline-none"
+    >
       <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 px-3 py-1.5">
         <span className="min-w-0 flex-1 truncate font-mono text-xs text-zinc-300" title={path}>
           {path}
           {dirty && <span className="ml-1.5 text-amber-400">●</span>}
         </span>
+        {canPreview && (
+          <DiffPreviewToggle
+            sourceLabel="Edit"
+            preview={showPreview}
+            onChange={(next) => setEditorPreview(key, next)}
+          />
+        )}
         <button
           type="button"
           onClick={() => void reload()}
@@ -230,6 +251,10 @@ export default function WorkspaceFileEditor({
           <p className="p-3 text-xs text-zinc-500">
             {UNREADABLE_REASON[file.unreadable]} ({file.size.toLocaleString()} bytes)
           </p>
+        ) : showPreview ? (
+          <div className="h-full overflow-y-auto">
+            <MarkdownPreview content={text} />
+          </div>
         ) : (
           <CodeEditor
             value={text}
