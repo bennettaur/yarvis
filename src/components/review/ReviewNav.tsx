@@ -11,6 +11,7 @@ import CommitsList from "./nav/CommitsList";
 import StackLayers from "./nav/StackLayers";
 import { prColor } from "./prColors";
 import { STATIC_TAB_LABEL } from "./tabs/registry";
+import { setupStatusText } from "./tabs/SetupTab";
 import type { PrColor, StaticTabKind, TabSpec } from "./tabs/types";
 
 /** "repo#12": the short name a PR goes by in the nav and before its tab titles. */
@@ -147,6 +148,7 @@ function PrGroup({
   const open = (kind: StaticTabKind) => openTab({ kind, prId: pr.id });
   const needsSetupAnswer =
     pr.worktreeStatus === "ready" && pr.setupConsent === null && pr.setupStatus === null;
+  const setupStatus = setupStatusText(pr);
 
   return (
     <section className="border-b border-zinc-800" aria-label={prLabel(pr)}>
@@ -203,6 +205,19 @@ function PrGroup({
               className="mx-3 my-1 block text-left text-xs text-amber-300 hover:text-amber-200"
             >
               Setup hasn't run · review the script…
+            </button>
+          )}
+          {setupStatus && (
+            <button
+              type="button"
+              onClick={() => open("setup")}
+              className={`mx-3 my-1 block text-left text-xs ${
+                pr.setupStatus === "failed"
+                  ? "text-red-400 hover:text-red-300"
+                  : "text-zinc-400 hover:text-zinc-200"
+              }`}
+            >
+              {setupStatus} · see the output
             </button>
           )}
           <Section title="Changed files" count={changed.data?.files.length} defaultOpen>

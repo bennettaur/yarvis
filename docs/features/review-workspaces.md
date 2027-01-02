@@ -1832,6 +1832,14 @@ so you aren't asked again for that PR. If the script or the PR's head changed
 after the prompt opened, the answer is refused and the prompt reloads to show
 what would run now.
 
+Once you agree, a **Setup** tab opens with the script's output as it arrives.
+The PR's group in the nav then says whether setup is running, finished or
+failed; click that to open the tab again. When setup ends, the tab keeps the
+last 16 KB of output and, for a failure, why it failed. **Run again…** opens the
+prompt again after a failure, or when Yarvis restarted while setup was running.
+Anything that looks like a token or key is hidden from the output, but a secret
+in a form Yarvis doesn't recognise still shows.
+
 Until setup has run, code navigation only uses what is in the checkout, and
 mutation testing stays off.
 

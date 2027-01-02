@@ -469,7 +469,7 @@ async fn run_setup(
         return Ok(0);
     };
     let workspace_repo_id = wr.id;
-    let mut on_chunk = |text: &str| {
+    let mut on_chunk = |_, text: &str| {
         run.emit(ProvisionEvent::Log {
             workspace_repo_id,
             text: text.to_string(),

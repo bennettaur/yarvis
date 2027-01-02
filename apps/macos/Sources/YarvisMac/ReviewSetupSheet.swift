@@ -111,9 +111,12 @@ struct ReviewSetupSheet: View {
         error = nil
         Task {
             do {
-                _ = try await workspace.client.answerReviewSetup(workspaceId: workspace.id, prId: pr.prId, grant: grant,
-                                                                 script: info.script, headSha: info.headSha)
+                let answered = try await workspace.client.answerReviewSetup(
+                    workspaceId: workspace.id, prId: pr.prId, grant: grant, script: info.script, headSha: info.headSha)
                 await workspace.read()
+                if answered.setupStatus == "running" {
+                    workspace.openTab(ReviewTabSpec(kind: .setup, prId: pr.prId))
+                }
                 dismiss()
             } catch YarvisError.http(status: 409, _, _) {
                 error = "The setup script or the PR's head changed since this opened. Check what would run now "

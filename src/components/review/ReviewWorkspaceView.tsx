@@ -547,8 +547,9 @@ export default function ReviewWorkspaceView({
           workspaceId={workspaceId}
           pr={consentPr}
           onClose={() => setConsentPr(null)}
-          onAnswered={() => {
+          onAnswered={(answered) => {
             setConsentPr(null);
+            if (answered.setupStatus === "running") open({ kind: "setup", prId: answered.id });
             void refresh();
           }}
         />

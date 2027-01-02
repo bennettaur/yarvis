@@ -8,7 +8,7 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
     public enum Kind: String, Codable, Sendable, CaseIterable {
         case description, reviewers, checks, comments
         case sinceReview = "since-review"
-        case guide, story, verification, diagram, mutation, claude
+        case guide, story, verification, diagram, mutation, setup, claude
         case diff, file
         case sinceFile = "since-file"
         case commit
@@ -18,7 +18,7 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
         /// Static tabs sit at the left of each strip in this order.
         public static let staticOrder: [Kind] = [
             .description, .reviewers, .checks, .comments, .sinceReview, .guide, .story, .verification,
-            .diagram, .mutation, .claude,
+            .diagram, .mutation, .setup, .claude,
         ]
 
 
@@ -34,6 +34,7 @@ public struct ReviewTabSpec: Codable, Sendable, Hashable, Identifiable {
             case .verification: return "Verification"
             case .diagram: return "Flow diagram"
             case .mutation: return "Mutation testing"
+            case .setup: return "Setup"
             case .claude: return "Ask Claude"
             case .diff: return "Diff"
             case .file: return "File"

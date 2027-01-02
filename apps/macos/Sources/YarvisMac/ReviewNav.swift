@@ -140,6 +140,12 @@ private struct ReviewNavPrGroup: View {
                 .font(.caption)
                 .foregroundStyle(.orange)
         }
+        if let status = setupStatusText(pr.pr) {
+            Button("\(status) · see the output") { model.openTab(ReviewTabSpec(kind: .setup, prId: pr.prId)) }
+                .buttonStyle(.plain)
+                .font(.caption)
+                .foregroundStyle(pr.pr.setupStatus == "failed" ? .red : .secondary)
+        }
         DisclosureGroup(isExpanded: $filesOpen) {
             ReviewChangedFilesTree(model: model, pr: pr,
                                    activePath: activeKind == .diff ? active?.path : nil)

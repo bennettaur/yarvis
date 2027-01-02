@@ -59,4 +59,24 @@ describe("ReviewNav", () => {
       { kind: "diagram", prId: "pr1" },
     ]);
   });
+
+  it("says how setup went and opens its output", async () => {
+    const opened: TabSpec[] = [];
+    const mounted = await mountForInteraction(
+      createElement(ReviewNav, {
+        workspaceId: "ws",
+        prs: [{ ...pr, setupConsent: "granted", setupStatus: "failed" }],
+        active: null,
+        progress: new Map(),
+        openTab: (spec) => opened.push(spec),
+        onSetup: () => {},
+        onAddStackLayers: async () => {},
+      }),
+    );
+    unmount = mounted.unmount;
+    [...mounted.host.querySelectorAll("button")]
+      .find((b) => b.textContent === "Setup failed · see the output")
+      ?.click();
+    expect(opened).toEqual([{ kind: "setup", prId: "pr1" }]);
+  });
 });

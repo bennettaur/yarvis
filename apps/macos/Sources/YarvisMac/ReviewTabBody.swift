@@ -26,6 +26,7 @@ struct ReviewTabBody: View {
         case .verification: ReviewVerificationTab(context: context)
         case .diagram: ReviewDiagramTab(context: context)
         case .mutation: ReviewMutationTab(context: context)
+        case .setup: ReviewSetupTab(context: context)
         }
     }
 }

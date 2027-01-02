@@ -47,6 +47,7 @@ export const STATIC_ORDER: StaticTabKind[] = [
   "verification",
   "diagram",
   "mutation",
+  "setup",
   "claude",
 ];
 

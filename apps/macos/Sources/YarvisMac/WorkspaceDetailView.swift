@@ -586,6 +586,7 @@ struct LogPane: View {
                     .padding(10)
                 Color.clear.frame(height: 1).id("end")
             }
+            .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             .onChange(of: text) { proxy.scrollTo("end", anchor: .bottom) }
         }
     }

@@ -7,6 +7,7 @@ import FileTab from "./FileTab";
 import GuideTab from "./GuideTab";
 import MutationTab from "./MutationTab";
 import SessionTab from "./SessionTab";
+import SetupTab from "./SetupTab";
 import SinceFileTab from "./SinceFileTab";
 import SinceReviewTab from "./SinceReviewTab";
 import { ChecksTab, CommentsTab, DescriptionTab, ReviewersTab } from "./StaticTabs";
@@ -25,6 +26,7 @@ export const STATIC_TAB_LABEL: Record<StaticTabKind, string> = {
   verification: "Verification",
   diagram: "Flow diagram",
   mutation: "Mutation testing",
+  setup: "Setup",
   claude: "Ask Claude",
 };
 
@@ -120,6 +122,8 @@ export function renderTab(spec: TabSpec, ctx: TabContext): ReactNode {
       return <DiagramTab ctx={ctx} />;
     case "mutation":
       return <MutationTab ctx={ctx} />;
+    case "setup":
+      return <SetupTab ctx={ctx} />;
     case "claude":
       return <ClaudeTab ctx={ctx} />;
   }
