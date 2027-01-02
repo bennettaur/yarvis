@@ -204,6 +204,16 @@ describe("ShapingRunPage", () => {
     expect(button(host, "Edit")).toBeUndefined();
   });
 
+  it("returns focus to Finish when the confirmation is cancelled", async () => {
+    const host = await mountPage();
+    const finish = button(host, "Finish");
+    finish?.click();
+    await shows(host, "deletes its workspace");
+    button(host, "Cancel")?.click();
+    await waitFor(() => document.activeElement === finish, "focus back on Finish");
+    expect(calls).toEqual([]);
+  });
+
   it("accepts the plan as reviewed and edited, then links to its builds", async () => {
     const host = await mountPage();
     button(host, "Build it")?.click();

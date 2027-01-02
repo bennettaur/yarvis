@@ -63,7 +63,7 @@ extension Scope {
         case .read: return "see data and events"
         case .chat: return "chat and drive workspaces"
         case .terminal: return "open terminals"
-        case .approve: return "answer approvals"
+        case .approve: return "answer approvals, merge factory PRs or past branch rules, allow PR setup scripts, mark or unmark PRs safe to ship"
         case .admin: return "manage devices and secrets"
         }
     }

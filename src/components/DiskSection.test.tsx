@@ -145,6 +145,18 @@ describe("DiskSection", () => {
     expect(field(host, "Pause agents below (GB)").placeholder).toBe("25");
   });
 
+  it("loads the stored values into the fields", async () => {
+    stored = settings({
+      diskWarningFreeGb: 80,
+      diskCriticalFreeGb: 10,
+      sharedCargoTargetDir: "/stored",
+    });
+    const host = await mount();
+    await waitFor(() => field(host, "Warn below (GB)").value === "80", "the thresholds to load");
+    expect(field(host, "Pause agents below (GB)").value).toBe("10");
+    expect(field(host, "Shared Cargo build folder").value).toBe("/stored");
+  });
+
   it("saves typed thresholds, and blank as the default", async () => {
     const host = await mount();
     type(field(host, "Warn below (GB)"), "80");
@@ -182,6 +194,38 @@ describe("DiskSection", () => {
     click(host, "Save folder");
     await outcome(host);
     expect(settingsApi.setSharedCargoTargetDir).toHaveBeenLastCalledWith(null);
+  });
+
+  it("keeps what is typed in the Cargo folder when the thresholds are saved", async () => {
+    const host = await mount();
+    type(field(host, "Shared Cargo build folder"), "/typed");
+    click(host, "Save thresholds");
+    await outcome(host);
+    expect(field(host, "Shared Cargo build folder").value).toBe("/typed");
+  });
+
+  it("keeps the typed thresholds when the Cargo folder is saved", async () => {
+    const host = await mount();
+    type(field(host, "Warn below (GB)"), "80");
+    type(field(host, "Pause agents below (GB)"), "10");
+    click(host, "Save folder");
+    await outcome(host);
+    expect(field(host, "Warn below (GB)").value).toBe("80");
+    expect(field(host, "Pause agents below (GB)").value).toBe("10");
+  });
+
+  it("drops the scanned list when a cleanup fails", async () => {
+    (disk.cleanBuildFolders as ReturnType<typeof spyOn>).mockImplementationOnce(async () => {
+      throw new Error("the cleanup timed out");
+    });
+    const host = await mount();
+    click(host, "Scan build folders");
+    await waitFor(() => host.textContent?.includes("Old fix") ?? false, "the scan");
+    const reads = (disk.getDiskStatus as ReturnType<typeof spyOn>).mock.calls.length;
+    click(host, "Clean 1 build folder");
+    await waitFor(() => host.textContent?.includes("the cleanup timed out") ?? false, "the error");
+    expect((disk.getDiskStatus as ReturnType<typeof spyOn>).mock.calls.length).toBe(reads + 1);
+    await waitFor(() => !host.textContent?.includes("Old fix"), "the old list to go");
   });
 
   it("cleans only the workspaces the scan marked cleanable, after confirming", async () => {

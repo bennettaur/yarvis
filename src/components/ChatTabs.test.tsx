@@ -691,6 +691,8 @@ describe("ChatTabs", () => {
     dialogButton(host, "Cancel").click();
     await waitFor(() => dialog(host) === null, "the confirmation to close");
     expect(deleted).toEqual([]);
+    const trash = buttonLabelled(host, "Delete Plan my week");
+    await waitFor(() => document.activeElement === trash, "focus back on the row's button");
 
     buttonLabelled(host, "Delete Plan my week")!.click();
     await waitFor(() => dialog(host) !== null, "the confirmation");

@@ -70,6 +70,8 @@ let noJobs = false;
 const running = new Set<string>();
 /** Set by a test that wants the next write to wait until it says so. */
 let saveGate: Promise<void> | null = null;
+/** Set by a test that wants the next read of the job list to wait until it says so. */
+let listGate: Promise<void> | null = null;
 /** The same for a write to anything but a job. */
 let formGate: Promise<void> | null = null;
 /** Set by a test that wants a chat task to have run already. */
@@ -123,6 +125,7 @@ stubSidecarApi({
       });
     }
     if (path.startsWith("/api/jobs/agent-jobs")) {
+      if (listGate) await listGate;
       if (noJobs) return json({ jobs: [] });
       return json({
         jobs: [
@@ -200,6 +203,7 @@ afterEach(() => {
   runOutcome = { ran: true, status: "ok", detail: "done" };
   runGate = null;
   saveGate = null;
+  listGate = null;
   formGate = null;
   taskGone = false;
   running.clear();
@@ -493,6 +497,7 @@ describe("the job list's search, menu and unsaved edits", () => {
     button(host, "Keep editing").click();
     await waitFor(() => host.querySelector('[role="alertdialog"]') === null, "the prompt to go");
     expect(field(host, "What this job is for")?.value).toBe("edited");
+    await waitFor(() => document.activeElement === row(host, "Repo audit"), "focus on the row");
 
     button(host, "New").click();
     await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
@@ -517,6 +522,25 @@ describe("the job list's search, menu and unsaved edits", () => {
     await waitFor(() => listReads() > reads && canSave(host), "the save");
     row(host, "Repo audit").click();
     await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the other job");
+  });
+
+  it("opens a job with its saved values before the list is read again", async () => {
+    await editMorningSweep();
+    let release = () => {};
+    listGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    const reads = listReads();
+    button(host, "Save changes").click();
+    // The list is asked for only once the save has answered.
+    await waitFor(() => listReads() > reads, "the reload to start");
+    row(host, "Repo audit").click();
+    await waitFor(() => field(host, "Morning sweep")?.value === "Repo audit", "the other job");
+    row(host, "Morning sweep").click();
+    await waitFor(() => field(host, "Morning sweep")?.value === "Morning sweep", "the job again");
+    expect(field(host, "What this job is for")?.value).toBe("edited");
+    release();
+    await waitFor(() => canSave(host), "the save to finish");
   });
 
   /** Holds the next write until the returned function is called. */
@@ -857,6 +881,22 @@ describe("the job list's search, menu and unsaved edits", () => {
       "the list to be read again",
     );
     expect(requested).toContain(`DELETE /api/jobs/agent-jobs/${PAUSED_JOB.id}`);
+  });
+
+  it("returns focus to what asked when a delete is cancelled", async () => {
+    const cancel = async () => {
+      await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the confirm");
+      button(host.querySelector('[role="alertdialog"]') as HTMLElement, "Cancel").click();
+      await waitFor(() => host.querySelector('[role="alertdialog"]') === null, "it to go");
+    };
+    const cross = host.querySelector<HTMLButtonElement>('[aria-label="Delete Repo audit"]');
+    cross?.click();
+    await cancel();
+    await waitFor(() => document.activeElement === cross, "focus on the ✕");
+
+    button(await openMenu(host, "Morning sweep"), "Delete…").click();
+    await cancel();
+    await waitFor(() => document.activeElement === row(host, "Morning sweep"), "focus on the row");
   });
 
   /** Deletes a job from its row's menu, through the confirm. */
@@ -1445,6 +1485,21 @@ describe("the other kinds of automation", () => {
       tools: ["slack_read_channel"],
       body: "Tell me what shipped.",
     });
+  });
+
+  it("returns focus to the kind radio after Keep editing", async () => {
+    await open();
+    await openNew("Watch");
+    await waitFor(() => field(host, "Release 2.4 is out") !== null, "the watch form");
+    type(host, "Release 2.4 is out", "Deploy done");
+    // Clicked, not focused first: WebKit doesn't focus a pressed control.
+    const other = [...host.querySelectorAll<HTMLInputElement>('input[type="radio"]')].find(
+      (radio) => !radio.checked,
+    ) as HTMLInputElement;
+    other.click();
+    await waitFor(() => host.querySelector('[role="alertdialog"]') !== null, "the prompt");
+    dialogButton("Keep editing").click();
+    await waitFor(() => document.activeElement === other, "focus on the radio");
   });
 
   it("starts a watch, and asks before dropping what was typed", async () => {

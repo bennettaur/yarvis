@@ -436,8 +436,7 @@ final class ReposTabModel {
                 return DiskRules.cleanNotice(outcome)
             } catch {
                 // The server may have deleted folders, or still be deleting
-                // them after a timeout, so the old list can't be trusted. The
-                // web keeps it.
+                // them after a timeout, so the old list can't be trusted.
                 buildScan = nil
                 await refreshDiskStatus()
                 throw error

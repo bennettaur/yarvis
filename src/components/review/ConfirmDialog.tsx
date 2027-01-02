@@ -15,6 +15,7 @@ export default function ConfirmDialog({
   busyLabel,
   cancelLabel = "Cancel",
   armed = true,
+  opener,
   onConfirm,
   onClose,
 }: {
@@ -24,6 +25,9 @@ export default function ConfirmDialog({
   busyLabel: string;
   cancelLabel?: string;
   armed?: boolean;
+  /** Gets focus back when the dialog closes. WebKit doesn't focus a pressed
+   *  button, so the focused element isn't reliably what opened it. */
+  opener: HTMLElement | null;
   onConfirm: () => Promise<void>;
   onClose: () => void;
 }) {
@@ -34,7 +38,11 @@ export default function ConfirmDialog({
   // Cancel takes focus, so Enter by reflex doesn't confirm.
   useEffect(() => {
     cancel.current?.focus();
-  }, []);
+    return () => {
+      // Only when nothing else took it. An opener the action removed ignores this.
+      if (document.activeElement === document.body) opener?.focus();
+    };
+  }, [opener]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

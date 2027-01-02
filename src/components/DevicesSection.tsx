@@ -200,10 +200,10 @@ export default function DevicesSection() {
                 className="w-48 rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-sm text-zinc-100"
               />
             </label>
-            <fieldset className="flex gap-3 text-xs text-zinc-300">
+            <fieldset className="flex flex-col gap-1 text-xs text-zinc-300">
               <legend className="sr-only">Scopes</legend>
               {MINTABLE_SCOPES.map((scope) => (
-                <label key={scope} className="flex items-center gap-1" title={SCOPE_LABELS[scope]}>
+                <label key={scope} className="flex items-start gap-1" title={SCOPE_LABELS[scope]}>
                   <input
                     type="checkbox"
                     checked={scopes.includes(scope)}

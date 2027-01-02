@@ -63,10 +63,15 @@ export default function DiskSection() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const adopt = useCallback((next: Settings) => {
+  // A save resets only the fields it saved, so edits typed in the others survive.
+  const adoptThresholds = useCallback((next: Settings) => {
     setSettings(next);
     setWarningDraft(next.diskWarningFreeGb === null ? "" : String(next.diskWarningFreeGb));
     setCriticalDraft(next.diskCriticalFreeGb === null ? "" : String(next.diskCriticalFreeGb));
+  }, []);
+
+  const adoptCargo = useCallback((next: Settings) => {
+    setSettings(next);
     setCargoDraft(next.sharedCargoTargetDir ?? "");
   }, []);
 
@@ -78,10 +83,13 @@ export default function DiskSection() {
 
   useEffect(() => {
     getSettings()
-      .then(adopt)
+      .then((next) => {
+        adoptThresholds(next);
+        adoptCargo(next);
+      })
       .catch((e) => setError(message(e)));
     refreshStatus();
-  }, [adopt, refreshStatus]);
+  }, [adoptThresholds, adoptCargo, refreshStatus]);
 
   const run = useCallback(async (kind: NonNullable<typeof busy>, action: () => Promise<string>) => {
     setError(null);
@@ -100,14 +108,14 @@ export default function DiskSection() {
     run("thresholds", async () => {
       const warning = parseGb(warningDraft, "Warn below");
       const critical = parseGb(criticalDraft, "Pause agents below");
-      adopt(await setDiskThresholds(warning, critical));
+      adoptThresholds(await setDiskThresholds(warning, critical));
       refreshStatus();
       return "Saved. Applies to the next check and the next agent session.";
     });
 
   const saveCargo = () =>
     run("cargo", async () => {
-      adopt(await setSharedCargoTargetDir(cargoDraft.trim() || null));
+      adoptCargo(await setSharedCargoTargetDir(cargoDraft.trim() || null));
       return "Saved. Applies to terminals and agent sessions started from now on.";
     });
 
@@ -131,7 +139,13 @@ export default function DiskSection() {
     );
     if (!ok) return;
     run("clean", async () => {
-      const outcome = await cleanBuildFolders(ids);
+      const outcome = await cleanBuildFolders(ids).catch((e) => {
+        // The server may have deleted folders, or still be deleting them after
+        // a timeout, so the old list can't be trusted.
+        setScan(null);
+        refreshStatus();
+        throw e;
+      });
       refreshStatus();
       // The folders are gone whatever the rescan does, so a failed rescan
       // clears the list rather than hiding what was removed.

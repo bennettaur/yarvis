@@ -10,6 +10,7 @@ import {
   type ScheduledJob,
   type ScheduledJobRun,
   type ScheduledJobStatus,
+  withSavedJob,
 } from "./scheduledJobs";
 
 const job: ScheduledJob = {
@@ -158,5 +159,25 @@ describe("Run now", () => {
     expect(canRunJobNow(status(), here)).toBe(false);
     expect(canRunJobNow(status({ running: true }), none)).toBe(false);
     expect(canRunJobNow(undefined, none)).toBe(false);
+  });
+});
+
+describe("withSavedJob", () => {
+  const listed: ScheduledJobStatus = {
+    job,
+    nextRunAt: "2026-09-02T09:00:00.000Z",
+    cronValid: true,
+    lastRun: run(),
+    running: true,
+  };
+
+  it("replaces the listed copy and keeps what the server said about its runs", () => {
+    const saved = { ...job, name: "Evening sweep" };
+    expect(withSavedJob([listed], saved)).toEqual([{ ...listed, job: saved }]);
+  });
+
+  it("adds a new job", () => {
+    const saved = { ...job, id: "22222222-2222-2222-2222-222222222222" };
+    expect(withSavedJob([listed], saved).map((status) => status.job)).toEqual([job, saved]);
   });
 });

@@ -353,6 +353,9 @@ export function useCachedResource<T>(
       // indicator for it is the jank this is meant to remove.
       if (hit === null || Date.now() - hit.ts >= ttlMs) setPending(true);
       setError(null);
+      // A write primes the key and may refresh it at once, which drops this
+      // load's answer, so the primed value is shown before that.
+      if (hit !== null) setData(hit.value);
       cachedFetch(key, loaderRef.current, freshnessRef.current)
         .then((value) => {
           if (!active || seq !== latest) return;

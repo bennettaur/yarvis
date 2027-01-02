@@ -178,6 +178,17 @@ export function jobInputFrom(job: ScheduledJob): ScheduledJobInput {
   };
 }
 
+/**
+ * The list with a just-saved job in it, so opening it before the list is read
+ * again doesn't show its old values. That read fills in a new job's run times.
+ */
+export function withSavedJob(jobs: ScheduledJobStatus[], job: ScheduledJob): ScheduledJobStatus[] {
+  if (jobs.some((status) => status.job.id === job.id)) {
+    return jobs.map((status) => (status.job.id === job.id ? { ...status, job } : status));
+  }
+  return [...jobs, { job, nextRunAt: null, cronValid: true, lastRun: null, running: false }];
+}
+
 /** How long a finished run took, or null while it is still going. */
 export function runDurationMs(run: ScheduledJobRun): number | null {
   if (!run.finishedAt) return null;

@@ -183,6 +183,19 @@ const viewControl = () =>
   );
 const activeTabTitle = () => host.querySelector('[role="tab"][aria-selected="true"]')?.textContent;
 
+describe("the archive prompt", () => {
+  it("returns focus to the Archive button on Cancel", async () => {
+    await mount("description");
+    const button = (label: string) =>
+      [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);
+    const archive = button("Archive") as HTMLButtonElement;
+    archive.click();
+    await waitFor(() => document.activeElement === button("Cancel"), "Cancel to take focus");
+    button("Cancel")?.click();
+    await waitFor(() => document.activeElement === archive, "focus on Archive");
+  });
+});
+
 describe("review shortcuts on the report", () => {
   it("step through the findings and answer the focused one, posting nothing", async () => {
     await mount();

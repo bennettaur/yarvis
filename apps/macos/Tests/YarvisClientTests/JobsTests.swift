@@ -241,6 +241,20 @@ private func run(_ started: String, _ finished: String?) -> ScheduledJobRun {
         #expect(!jobDraftIsDirty(edited, baseline: saved))
     }
 
+    @Test func aSavedJobTakesItsPlaceInTheList() throws {
+        var listed = try status(next: "2026-12-01T09:00:00Z")
+        listed.running = true
+        var saved = listed.job
+        saved.name = "Evening sweep"
+        var expected = listed
+        expected.job = saved
+        #expect(withSavedJob([listed], saved) == [expected])
+
+        var new = saved
+        new.id = "j2"
+        #expect(withSavedJob([listed], new).map(\.job) == [listed.job, new])
+    }
+
     @Test func aBlankNewJobIsNotDirtyUntilTypedIn() {
         #expect(!jobDraftIsDirty(ScheduledJobInput(), baseline: ScheduledJobInput()))
         #expect(jobDraftIsDirty(ScheduledJobInput(name: "Sweep"), baseline: ScheduledJobInput()))

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   finishShapingRun,
   getShapingRun,
@@ -198,6 +198,7 @@ export default function ShapingRunPage({
 }) {
   const res = useCachedResource(SHAPING_CACHE_KEYS.run(runId), () => getShapingRun(runId));
   const [finishing, setFinishing] = useState(false);
+  const finishButton = useRef<HTMLButtonElement | null>(null);
   const edits = useShapingEdits(runId);
   const editing = edits.doc !== undefined;
   const [reviewing, setReviewing] = useState(edits.plan !== undefined);
@@ -258,6 +259,7 @@ export default function ShapingRunPage({
             className={BUTTON}
             disabled={editing || (ending && !run.workspaceError)}
             title={editing ? "Save or cancel your edit first" : undefined}
+            ref={finishButton}
             onClick={() => setFinishing(true)}
           >
             {ending && !run.workspaceError ? "Finishing…" : "Finish"}
@@ -312,6 +314,7 @@ export default function ShapingRunPage({
           title="Finish this run?"
           confirmLabel="Finish"
           busyLabel="Finishing…"
+          opener={finishButton.current}
           onConfirm={async () => {
             await finishShapingRun(runId);
             setFinishing(false);
