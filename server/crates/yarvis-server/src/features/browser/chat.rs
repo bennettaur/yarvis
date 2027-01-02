@@ -39,6 +39,7 @@ use crate::features::chat::types::MessageSource;
 use crate::features::llm::provider_context;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequested};
 use crate::features::mcp::service::list_mcp_servers;
+use crate::features::workspaces::tools::send_target_label;
 
 /// The panel shows recent sessions to pick from, not the whole history.
 const MAX_SESSIONS: usize = 50;
@@ -403,6 +404,7 @@ async fn send(
         let asked = asked.clone();
         let frames = frames.clone();
         let names = server_names.clone();
+        let state = state.clone();
         ApprovalHooks {
             on_request: Arc::new(move |request| {
                 bridge.panel_asked(&request.approval_id);
@@ -411,15 +413,17 @@ async fn send(
                     .unwrap_or_else(|e| e.into_inner())
                     .push(request.approval_id.clone());
                 let (name, server) = describe_tool_id(&request.id, &names);
-                let frame = PanelEvent::ToolApprovalRequest {
-                    id: request.approval_id,
-                    name,
-                    server,
-                    args: approval_args(&request.id, &request.args),
-                    decision_review: request.decision_review,
-                };
-                let frames = frames.clone();
+                let (state, frames) = (state.clone(), frames.clone());
                 Box::pin(async move {
+                    let workspace = send_target_label(&state, &request.id, &request.args).await;
+                    let frame = PanelEvent::ToolApprovalRequest {
+                        id: request.approval_id,
+                        name,
+                        server,
+                        args: approval_args(&request.id, &request.args),
+                        workspace,
+                        decision_review: request.decision_review,
+                    };
                     // The approval request and the turn's events share one
                     // channel, so frames reach the panel whole and in order.
                     let _ = frames.send(frame).await;

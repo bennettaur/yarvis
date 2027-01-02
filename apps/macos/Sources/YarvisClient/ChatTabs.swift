@@ -193,6 +193,9 @@ public struct ChatMessageMetadata: Codable, Sendable, Equatable {
         self.telegramUsername = telegramUsername
         self.telegramFirstName = telegramFirstName
     }
+
+    /// The assistant's own note to itself, though its role is the user's.
+    public var isScheduledTask: Bool { source == "scheduled-task" }
 }
 
 /// The label above a message. Messages from another surface say so, and a
@@ -221,11 +224,13 @@ public func chatMessageLabel(role: String, metadata: ChatMessageMetadata?) -> St
 /// the server counts it as the same turn.
 public func messagesForTurn(_ messages: [ChatMessage], text: String, sessionId: String,
                             rewindTo: String? = nil, resend: Bool = false, now: Date = Date()) -> [ChatMessage] {
-    let bubble = ChatMessage(id: "local-\(UUID().uuidString)", sessionId: sessionId, role: "user", content: text,
+    var bubble = ChatMessage(id: "local-\(UUID().uuidString)", sessionId: sessionId, role: "user", content: text,
                              createdAt: ISO8601DateFormatter().string(from: now))
     if let rewindTo {
-        let kept = messages.firstIndex { $0.id == rewindTo }.map { Array(messages[..<$0]) } ?? messages
-        return kept + [bubble]
+        guard let at = messages.firstIndex(where: { $0.id == rewindTo }) else { return messages + [bubble] }
+        // The server keeps a scheduled task's marker on a resend, so its prompt never reads as typed.
+        if let original = messages[at].metadata, original.isScheduledTask { bubble.metadata = original }
+        return messages[..<at] + [bubble]
     }
     if resend { return messages }
     if let last = messages.last, last.role == "user", last.content == text { return messages }

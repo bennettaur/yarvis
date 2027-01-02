@@ -6,6 +6,7 @@ import { AUTO_OPEN_ARMING_MS } from "../lib/useArmed";
 import { usePromptTool } from "../lib/usePromptTool";
 import DecisionReviewNote from "./DecisionReviewNote";
 import PromptToolTags from "./PromptToolTags";
+import ServerText from "./ServerText";
 import { Button } from "./ui/button";
 
 /** How long a newly promoted call is immune to the keyboard shortcuts (ms). */
@@ -206,6 +207,12 @@ export default function ToolApprovalBar({
         </div>
       </div>
       <PromptToolTags prompt={prompt} />
+      {current.workspace && (
+        <p className="mt-1 break-words text-xs text-zinc-300">
+          <span className="text-zinc-500">Workspace: </span>
+          <ServerText text={current.workspace} />
+        </p>
+      )}
       {typeof url === "string" && (
         <div className="mt-1 break-all font-mono text-xs text-amber-200">{url}</div>
       )}

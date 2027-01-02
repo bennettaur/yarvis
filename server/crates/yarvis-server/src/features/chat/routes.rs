@@ -39,6 +39,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::features::llm::provider_context;
 use crate::features::mcp::chat_tools::{ApprovalHooks, ApprovalRequest, ApprovalRequested};
 use crate::features::mcp::service::list_mcp_servers;
+use crate::features::workspaces::tools::send_target_label;
 use crate::features::{Patch, QueryPairs, json_body, parse_uuid};
 
 /// A turn can send nothing for minutes: a slow tool, an approval nobody has
@@ -305,7 +306,12 @@ async fn server_names(state: &AppState) -> HashMap<String, String> {
 
 /// An approval request as the chat UI reads it. An MCP tool's id is
 /// `mcp:<server>:<tool>`; a built-in's is its bare name.
-fn approval_frame(request: &ApprovalRequest, names: &HashMap<String, String>) -> Value {
+/// `workspace` is the one a send is addressed to, from `send_target_label`.
+fn approval_frame(
+    request: &ApprovalRequest,
+    names: &HashMap<String, String>,
+    workspace: Option<String>,
+) -> Value {
     let (name, server) = match request.id.split_once(':') {
         None => (request.id.clone(), String::new()),
         Some((_, rest)) => {
@@ -334,6 +340,9 @@ fn approval_frame(request: &ApprovalRequest, names: &HashMap<String, String>) ->
     }
     if let Some(review) = &request.decision_review {
         frame["decisionReview"] = json!(review);
+    }
+    if let Some(workspace) = workspace {
+        frame["workspace"] = json!(workspace);
     }
     frame
 }
@@ -411,12 +420,13 @@ async fn chat_route(State(state): State<AppState>, body: Bytes) -> ApiResult<Res
     // This surface holds a live channel to the user, so it can ask for
     // approval; the answer comes back on POST /approvals/{id}.
     let approval = {
-        let (frames, names) = (frames.clone(), names.clone());
+        let (state, frames, names) = (state.clone(), frames.clone(), names.clone());
         ApprovalHooks {
             on_request: Arc::new(move |request| {
-                let frame = approval_frame(&request, &names).to_string();
-                let frames = frames.clone();
+                let (state, frames, names) = (state.clone(), frames.clone(), names.clone());
                 async move {
+                    let workspace = send_target_label(&state, &request.id, &request.args).await;
+                    let frame = approval_frame(&request, &names, workspace).to_string();
                     let _ = frames.send(frame).await;
                     ApprovalRequested::default()
                 }
@@ -542,7 +552,11 @@ mod tests {
     fn names_an_mcp_tool_and_its_server_in_an_approval_request() {
         let names = HashMap::from([("srv".to_string(), "Notion".to_string())]);
         assert_eq!(
-            approval_frame(&request("mcp:srv:search:pages", Some("asked")), &names),
+            approval_frame(
+                &request("mcp:srv:search:pages", Some("asked")),
+                &names,
+                None
+            ),
             json!({
                 "type": "tool_approval_request",
                 "id": "c1",
@@ -560,20 +574,20 @@ mod tests {
     fn carries_the_decision_models_verdict() {
         let mut asked = request("delete_task", None);
         assert!(
-            approval_frame(&asked, &HashMap::new())
+            approval_frame(&asked, &HashMap::new(), None)
                 .get("decisionReview")
                 .is_none()
         );
         asked.decision_review = Some(ToolReviewOutcome::failed());
         assert_eq!(
-            approval_frame(&asked, &HashMap::new())["decisionReview"],
+            approval_frame(&asked, &HashMap::new(), None)["decisionReview"],
             json!({ "decision": "no-answer", "reason": "the review failed" })
         );
     }
 
     #[test]
     fn leaves_the_server_empty_for_a_built_in() {
-        let frame = approval_frame(&request("delete_task", None), &HashMap::new());
+        let frame = approval_frame(&request("delete_task", None), &HashMap::new(), None);
         assert_eq!(frame["name"], "delete_task");
         assert_eq!(frame["server"], "");
         assert!(frame.get("reason").is_none());

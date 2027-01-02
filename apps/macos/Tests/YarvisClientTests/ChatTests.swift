@@ -201,6 +201,20 @@ import Testing
         #expect(next.map(\.content) == ["a", "b", "c, edited"])
     }
 
+    @Test func aRewoundScheduledTaskStaysOne() {
+        var task = msg("1", "user", "check CI")
+        task.metadata = .init(source: "scheduled-task")
+        let next = messagesForTurn([task], text: "check CI", sessionId: "s", rewindTo: "1")
+        #expect(next.map { $0.metadata?.isScheduledTask } == [true])
+        // The same text with no stored source is the user's own.
+        let typed = messagesForTurn([msg("1", "user", "check CI")], text: "check CI", sessionId: "s", rewindTo: "1")
+        #expect(typed.map(\.metadata) == [nil])
+        // Sent again from this surface, so no longer from Telegram.
+        var remote = msg("1", "user", "check CI")
+        remote.metadata = .init(source: "telegram")
+        #expect(messagesForTurn([remote], text: "check CI", sessionId: "s", rewindTo: "1").map(\.metadata) == [nil])
+    }
+
     @Test func toolSummaries() {
         let ok = ToolActivity(id: "1", name: "a", status: "ok")
         let bad = ToolActivity(id: "2", name: "b", status: "error")

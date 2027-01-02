@@ -215,6 +215,20 @@ describe("ToolApprovalBar", () => {
     expect(text).not.toContain("roadmap");
   });
 
+  it("names the workspace a message goes to, when the server says which", async () => {
+    const shown = async (workspace?: string) =>
+      textOf(
+        await renderToHtml(
+          <ToolApprovalBar
+            approvals={[approval({ name: "send_workspace_instruction", server: "", workspace })]}
+            onRespond={() => {}}
+          />,
+        ),
+      );
+    expect(await shown("Fix the login page")).toContain("Workspace: Fix the login page");
+    expect(await shown()).not.toContain("Workspace:");
+  });
+
   it("answers the front of the queue", async () => {
     const answered: Array<[string, boolean]> = [];
     const mounted = await mountForInteraction(

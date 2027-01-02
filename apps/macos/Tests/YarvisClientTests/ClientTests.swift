@@ -361,6 +361,11 @@ final class Recorder: @unchecked Sendable {
             == .toolResult(id: "c1", status: "denied", result: nil, durationMs: nil))
         #expect(try d(#"{"type":"tool_approval_request","id":"c2","toolId":"mcp:gh:merge","name":"merge","server":"GitHub","args":{},"reason":"you asked","decisionReview":{"decision":"ask","reason":"it merges"}}"#)
             == .approvalRequest(ToolApprovalRequest(id: "c2", toolId: "mcp:gh:merge", name: "merge", server: "GitHub", args: .object([:]), reason: "you asked", decisionReview: DecisionReview(decision: "ask", reason: "it merges"))))
+        guard case .approvalRequest(let send) = try d(#"{"type":"tool_approval_request","id":"c3","toolId":"send_workspace_instruction","name":"send_workspace_instruction","server":"","args":{"workspaceId":"w1"},"workspace":"Fix the login page"}"#) else {
+            Issue.record("expected an approval request")
+            return
+        }
+        #expect(send.workspace == "Fix the login page")
         #expect(try d(#"{"type":"error","message":"Turn stopped."}"#) == .error(message: "Turn stopped.", detail: nil))
         #expect(try d(#"{"type":"done","finishReason":"stop","steps":2}"#) == .done)
         #expect(try d(#"{"type":"ping"}"#) == .ping)

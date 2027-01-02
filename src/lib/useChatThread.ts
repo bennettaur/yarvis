@@ -478,7 +478,11 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
         if (sendOptions.rewindTo) {
           // Drop the chosen message and everything after it, as the server does.
           const at = prev.findIndex((m) => m.id === sendOptions.rewindTo);
-          return [...(at === -1 ? prev : prev.slice(0, at)), turn];
+          if (at === -1) return [...prev, turn];
+          // The server keeps a scheduled task's marker on a resend, so its prompt never reads as typed.
+          const original = prev[at].metadata;
+          if (original?.source === "scheduled-task") turn.metadata = original;
+          return [...prev.slice(0, at), turn];
         }
         const last = prev[prev.length - 1];
         if (sendOptions.resend || (last?.role === "user" && last.content === trimmed)) return prev;
@@ -555,6 +559,7 @@ export function useChatThread(options: UseChatThreadOptions = {}) {
                 args: evt.args,
                 reason: evt.reason ?? null,
                 decisionReview: evt.decisionReview,
+                workspace: evt.workspace,
               },
             ]);
           } else if (evt.type === "attention" && evt.reason) {

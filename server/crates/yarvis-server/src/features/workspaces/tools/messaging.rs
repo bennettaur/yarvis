@@ -18,6 +18,7 @@ use yarvis_llm::generate::{Tool, ToolError};
 use yarvis_llm::schema::typed_tool;
 
 use super::{Ctx, InstructionSend, SlashCommandSend, UuidArg, db, failed, uuid_of, workspace};
+use crate::AppState;
 use crate::features::channel::send::channel_messaging_enabled;
 use crate::features::channel::state::ChannelReply;
 use crate::features::fencing::{fence, new_nonce, untrusted_warning};
@@ -28,6 +29,34 @@ use crate::features::workspaces::claude_session::{
 };
 use crate::features::workspaces::service::WorkspaceStatus;
 use crate::features::workspaces::service::session_side::settings_view;
+
+/// The workspace a send is addressed to, as an approval prompt names it: its
+/// title from our own row, or its id when there is no title to show. `None` for
+/// any other tool, and for an id the tool would refuse.
+pub async fn send_target_label(state: &AppState, tool: &str, args: &Value) -> Option<String> {
+    if !matches!(
+        tool,
+        "send_workspace_instruction" | "send_workspace_slash_command"
+    ) {
+        return None;
+    }
+    let id = Uuid::parse_str(args.get("workspaceId")?.as_str()?).ok()?;
+    let name = match state.db.pool() {
+        Ok(db) => sqlx::query_scalar::<_, String>("SELECT name FROM workspaces WHERE id = $1")
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("[approvals] couldn't read workspace {id}'s name: {e}");
+                None
+            }),
+        Err(_) => None,
+    };
+    Some(
+        name.filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| id.to_string()),
+    )
+}
 
 /// Most reply text one read_workspace_replies call returns; about two
 /// full-length replies.

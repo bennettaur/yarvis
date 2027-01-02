@@ -101,7 +101,10 @@ data class ChatMessage(
 
 /** Where a message came from: `voice` for one the user spoke, or another surface's name. */
 @Serializable
-data class ChatMessageMetadata(val source: String? = null)
+data class ChatMessageMetadata(val source: String? = null) {
+    /** The assistant's own note to itself, though its role is the user's. */
+    val isScheduledTask: Boolean get() = source == "scheduled-task"
+}
 
 /** How the user composed a turn, when they didn't type it. */
 @Serializable
@@ -142,6 +145,8 @@ data class ChatEvent(
     val result: String? = null,
     val durationMs: Long? = null,
     val decisionReview: DecisionReview? = null,
+    /** The title of the workspace a send goes to, or the id when the server finds no title. */
+    val workspace: String? = null,
 )
 
 /** The decision model's verdict on a call waiting for the user. */

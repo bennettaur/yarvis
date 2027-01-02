@@ -70,7 +70,10 @@ let sessionGate: Promise<void> | null = null;
 /** How many of those requests have been made. */
 let sessionRequests = 0;
 /** What each chat's messages read answers; a chat not named here is empty. */
-let storedMessages: Record<string, { id: string; role: string; content: string }[]> = {};
+let storedMessages: Record<
+  string,
+  { id: string; role: string; content: string; metadata?: { source: string } }[]
+> = {};
 
 const ARTIFACT_ID = "6f1c2b3a-4d5e-4f60-8a9b-0c1d2e3f4a5b";
 const artifact = {
@@ -331,6 +334,33 @@ function OverlayHost({ onSetter }: { onSetter: (set: (open: boolean) => void) =>
   onSetter(setOpen);
   return createElement(OmniChatOverlayProvider, { value: open }, createElement(ChatPanel));
 }
+
+describe("resending a message", () => {
+  it.each([
+    ["scheduled-task", { source: "scheduled-task" as const }],
+    // Sent again from this surface, so no longer from Telegram.
+    ["telegram", null],
+  ])(
+    "keeps only a scheduled task's marker when a %s message is resent",
+    async (source, metadata) => {
+      storedMessages = {
+        "chat-a": [
+          { id: "a1", role: "user", content: "check CI", metadata: { source } },
+          { id: "a2", role: "assistant", content: "still running" },
+        ],
+      };
+      scripted = [{ type: "hang" }];
+      const mounted = await mountForInteraction(createElement(ThreadHarness));
+      unmount = mounted.unmount;
+      await waitFor(() => thread?.provider === "anthropic", "the providers");
+      await thread?.loadSession("chat-a");
+      await waitFor(() => thread?.messages.length === 2, "the thread");
+      thread?.rewind("a1", "check CI");
+      await waitFor(() => thread?.messages.length === 1, "the turn to start");
+      expect(thread?.messages).toEqual([{ role: "user", content: "check CI", metadata }]);
+    },
+  );
+});
 
 describe("ChatPanel", () => {
   it("lists the existing sessions and the available providers", async () => {
@@ -782,6 +812,28 @@ describe("ChatPanel", () => {
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
     await settle();
     expect(mounted.host.textContent).toContain("search_pages");
+  });
+
+  it("names the workspace a send goes to when it asks", async () => {
+    scripted = [
+      {
+        type: "tool_approval_request",
+        id: "call-1",
+        toolId: "send_workspace_instruction",
+        name: "send_workspace_instruction",
+        server: "",
+        args: { workspaceId: "w1", instruction: "fix CI" },
+        workspace: "Fix the login page",
+      },
+      { type: "hang" },
+    ];
+    const mounted = await mountForInteraction(createElement(ChatPanel));
+    unmount = mounted.unmount;
+    await say(mounted.host, "tell it to fix CI");
+    await waitFor(
+      () => mounted.host.textContent?.includes("Workspace: Fix the login page") ?? false,
+      "the approval",
+    );
   });
 
   // The Chat tab stays mounted behind other tabs so its turn keeps running;

@@ -414,6 +414,27 @@ mod browser_chat_sessions {
     }
 
     #[tokio::test]
+    async fn marks_a_scheduled_tasks_prompt_by_how_it_was_stored() {
+        let api = Api::new().await;
+        let session = new_session(&api).await;
+        let text = "[Scheduled task: Check CI, scheduled 2026-01-01]\nLook again";
+        // The same words typed by the user stay the user's.
+        say(&api, session, Role::User, text).await;
+        let stored = NewMessage {
+            metadata: Some(ChatMessageMetadata {
+                source: Some(MessageSource::ScheduledTask),
+                ..ChatMessageMetadata::default()
+            }),
+            ..NewMessage::new(session, Role::User, text)
+        };
+        add_message(api.db(), stored).await.unwrap();
+
+        let messages = thread(&api, session).await;
+        assert_eq!(messages[0].get("scheduledTask"), None);
+        assert_eq!(messages[1]["scheduledTask"], true);
+    }
+
+    #[tokio::test]
     async fn sends_a_long_thread_from_its_newest_end() {
         let api = Api::new().await;
         let session = new_session(&api).await;
@@ -624,6 +645,7 @@ mod browser_chat_turn {
             name: "remember".into(),
             server: None,
             args: String::new(),
+            workspace: None,
             decision_review: shown[0].clone(),
         };
         assert_eq!(

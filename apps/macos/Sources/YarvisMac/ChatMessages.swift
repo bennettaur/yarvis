@@ -39,6 +39,8 @@ struct MessageRow: View {
                 MarkdownText(message.content)
             } else if let text = editing {
                 editor(text)
+            } else if message.metadata?.isScheduledTask == true {
+                ScheduledTaskPrompt(prompt: message.content)
             } else {
                 Text(message.content).textSelection(.enabled)
             }
@@ -75,6 +77,37 @@ struct MessageRow: View {
                 .disabled((editing ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || thread.busy)
             }
         }
+    }
+}
+
+/// A scheduled task's prompt, folded like a tool call. The assistant wrote it
+/// for itself, so it never looks like something the user typed.
+private struct ScheduledTaskPrompt: View {
+    let prompt: String
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar.badge.clock").foregroundStyle(.secondary)
+                    Text(open ? "Hide prompt" : "Show prompt").font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if open {
+                ScrollView {
+                    Text(verbatim: showInvisible(prompt)).font(.caption.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 256)
+            }
+        }
+        .padding(8)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -301,6 +334,9 @@ struct ToolApprovalBar: View {
             if request.mcpTool != nil {
                 PromptToolTags(model: promptTool, state: tool, client: client, armed: !saving)
                     .armedAfterAppearing(id: shown, delay: armingDelay)
+            }
+            if let workspace = request.workspace {
+                (Text("Workspace: ").foregroundStyle(.secondary) + ServerText.isolated(workspace)).font(.callout)
             }
             if request.toolId == "create_specialist" { specialistPreview }
             // A URL is shown in full, since where a call goes is what matters most.

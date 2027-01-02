@@ -11,6 +11,7 @@ import dev.yarvis.android.MainDispatcherRule
 import dev.yarvis.android.api.ApiException
 import dev.yarvis.android.api.ChatEvent
 import dev.yarvis.android.api.ChatMessage
+import dev.yarvis.android.api.ChatMessageMetadata
 import dev.yarvis.android.api.ReauthCancelledException
 import dev.yarvis.android.api.TurnSource
 import dev.yarvis.android.data.ChatModelChoice
@@ -152,6 +153,16 @@ class ChatThreadViewModelTest {
         assertEquals(streamed.map { it.content }, vm.state.value.shownMessages.map { it.content })
         // Only the saved copy has no tool calls.
         assertTrue(vm.state.value.shownMessages.last().toolCalls.isEmpty())
+    }
+
+    @Test
+    fun `a scheduled task's prompt is told apart by its stored source`() = runTest {
+        val text = "[Scheduled task: Check CI]\nLook again"
+        api.stored += ChatMessage("m1", "s1", "user", text, null, "", ChatMessageMetadata("scheduled-task"))
+        api.stored += ChatMessage("m2", "s1", "user", text, null, "")
+        val vm = thread(sessionId = "s1")
+        advanceUntilIdle()
+        assertEquals(listOf(true, false), vm.state.value.shownMessages.map { it.scheduledTask })
     }
 
     @Test

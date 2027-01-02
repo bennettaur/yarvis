@@ -2606,6 +2606,7 @@ mod routes {
     use yarvis_server::features::chat::agent::{AgentEvent, AgentTurnParams, run_agent_turn};
     use yarvis_server::features::chat::service::*;
     use yarvis_server::features::custom_providers::{CustomProviderInput, create_custom_provider};
+    use yarvis_server::features::workspaces::tools::send_target_label;
     use yarvis_server::secret_blob::{SecretBlob, Store as SecretStore};
     use yarvis_server::secret_store::memory::MemoryBackend;
     use yarvis_server::settings::SettingsStore;
@@ -2787,6 +2788,173 @@ mod routes {
             )
             .await;
         assert_eq!(status, StatusCode::CREATED);
+    }
+
+    /// The approval request a turn streams when the model sends a message to
+    /// `workspace_id`.
+    async fn send_approval(env: &Env, router: axum::Router, request: SendRequest<'_>) -> Value {
+        let arguments = json!({
+            "workspaceId": request.workspace_id,
+            "instruction": "fix CI",
+            "callReason": "you asked me to tell the Billing workspace",
+        });
+        let call = json!({ "tool_calls": [{
+            "index": 0, "id": "c1", "type": "function",
+            "function": { "name": "send_workspace_instruction", "arguments": arguments.to_string() },
+        }] });
+        let chunks: String = [(call, Value::Null), (json!({}), json!("tool_calls"))]
+            .into_iter()
+            .map(|(delta, finish)| {
+                let data = json!({
+                    "id": "c1", "object": "chat.completion.chunk", "created": 0, "model": "gpt-4o",
+                    "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }],
+                });
+                format!("data: {data}\n\n")
+            })
+            .collect();
+        let model_server = axum::Router::new().fallback(move || {
+            let chunks = chunks.clone();
+            async move { ([("content-type", "text/event-stream")], chunks) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, model_server).await.unwrap() });
+        let provider = env
+            .custom_provider_of(CustomProviderApiKind::OpenaiChat, &base_url)
+            .await;
+        // A turn is offered the workspace tools only once they are mounted.
+        let session = env.session().await;
+        env.api.state.mounted_tools.mount(
+            &session,
+            &["builtin:send_workspace_instruction".to_string()],
+        );
+        // A spoken turn and a side-panel one both ask before a send.
+        let body = json!({
+            "sessionId": session, "message": "tell it to fix CI",
+            "provider": provider, "model": "gpt-4o", "source": "voice",
+        });
+        let response = tower::ServiceExt::oneshot(
+            router,
+            axum::http::Request::builder()
+                .method("POST")
+                .uri(request.path)
+                .header("content-type", "application/json")
+                .header("host", request.host)
+                .header("authorization", format!("Bearer {}", request.token))
+                .body(axum::body::Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let mut stream = response.into_body().into_data_stream();
+        let mut seen = String::new();
+        loop {
+            let asked = seen
+                .split("\n\n")
+                .filter_map(|frame| frame.strip_prefix("data: "))
+                .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+                .find(|event| event["type"] == "tool_approval_request");
+            if let Some(event) = asked {
+                return event;
+            }
+            let piece = tokio::time::timeout(std::time::Duration::from_secs(20), stream.next())
+                .await
+                .unwrap_or_else(|_| panic!("no approval request in {seen}"))
+                .unwrap_or_else(|| panic!("ended without an approval request: {seen}"));
+            seen.push_str(&String::from_utf8_lossy(&piece.unwrap()));
+        }
+    }
+
+    struct SendRequest<'a> {
+        path: &'a str,
+        host: &'a str,
+        token: &'a str,
+        workspace_id: Uuid,
+    }
+
+    async fn named_workspace(env: &Env, name: &str) -> Uuid {
+        let id = Uuid::new_v4();
+        sqlx::query(
+            "INSERT INTO workspaces (id, name, slug, status, root_path)
+             VALUES ($1, $2, $3, 'active', '/nowhere')",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(id.to_string())
+        .execute(env.api.db())
+        .await
+        .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn an_approval_to_message_a_workspace_carries_its_title_from_our_record() {
+        let env = env().await;
+        let known = named_workspace(&env, "Fix the login page").await;
+        let missing = Uuid::new_v4();
+        for (workspace_id, label) in [
+            (known, "Fix the login page".to_string()),
+            (missing, missing.to_string()),
+        ] {
+            let request = SendRequest {
+                path: "/api/sidecar/api/chat",
+                host: "localhost",
+                token: &env.api.token,
+                workspace_id,
+            };
+            let asked =
+                send_approval(&env, yarvis_server::app(env.api.state.clone()), request).await;
+            assert_eq!(asked["workspace"], label, "{asked}");
+            assert_eq!(asked["args"]["workspaceId"], workspace_id.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_send_to_a_workspace_is_labelled_with_one() {
+        let env = env().await;
+        let id = named_workspace(&env, "Fix the login page").await;
+        let untitled = named_workspace(&env, " ").await.to_string();
+        let args = json!({ "workspaceId": id });
+        for (tool, args, label) in [
+            (
+                "send_workspace_instruction",
+                &json!({ "workspaceId": untitled }),
+                Some(untitled.as_str()),
+            ),
+            (
+                "send_workspace_slash_command",
+                &args,
+                Some("Fix the login page"),
+            ),
+            ("start_workspace_session", &args, None),
+            (
+                "send_workspace_instruction",
+                &json!({ "workspaceId": "Billing" }),
+                None,
+            ),
+        ] {
+            let named = send_target_label(&env.api.state, tool, args).await;
+            assert_eq!(named.as_deref(), label, "{tool} {args}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_side_panels_approval_names_the_workspace_too() {
+        let env = env().await;
+        let workspace_id = named_workspace(&env, "Fix the login page").await;
+        let router = axum::Router::new()
+            .nest("/browser", yarvis_server::features::browser::router())
+            .with_state(env.api.state.clone());
+        let request = SendRequest {
+            path: "/browser/chat",
+            host: "127.0.0.1:8765",
+            token: &env.api.state.session_tokens.browser,
+            workspace_id,
+        };
+        let asked = send_approval(&env, router, request).await;
+        assert_eq!(asked["workspace"], "Fix the login page", "{asked}");
     }
 
     /// A compressor would hold the first words back until it had enough to pack.

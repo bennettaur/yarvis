@@ -29,6 +29,8 @@ data class ThreadMessage(
     val toolCalls: List<ToolActivity> = emptyList(),
     /** Transcribed rather than typed, so a word that looks wrong was probably misheard. */
     val spoken: Boolean = false,
+    /** A scheduled task's prompt: stored with the user role, but the assistant wrote it. */
+    val scheduledTask: Boolean = false,
 )
 
 data class ThreadState(
@@ -272,4 +274,10 @@ private fun ChatTurns.Turn.replyMessage() =
 
 private fun List<ThreadMessage>.endsWithUser(text: String) = lastOrNull()?.let { it.role == "user" && it.content == text } == true
 
-private fun ChatMessage.toThreadMessage() = ThreadMessage(role, content, toolCalls.orEmpty(), spoken = metadata?.source == "voice")
+private fun ChatMessage.toThreadMessage() = ThreadMessage(
+    role,
+    content,
+    toolCalls.orEmpty(),
+    spoken = metadata?.source == "voice",
+    scheduledTask = metadata?.isScheduledTask == true,
+)

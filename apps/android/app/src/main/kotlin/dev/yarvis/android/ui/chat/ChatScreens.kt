@@ -93,6 +93,7 @@ import dev.yarvis.android.ui.artifacts.ArtifactPane
 import dev.yarvis.android.ui.artifacts.ModelLinks
 import dev.yarvis.android.ui.artifacts.artifactOf
 import dev.yarvis.android.ui.factory.showInvisible
+import dev.yarvis.android.ui.headsdown.Foldable
 import dev.yarvis.android.ui.headsdown.QUESTION_ARMING_MS
 import dev.yarvis.android.ui.headsdown.rememberArmed
 import dev.yarvis.android.ui.tools.PromptTool
@@ -279,7 +280,11 @@ fun ChatThreadScreen(
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(messages) { message ->
-                                MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
+                                if (message.scheduledTask) {
+                                    ScheduledTaskPrompt(message.content)
+                                } else {
+                                    MessageBubble(message.role, message.content, message.toolCalls, message.spoken, viewModel::openArtifact, onOpenPlace)
+                                }
                             }
                             if (turn != null) {
                                 item {
@@ -463,6 +468,16 @@ private fun ModelChip(state: ThreadState, onChoose: (String, String) -> Unit) {
     }
 }
 
+/** A scheduled task's prompt, folded like a tool call so it never looks like something the user typed. */
+@Composable
+private fun ScheduledTaskPrompt(prompt: String) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Foldable("Yarvis · scheduled task", key = prompt) {
+            Text(showInvisible(prompt), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+        }
+    }
+}
+
 /** The user's messages are bubbles on the right; replies take the full width, without a card. */
 @Composable
 private fun MessageBubble(
@@ -582,6 +597,14 @@ private fun ToolApprovalBar(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
+            approval.workspace?.let { workspace ->
+                Text(
+                    "Workspace: ${showInvisible(workspace).replace('\n', ' ')}",
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             if (((approval.args as? JsonObject)?.get("fromOutsideContent") as? JsonPrimitive)?.booleanOrNull == true) {
                 Text(
                     "This chat has read text other people wrote. Check that this is something you want.",

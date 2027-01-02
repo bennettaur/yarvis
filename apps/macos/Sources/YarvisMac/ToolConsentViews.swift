@@ -2,9 +2,10 @@ import Observation
 import SwiftUI
 import YarvisClient
 
-/// A name or description an MCP server chose. Shown as plain text in its own
-/// direction, with hidden characters written out, so it can't rearrange or
-/// pass for the app's words around it.
+/// A name or description from outside the app, such as one an MCP server chose
+/// or a workspace's title. Shown as plain text in its own direction, with
+/// hidden characters written out, so it can't rearrange or pass for the app's
+/// words around it.
 struct ServerText: View {
     let text: String
 

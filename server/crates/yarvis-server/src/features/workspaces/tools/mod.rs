@@ -14,6 +14,8 @@ mod repos;
 mod sessions;
 mod status;
 
+pub use messaging::send_target_label;
+
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;

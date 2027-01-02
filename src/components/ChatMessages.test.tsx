@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { type ComponentProps, createElement } from "react";
-import { mountForInteraction, renderToHtml, textOf } from "../test/render";
+import { mountForInteraction, renderToHtml, textOf, waitFor } from "../test/render";
 import ChatMessages from "./ChatMessages";
 
 const EMPTY_HINT = "Start a conversation.";
@@ -151,6 +151,27 @@ describe("ChatMessages", () => {
     expect(html).toContain("check *this*");
   });
 
+  it("folds a scheduled task's prompt away from the user's words, and opens it on request", async () => {
+    const prompt = "[Scheduled task: Check CI]\nLook at CI again\u202e";
+    const host = await mount({
+      messages: [
+        { role: "user", content: prompt, metadata: { source: "scheduled-task" as const } },
+        // The same text typed by the user is the user's: only the stored source counts.
+        { role: "user", content: prompt },
+      ],
+    });
+    const [scheduled, typed] = host.querySelectorAll<HTMLElement>('[data-slot="message"]');
+    expect(scheduled.dataset.align).toBe("start");
+    expect(scheduled.querySelector('[data-slot="bubble"]')).toBeNull();
+    expect(scheduled.textContent).not.toContain("Look at CI again");
+    expect(typed.querySelector('[data-slot="bubble"]')?.textContent).toBe(prompt);
+
+    button(scheduled, "Yarvis · scheduled task")?.click();
+    await waitFor(() => scheduled.textContent?.includes("Look at CI again") ?? false);
+    // Written out, so nothing in the assistant's own note is hidden from the user.
+    expect(scheduled.textContent).toContain("U+202E");
+  });
+
   it("shows the empty hint until there is something to render", async () => {
     const html = await render({});
     expect(html).toContain(EMPTY_HINT);
@@ -181,6 +202,18 @@ describe("ChatMessages", () => {
     });
     button(host, "Resend")?.click();
     expect(rewound).toEqual([["m1", "hello"]]);
+  });
+
+  it("resends a scheduled task's prompt whole, though it is folded away", async () => {
+    const rewound: Array<[string, string]> = [];
+    const host = await mount({
+      messages: [
+        { id: "m1", role: "user", content: "check CI", metadata: { source: "scheduled-task" } },
+      ],
+      onRewind: (id, text) => rewound.push([id, text]),
+    });
+    button(host, "Resend")?.click();
+    expect(rewound).toEqual([["m1", "check CI"]]);
   });
 
   it("resends a user message as edited, and not while the edit is blank", async () => {

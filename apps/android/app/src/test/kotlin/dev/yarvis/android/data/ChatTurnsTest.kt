@@ -104,6 +104,17 @@ class ChatTurnsTest {
     }
 
     @Test
+    fun `an approval carries the workspace the server named`() = runTest {
+        val turns = turns()
+        turns.send("s1", "s1", "Hi", "anthropic", "m")
+        api.turnEvents.send(ChatEvent(type = "tool_approval_request", id = "c1", name = "x", server = "", workspace = "Fix the login page"))
+        advanceUntilIdle()
+        assertEquals("Fix the login page", turns.turn("s1").first()!!.approvals.single().workspace)
+        api.turnEvents.close()
+        advanceUntilIdle()
+    }
+
+    @Test
     fun `a failure stays until the thread sends again or dismisses it`() = runTest {
         val turns = turns()
         turns.send("s1", "s1", "Hi", "anthropic", "m")
