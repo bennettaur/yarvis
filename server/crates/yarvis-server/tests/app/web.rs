@@ -715,6 +715,30 @@ mod page_check {
     }
 
     #[tokio::test]
+    async fn a_page_scored_as_both_kinds_of_bad_is_flagged_as_malicious() {
+        let app = App::new("systemone").await;
+        app.decision_model_with(json!({ "checkWebPages": true }))
+            .await;
+        for (clean, injection, malicious, check) in [
+            (0.1, 0.85, 0.95, "malicious"),
+            // Malicious wins even when it scored lower, as its warning covers both.
+            (0.1, 0.95, 0.85, "malicious"),
+            (0.9, 0.95, 0.85, "malicious"),
+            (0.1, 0.8, 0.8, "malicious"),
+            (0.1, 0.95, 0.5, "injection"),
+            (0.9, 0.95, 0.5, "unanswered"),
+            (0.5, 0.5, 0.5, "unanswered"),
+        ] {
+            app.probabilities(
+                json!({ "clean": clean, "injection": injection, "malicious": malicious }),
+            );
+            let out = read(&app, "<p>Recipe</p>").await;
+            assert_eq!(out["check"], check, "{clean} {injection} {malicious}");
+            assert_eq!(out.get("notice").is_some(), check != "unanswered", "{out}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_malicious_page_that_also_matches_a_pattern_gets_both_warnings() {
         let app = checking().await;
         answer(&app, "malicious");

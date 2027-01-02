@@ -805,7 +805,8 @@ Decision model** to have it judge each page too. It says whether the page looks
 like a prompt injection or a malicious page, such as phishing or a scam. A
 flagged page is still read. The assistant tells you about the warning, and the
 tool call in the chat is marked **Possible prompt injection** or **Possibly
-malicious page**.
+malicious page**. A page that looks like both is marked **Possibly malicious
+page**.
 
 - It is asked about the text the assistant is given, in several calls when the
   page is long, and about the first 5,000 characters of what the page hid.

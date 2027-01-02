@@ -430,6 +430,7 @@ pub fn refine_in_background(state: &AppState, server_id: &str) {
                     instructions: RATING_INSTRUCTIONS,
                     input: &definition,
                     options,
+                    worst_first: &[],
                     cancel: CancellationToken::new(),
                 };
                 match ask_decision(ctx, selection, request).await {
