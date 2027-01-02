@@ -39,7 +39,8 @@ the design):
   reach them only through `Core` in `src/features/core/mod.rs`, a fixed list of
   narrow methods (`spawn_agent_session`, `resume_agent_session`,
   `spawn_container_agent_session`, `kill_agent_session`,
-  `spawn_review_session`, `kill_review_session`,
+  `spawn_review_session`, `kill_review_session`, `kill_review_shell`,
+  `review_shell_is_running`,
   `send_instruction`, `send_slash_command`, `save_mcp_oauth`,
   `save_github_token`, `harness_run_env`). New ways to act on a session
   belong there, as another narrow method — not as a route that writes to
@@ -1438,7 +1439,7 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     between the kill and the removal. A refresh, and a clone resumed after a
     restart, start under that lock too, and a removal reads the PR and checks
     it isn't being updated under it, so neither starts on a PR being removed.
-    `spawn_review_session` and `kill_review_session` time out after 5s
+    `spawn_review_session`, `kill_review_session` and `kill_review_shell` time out after 5s
     (`REVIEW_SESSION_TIMEOUT`), since
     removals wait on them; a spawn that timed out is ended, since it may
     still land, but one the core refused isn't, so a running session
@@ -1447,6 +1448,20 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
     is accepted, since the session is read-only and only loses its folders.
     An archive that couldn't end the session keeps its folders and says so,
     since a running session may still read its settings file.
+
+  The review workspace's **Terminal** tab is the opposite: the user's own
+  shell in a PR's checkout (`review-shell:<prId>`), with no sandbox, so each
+  client warns before it opens one. Only the user can: it starts from
+  `pty_start_review_shell` and nowhere else, so never add a `Core` method,
+  route or agent tool that starts it or types into it. The folder comes from
+  the PR's row (`review_workspaces/shell.rs`), never the request. An attach
+  never starts one, so a reconnect can't skip the warning. Its id isn't
+  attention addressable, so it gets no session tokens. A removal ends it under
+  `workspace_lock`. An archive ends it once the workspace is marked archiving,
+  which a start checks under that lock. Both, and the background jobs that
+  leave a checkout alone while one is open, see only this server's terminals,
+  not those of another instance sharing the database.
+
   The assistant's `start_claude_code_task` (`claude_tasks/`) is the one caller
   not pointed at a checkout: it runs in a fresh empty folder under
   `<workspacesRoot>/.claude-tasks/`, on a task the chat model wrote. Its

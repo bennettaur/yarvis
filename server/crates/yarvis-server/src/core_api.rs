@@ -31,6 +31,7 @@ use crate::factory_lines::{self, FactoryLine};
 use crate::features::code_mode;
 use crate::features::factory::containers::launch;
 use crate::features::factory::lines::check_repos_registered;
+use crate::features::review_workspaces::shell as review_shell;
 use crate::harness::AgentHarness;
 use crate::settings::{BackendSwitchError, TextField};
 use crate::{custom_providers, embeddings_secrets, mcp, pty};
@@ -208,12 +209,44 @@ async fn pty_command(
             return Ok(None);
         }
     }
+    if command == "pty_start_review_shell" {
+        return start_review_shell(&state, args).await;
+    }
     let builder = if command == "pty_start_claude" {
         Some(starts_factory_builder(&state, &args).await?)
     } else {
         None
     };
     pty::core::run(&state.pty, &command, args, builder).await
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewShell {
+    workspace_id: uuid::Uuid,
+    pr_id: uuid::Uuid,
+}
+
+/// Opens the user's own shell in a review workspace PR's checkout. The client
+/// names the PR, never a folder.
+async fn start_review_shell(state: &AppState, args: Value) -> Result<Option<Value>, ApiError> {
+    let ReviewShell {
+        workspace_id,
+        pr_id,
+    } = parse(args)?;
+    let checkout = review_shell::lock_checkout(state, workspace_id, pr_id).await?;
+    let pty = state.pty.clone();
+    // The lock moves in with the spawn, so a client that hangs up can't
+    // release it while the shell is still starting.
+    tokio::task::spawn_blocking(move || {
+        // Moves the whole value in: naming only its path would leave the lock.
+        let checkout = checkout;
+        pty.spawn_review_shell(pr_id, checkout.path.clone())
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(failed)?;
+    Ok(None)
 }
 
 /// The workspace whose agent tab a `pty_kill` or `pty_start_claude` names.

@@ -192,8 +192,8 @@ Native:
   Shift-Return sends a newline for Claude Code. The layout stays on this
   Mac, and each pane gets a fresh shell after a relaunch. Sessions resume
   after a dropped connection; a session the server started (`ws-claude:`,
-  `review-claude:`) isn't reattached after it ends, since that would start
-  a plain shell under its id. Programs in a terminal can't write the
+  `review-claude:`, a PR's `review-shell:`) isn't reattached after it ends,
+  since only its own start may bring one up. Programs in a terminal can't write the
   clipboard (OSC 52 is ignored), and only http(s) links open. A tab is
   named by what its focused pane's program sets (OSC 0 or 2), else the
   folder it reports (OSC 7), and can be renamed from its context menu; the
@@ -311,7 +311,9 @@ Native:
     with the agent's re-review summary, Guided review with its flow
     graph, Story, Verification with the decision panel, decision checks and Copy as
     Markdown, Flow diagram, Mutation testing, Setup (the setup script's
-    output), Ask Claude (one read-only session per workspace), the connected workspace's own agent session
+    output), Ask Claude (one read-only session per workspace), Terminal (your
+    own shell in the PR's checkout, unsandboxed, after a warning), the
+    connected workspace's own agent session
     (Workspace session in the PR bar), and per-file diffs, files and
     commits.
   - Verification is one page laid out as on the web: the verdict and why it

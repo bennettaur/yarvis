@@ -441,7 +441,8 @@ public struct PtySession: Codable, Sendable, Identifiable, Equatable, Hashable {
     }
 
     public var id: String
-    /// `agent` (a workspace's `ws-claude:`), `review` (`review-claude:`) or `shell`.
+    /// `agent` (a workspace's `ws-claude:`), `review` (`review-claude:`) or
+    /// `shell`, a PR's `review-shell:` included.
     public var kind: String
     public var workspaceId: String?
     public var cwd: String?
@@ -470,12 +471,14 @@ public struct PtySession: Codable, Sendable, Identifiable, Equatable, Hashable {
 
 public let agentSessionPrefix = "ws-claude:"
 public let reviewSessionPrefix = "review-claude:"
+public let reviewShellPrefix = "review-shell:"
 
-/// True for a session the server starts itself (a workspace agent or a
-/// review session). Attaching to one with nothing running would spawn a plain
-/// shell under its id, so a terminal reconnects to it only while it runs.
+/// True for a session only a start command brings up (a workspace agent, a
+/// review session or a PR's terminal), never an attach. Attaching to an agent's
+/// with nothing running would spawn a plain shell under its id, and a PR's
+/// terminal must warn again first, so a terminal reconnects only while it runs.
 public func isServerStartedSession(_ id: String) -> Bool {
-    id.hasPrefix(agentSessionPrefix) || id.hasPrefix(reviewSessionPrefix)
+    id.hasPrefix(agentSessionPrefix) || id.hasPrefix(reviewSessionPrefix) || id.hasPrefix(reviewShellPrefix)
 }
 
 /// The factory run a workspace was made for.

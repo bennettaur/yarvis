@@ -113,7 +113,8 @@ and desktop UI don't.
 ## Session limit
 
 At most 60 terminal sessions can be live at once. This counts every pane in
-the Terminal tab and in every workspace. Past the limit, opening another fails
+the Terminal tab and in every workspace, and a review workspace's Ask Claude
+session and PR terminals, even with their tabs closed. Past the limit, opening another fails
 with "too many PTY sessions (cap: N); close one before opening another".
 
 Change the limit under **Settings → Repositories → Terminals → Session limit**,

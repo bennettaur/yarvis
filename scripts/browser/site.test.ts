@@ -48,6 +48,7 @@ describe("isBlockedLabel", () => {
       "Approve",
       "Deleted",
       "Joining",
+      "Open terminal",
     ]) {
       expect(isBlockedLabel(label)).toBe(true);
     }

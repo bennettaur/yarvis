@@ -18,6 +18,22 @@ pub fn review_session_id(workspace_id: &str) -> String {
     format!("{REVIEW_CLAUDE_PREFIX}{workspace_id}")
 }
 
+/// The PTY id prefix for the user's own terminal in a PR's checkout. Like a
+/// review session's, not attention addressable, so what runs there gets none
+/// of the session tokens.
+const REVIEW_SHELL_PREFIX: &str = "review-shell:";
+
+/// The PTY id of the terminal in a review workspace PR's checkout.
+pub(crate) fn review_shell_id(pr_id: uuid::Uuid) -> String {
+    format!("{REVIEW_SHELL_PREFIX}{pr_id}")
+}
+
+/// Whether `id` names a PR's terminal. Attaching never starts one: the user
+/// does, after a warning, and the server picks the folder.
+pub(crate) fn is_review_shell(id: &str) -> bool {
+    id.starts_with(REVIEW_SHELL_PREFIX)
+}
+
 /// Whether `id` names a review session. Only `spawn_review_claude_session`
 /// may start one: a plain shell under the id would have none of its lockdown.
 pub(crate) fn is_review_session(id: &str) -> bool {
@@ -26,7 +42,7 @@ pub(crate) fn is_review_session(id: &str) -> bool {
 
 /// Refuses to start a shell with no launch line under a review session's id,
 /// as reattaching to an ended session would.
-pub(crate) fn refuse_plain_review_shell(
+pub(crate) fn refuse_plain_review_session(
     id: &str,
     initial_command: Option<&str>,
 ) -> Result<(), String> {
@@ -539,10 +555,10 @@ mod tests {
     #[test]
     fn refuses_a_plain_shell_under_a_review_id() {
         let review = review_session_id("ws1");
-        assert!(refuse_plain_review_shell(&review, None).is_err());
-        assert!(refuse_plain_review_shell(&review, Some("exec claude")).is_ok());
-        assert!(refuse_plain_review_shell("terminal-1", None).is_ok());
-        assert!(refuse_plain_review_shell("ws-claude:ws1", None).is_ok());
+        assert!(refuse_plain_review_session(&review, None).is_err());
+        assert!(refuse_plain_review_session(&review, Some("exec claude")).is_ok());
+        assert!(refuse_plain_review_session("terminal-1", None).is_ok());
+        assert!(refuse_plain_review_session("ws-claude:ws1", None).is_ok());
     }
 
     #[test]

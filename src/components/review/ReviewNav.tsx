@@ -48,6 +48,7 @@ const NAV_ITEMS: StaticTabKind[] = [
   "since-review",
   "verification",
   "diagram",
+  "terminal",
 ];
 
 function Item({

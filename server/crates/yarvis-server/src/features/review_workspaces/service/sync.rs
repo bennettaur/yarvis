@@ -157,7 +157,7 @@ pub(super) fn start_sync(
     state
         .review_workspaces
         .progress
-        .start_run(&pr.id.to_string(), move |run| async move {
+        .start_sync(&pr.id.to_string(), move |run| async move {
             sync_pr(&state_for_run, &pr_for_run, phase, deps.as_ref(), &run).await;
         })
 }

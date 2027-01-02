@@ -317,7 +317,7 @@ fn path_text(path: &Path) -> String {
 
 /// A checkout or clone's real path; a 409 when it went missing after it was
 /// marked ready.
-fn real_folder(path: &Path) -> ReviewResult<String> {
+pub(super) fn real_folder(path: &Path) -> ReviewResult<String> {
     match std::fs::canonicalize(path) {
         Ok(real) => Ok(path_text(&real)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ReviewWorkspaceError::conflict(

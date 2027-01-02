@@ -33,6 +33,7 @@ use crate::features::attention::raise::{
     RaisableKind, RaiseAttention, raise_attention, raised_session_key,
 };
 use crate::features::attention::service::{AttentionCategory, AttentionSource};
+use crate::features::core::Core;
 use crate::features::github::github_client;
 use crate::features::jobs::schedule::JobSchedule;
 use crate::features::jobs::scheduler::{JobDefinition, JobLane, JobResult};
@@ -48,7 +49,7 @@ use crate::features::review_workspaces::rereview::same_identity;
 use crate::features::review_workspaces::review_marks::latest_mark;
 use crate::features::review_workspaces::service::{
     ReviewDeps, ReviewResult, ReviewWorkspaceError, ReviewWorkspacePr, WORKSPACE_ACTIVE,
-    get_review_pr, list_review_workspaces, refresh_review_pr,
+    get_review_pr, list_review_workspaces, refresh_review_pr_unasked,
 };
 use crate::features::review_workspaces::since_reads::review_since_review;
 use crate::features::review_workspaces::since_review::ReviewCommit;
@@ -439,7 +440,13 @@ async fn alert_update(
     // A push during the refresh can leave the checkout past `head`, which is fine.
     let on_new_commits = pr.head_sha != watched.head_sha || pr.head_sha.as_deref() == Some(head);
     if !on_new_commits {
+        let in_use = Core::new(state).review_shell_is_running(pr.id);
         notes.push(match &pr.error {
+            // Before the error, which can be left from an earlier refresh.
+            _ if in_use => "A terminal is open in this PR's checkout, so the new commits haven't \
+                been checked out. Save any changes you want to keep there, then refresh the PR in \
+                its workspace."
+                .to_string(),
             Some(error) => format!(
                 "Fetching the new commits failed ({error}). Refresh the PR in its workspace."
             ),
@@ -570,8 +577,9 @@ async fn refresh_to(
     deps: &PrUpdateDeps,
 ) -> ReviewResult<ReviewWorkspacePr> {
     let db = state.db.pool()?;
-    if let Err(e) = refresh_review_pr(state, pr.workspace_id, pr.id, &deps.review).await {
-        // A refresh the user started is already moving it; anything else is reported in the item.
+    if let Err(e) = refresh_review_pr_unasked(state, pr.workspace_id, pr.id, &deps.review).await {
+        // A refresh the user started is already moving it, or they have a
+        // terminal open there; anything else is logged.
         if e.status() != Some(axum::http::StatusCode::CONFLICT) {
             tracing::warn!("[pr-updates] could not refresh: {e}");
             return get_review_pr(db, pr.workspace_id, pr.id).await;

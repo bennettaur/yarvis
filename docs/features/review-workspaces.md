@@ -73,6 +73,8 @@ title:
 - **Verification** opens the verification checklist (see
   [Verification report](#verification-report)), and **Flow diagram** opens
   the diagram its flow check drew (see [Flow diagram](#flow-diagram)).
+- **Terminal** opens your own shell in the PR's checkout, after a warning (see
+  [Terminal](#terminal)).
 - **Changed files** is a tree of what the PR changes, with how many you've
   viewed. Each file has a viewed checkbox, its comment count (amber while a
   thread is open), and a **must read** marker when the
@@ -1528,6 +1530,36 @@ setting's own flags (such as `--permission-mode auto`) are left out here. If
 Claude Code can't start (it isn't on your shell's `PATH`, say), the tab closes
 rather than leaving a plain shell behind.
 
+### Terminal
+
+**Terminal** in a PR's nav opens a shell in that PR's checkout, for fixing what
+its setup got wrong: installing a missing tool, editing a config file, running
+the setup step by step. Each PR in the workspace has its own.
+
+Unlike Ask Claude and the PR's tests, **it isn't sandboxed**. It is a normal
+shell that runs as you, with your files, your credentials and your network,
+and the checkout holds code the PR's author wrote. Any of it you run, such as
+an install hook or a test, can use all of that, and your shell's own hooks
+(mise, direnv and the like) may act on the PR's files as soon as it opens. So
+the tab says this first and opens nothing until you press **Open terminal**.
+Only do that for an author you trust.
+
+- It needs the PR checked out and no refresh under way, but not an answer about
+  its setup script. You can open it while the script runs.
+- Only you can open it or type in it. The assistant has no tool for either.
+- Closing the tab or switching away leaves the shell running, and reopening
+  the tab shows it again. Type `exit` to end it. After that, or after the
+  server restarts, the tab shows the warning again.
+- Removing the PR or archiving the workspace ends it, since its folder is going
+  away.
+- **Update checkout** and **Refresh** move the checkout to the PR's latest
+  commit and throw away changes you made to files git tracks there. Commit and
+  push anything you want to keep. Yarvis doesn't refresh by itself while the
+  terminal is open, but may once it has ended (see
+  [PR updated since your review](#pr-updated-since-your-review)).
+- Fixing setup by hand doesn't change the PR's setup status. Only
+  [running the setup script](#running-the-setup-script) does.
+
 ### Workspace session
 
 When the PR in front is connected to a Yarvis [workspace](workspaces.md), the
@@ -1719,7 +1751,9 @@ job waits until it has seen the same head on checks at least 10 minutes
 apart, so a burst of pushes gives one alert, about 10 to 15 minutes after the
 last push. Then it:
 
-1. Fetches the new commits and moves the checkout, as **Refresh** does.
+1. Fetches the new commits and moves the checkout, as **Refresh** does. While
+   you have a [terminal](#terminal) open there, it leaves the checkout alone
+   and the item asks you to refresh the PR yourself.
 2. Works out what changed since your review, as the
    [Since last review](#since-last-review) tab shows it.
 3. Runs [What's changed](#whats-changed) over the new commits, whether or not
@@ -1960,8 +1994,8 @@ this way, since GitHub is what's asked about each PR.
 
 A background job checks every 15 minutes, and leaves alone a workspace you
 opened in the last 15 minutes or that still has checks running. It doesn't
-archive a workspace where an Ask Claude session was ever started, or where
-a checkout has uncommitted changes or commits of its own (a commit you made
+archive a workspace where an Ask Claude session was ever started, where a
+[terminal](#terminal) is open in a checkout, or where a checkout has uncommitted changes or commits of its own (a commit you made
 in a checkout is on no branch, so archiving would lose it). It adds a
 **Review workspace ready to archive** item instead, once, and you archive it
 yourself. Files your `.gitignore` hides aren't checked and go with the

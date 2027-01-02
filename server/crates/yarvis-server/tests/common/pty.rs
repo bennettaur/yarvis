@@ -4,6 +4,10 @@
 
 use std::sync::Arc;
 
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::Value;
+use tower::ServiceExt;
 use yarvis_server::auth::{Scope, create_device};
 use yarvis_server::config::{Config, SshAgentConfig};
 use yarvis_server::pty::{PtyManager, PtyOptions};
@@ -128,4 +132,33 @@ pub fn output_of(session: &yarvis_server::pty::session::Session) -> String {
     let attach = session.subscribe(u64::MAX, Some(0));
     session.detach(u64::MAX);
     String::from_utf8_lossy(&attach.catchup).into_owned()
+}
+
+/// Runs terminals on `/bin/sh`, so a test doesn't load the developer's own
+/// shell setup.
+pub fn use_plain_shell(state: &mut AppState) {
+    state.pty = PtyManager::new(
+        state.settings.clone(),
+        state.secrets.clone(),
+        state.events.clone(),
+        state.config.ssh_agent.clone(),
+        state.pty.session_access().clone(),
+        PtyOptions {
+            shell: Some("/bin/sh".into()),
+            ..PtyOptions::default()
+        },
+    );
+}
+
+/// Opens the terminal in a review workspace PR's checkout, as a client does.
+pub async fn open_review_terminal(state: &AppState, token: &str, args: Value) -> StatusCode {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/core/pty_start_review_shell")
+        .header("host", "localhost")
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", "application/json")
+        .body(Body::from(args.to_string()))
+        .unwrap();
+    app(state.clone()).oneshot(request).await.unwrap().status()
 }

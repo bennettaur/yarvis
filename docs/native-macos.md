@@ -307,7 +307,8 @@ Native:
   the hash of the version loaded. `FactoryModel` keeps each shaping page's
   model, so unsaved edits outlive the view; the web keeps them in
   `lib/shapingEdits.ts`. When to attach a session's terminal is decided in
-  `SessionAttach`, which the review workspace's Ask Claude tab uses too.
+  `SessionAttach`, which the review workspace's Workspace session and Terminal
+  tabs use too.
   `HiddenText.swift` finds what a rendered
   page would hide in it, and in a request.
 - Voice: the web's Voice page (the local speech server, saved voices

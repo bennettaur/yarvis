@@ -7,7 +7,8 @@ import type { core as coreCall } from "./core";
 import type { PtyOutput } from "./pty";
 import { saveDeviceToken, signOut } from "./server";
 
-const { attachPty, onPtyExit, onPtyGrid, onPtyOutput, resizePty, writePty } = realPty;
+const { attachPty, onPtyExit, onPtyGrid, onPtyOutput, resizePty, startReviewShell, writePty } =
+  realPty;
 
 let restore: () => void;
 beforeAll(() => {
@@ -228,6 +229,31 @@ describe("the PTY socket client", () => {
     const sockets = await dropAgentSession("ws-claude:gone");
     await waitFor(() => exited, "the exit", 3_000);
     expect(asked).toEqual([["pty_exists", { id: "ws-claude:gone" }]]);
+    expect(fakeSockets().length).toBe(sockets);
+    unOutput();
+    unExit();
+  });
+
+  it("names the PR, and no folder, when it opens a PR's terminal", async () => {
+    const asked: unknown[] = [];
+    stubCore({
+      core: (async (command: string, args?: unknown) => {
+        asked.push([command, args]);
+      }) as typeof coreCall,
+    });
+    await startReviewShell("ws", "pr1");
+    expect(asked).toEqual([["pty_start_review_shell", { workspaceId: "ws", prId: "pr1" }]]);
+  });
+
+  it("doesn't attach to a PR's terminal again once the server has lost it", async () => {
+    stubCore({ core: (async () => false) as typeof coreCall });
+    let exited = false;
+    const unOutput = await onPtyOutput("review-shell:gone", () => {});
+    const unExit = await onPtyExit("review-shell:gone", () => {
+      exited = true;
+    });
+    const sockets = await dropAgentSession("review-shell:gone");
+    await waitFor(() => exited, "the exit", 3_000);
     expect(fakeSockets().length).toBe(sockets);
     unOutput();
     unExit();

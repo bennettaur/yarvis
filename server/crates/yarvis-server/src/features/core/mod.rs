@@ -17,11 +17,11 @@ use crate::features::factory::containers::{builder, session as container_session
 use crate::features::workspaces::agent_sessions::ResumeGrant;
 use crate::features::workspaces::service::AGENT_KICKOFF_INSTRUCTION;
 use crate::harness::HarnessKind;
-use crate::pty::{FactoryBuilder, PtyManager, review_session_id};
+use crate::pty::{FactoryBuilder, PtyManager, review_session_id, review_shell_id};
 use crate::secret_blob::SecretBlob;
 
-/// How long `spawn_review_session` and `kill_review_session` wait, since
-/// removals wait on them.
+/// How long `spawn_review_session`, `kill_review_session` and
+/// `kill_review_shell` wait, since removals wait on them.
 pub const REVIEW_SESSION_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
@@ -269,6 +269,23 @@ impl Core {
         tokio::time::timeout(REVIEW_SESSION_TIMEOUT, kill)
             .await
             .map_err(|_| CoreError::Timeout)?
+    }
+
+    /// Ends the user's terminal in a PR's checkout, before the checkout goes.
+    /// Nothing here starts one or types into it: only the user does.
+    pub async fn kill_review_shell(&self, pr_id: uuid::Uuid) -> Result<(), CoreError> {
+        let kill = self.blocking(move |pty, _| {
+            pty.kill(&review_shell_id(pr_id));
+            Ok(())
+        });
+        tokio::time::timeout(REVIEW_SESSION_TIMEOUT, kill)
+            .await
+            .map_err(|_| CoreError::Timeout)?
+    }
+
+    /// Whether the user has a terminal running in a PR's checkout.
+    pub fn review_shell_is_running(&self, pr_id: uuid::Uuid) -> bool {
+        self.pty.exists(&review_shell_id(pr_id))
     }
 
     /// Delivery only: the agent may have been showing a dialog the text answers.

@@ -750,6 +750,12 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   → `204`. Starts the agent session `ws-claude:<workspaceId>`. A command's
   own refusal (an unknown harness, the session cap) is a `400` with the reason
   in `error`.
+- `POST /api/core/pty_start_review_shell` `{ workspaceId, prId }` → `204`. Opens
+  the user's own shell in that review PR's checkout as `review-shell:<prId>`, or
+  leaves the one running. The server takes the folder from its own record, and
+  answers `409` while the PR isn't checked out or the workspace isn't active.
+  The shell isn't sandboxed and the checkout is someone else's code, so a client
+  says so and waits for the user's click before calling this.
 - `POST /api/core/pty_exists` `{ id }` → `true` while a shell runs there.
 - `POST /api/core/pty_is_busy` `{ id }` → `true` while something other than
   the shell holds the terminal.
@@ -769,7 +775,8 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   otherwise. `startedAt` is Unix milliseconds. A session whose shell exited
   stays listed with `running: false` and its `exitCode` until it is killed
   or replaced. Attaching to an exited shell's id starts a new shell there; a
-  review session is replaced only by starting a new review. `attached` counts
+  review session is replaced only by starting a new review, and a PR's
+  terminal only by opening it again. `attached` counts
   the clients attached now. `pty.started` and `pty.exited` events say when to
   list again. They are appended separately, so for a shell that exits at
   once `pty.exited` can come first; list again rather than track state from
@@ -786,8 +793,9 @@ server's user. `admin` reaches a shell indirectly too: `set_agent` and
   where to resume, from an earlier connection. `cwd` is where a shell spawned
   by this attach opens. Attaching to an id with no running shell spawns a
   plain one there, except under `review-claude:`, which only the review
-  workspaces feature can start. A malformed field closes with `4400`. A refusal the client can't fix
-  by retrying (the session cap, an ended review session) sends
+  workspaces feature can start, and `review-shell:`, which only
+  `pty_start_review_shell` can. A malformed field closes with `4400`. A refusal the client can't fix
+  by retrying (the session cap, an ended review session or PR's terminal) sends
   `{"type": "error", "error": "…"}`, then closes with `4400`.
 
   Then the server sends, as JSON text:
@@ -871,7 +879,8 @@ which keeps the desktop core's control methods and their checks as
 in-process calls: `spawn_agent_session` (`claude.spawn`),
 `resume_agent_session`, `spawn_container_agent_session` (a factory
 builder in its build container), `kill_agent_session`, `spawn_review_session`,
-`kill_review_session`, `send_instruction` (`claude.send`),
+`kill_review_session`, `kill_review_shell`, `review_shell_is_running`,
+`send_instruction` (`claude.send`),
 `send_slash_command` (`claude.slash`), `save_mcp_oauth` (`mcp.saveOAuth`),
 `save_github_token` (`github.saveToken`) and `harness_run_env`
 (`harness.runEnv`). A resume needs a `ResumeGrant`, which only the startup

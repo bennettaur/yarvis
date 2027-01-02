@@ -15,6 +15,7 @@ use super::{
     review_session_files_dir, review_session_folder, review_workspace_dir, safe_message,
 };
 use crate::AppState;
+use crate::features::core::Core;
 use crate::features::pr::types::PrRef;
 use crate::features::review_workspaces::progress::ReviewRunPhase;
 use crate::features::workspaces::service::is_unique_violation;
@@ -315,6 +316,39 @@ pub async fn refresh_review_pr(
         .workspace_lock
         .lock(&workspace_id.to_string())
         .await;
+    start_refresh(state, workspace_id, pr_id, deps).await
+}
+
+/// [`refresh_review_pr`] when the user didn't ask for it: refused while they
+/// have a terminal open in the checkout, since the checkout is by force and
+/// would throw away their edits. Checked under the lock a terminal opens
+/// under, so one can't open in between.
+pub async fn refresh_review_pr_unasked(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    deps: &std::sync::Arc<dyn ReviewDeps>,
+) -> ReviewResult<ReviewWorkspacePr> {
+    let _guard = state
+        .review_workspaces
+        .workspace_lock
+        .lock(&workspace_id.to_string())
+        .await;
+    if Core::new(state).review_shell_is_running(pr_id) {
+        return Err(ReviewWorkspaceError::conflict(
+            "a terminal is open in this pull request's checkout",
+        ));
+    }
+    start_refresh(state, workspace_id, pr_id, deps).await
+}
+
+/// The caller holds the workspace's lock.
+async fn start_refresh(
+    state: &AppState,
+    workspace_id: Uuid,
+    pr_id: Uuid,
+    deps: &std::sync::Arc<dyn ReviewDeps>,
+) -> ReviewResult<ReviewWorkspacePr> {
     let db = state.db.pool()?;
     require_active_workspace(db, workspace_id).await?;
     let pr = get_review_pr(db, workspace_id, pr_id).await?;
@@ -345,6 +379,14 @@ async fn end_claude_session_quietly(deps: &dyn ReviewDeps, workspace_id: Uuid) -
     }
 }
 
+/// Ends the user's terminal in the PR's checkout before the checkout goes. A
+/// failure is logged, not returned, as for the Ask Claude session.
+async fn end_shell_quietly(state: &AppState, pr_id: Uuid) {
+    if let Err(e) = Core::new(state).kill_review_shell(pr_id).await {
+        tracing::error!("[review-workspaces] could not end the checkout's terminal: {e}");
+    }
+}
+
 pub async fn remove_review_pr(
     state: &AppState,
     workspace_id: Uuid,
@@ -371,6 +413,7 @@ pub async fn remove_review_pr(
         // Refused before the session is ended, so a refusal leaves it running.
         assert_worktree_in_workspace(root, &pr)?;
         end_claude_session_quietly(deps.as_ref(), workspace_id).await;
+        end_shell_quietly(state, pr.id).await;
         remove_pr_worktree(state, &pr, deps.as_ref()).await?;
         release_reviewed_commits(state, &pr, deps.as_ref()).await;
         sqlx::query("DELETE FROM review_workspace_prs WHERE id = $1")
@@ -435,6 +478,7 @@ pub async fn archive_review_workspace(
             let key = pr.id.to_string();
             progress.when_idle(&key).await;
             progress.forget_runs(&key);
+            end_shell_quietly(&state, pr.id).await;
             match remove_pr_worktree(&state, pr, deps.as_ref()).await {
                 Ok(()) => release_reviewed_commits(&state, pr, deps.as_ref()).await,
                 Err(e) => failures.push(safe_message(&e)),

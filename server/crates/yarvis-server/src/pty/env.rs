@@ -232,6 +232,12 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_in_a_prs_checkout_gets_no_session_tokens() {
+        let id = crate::pty::review_shell_id(uuid::Uuid::nil());
+        assert!(session_env(&id, 1, "attention", "signing", Some("mcp")).is_empty());
+    }
+
+    #[test]
     fn session_env_populates_workspace_claude_sessions() {
         let env = session_env("ws-claude:abc-123", 8765, "tok", "bearer", Some("mcp-tok"));
         assert_eq!(

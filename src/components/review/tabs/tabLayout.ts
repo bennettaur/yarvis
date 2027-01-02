@@ -49,6 +49,7 @@ export const STATIC_ORDER: StaticTabKind[] = [
   "mutation",
   "setup",
   "claude",
+  "terminal",
 ];
 
 const DYNAMIC_KINDS: ReadonlySet<string> = new Set<DynamicTabKind>([

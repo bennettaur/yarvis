@@ -549,6 +549,18 @@ async fn a_review_id_never_gets_a_plain_shell() {
 }
 
 #[tokio::test]
+async fn attaching_never_opens_a_pull_requests_terminal() {
+    let server = serve(PtyOptions::default()).await;
+    let (_, token) = device(&server.state, &[Scope::Terminal]).await;
+    let id = "review-shell:0b6a3f1e-9c1d-4e55-8a5b-2f3c4d5e6f70";
+    let mut client = Client::connect(&server, id, hello(&token, &server)).await;
+    let error = client.wait_for_text("error").await;
+    assert_eq!(error["error"], "this pull request's terminal has ended");
+    assert_eq!(client.wait_for_close().await, 4400);
+    assert!(!server.state.pty.exists(id));
+}
+
+#[tokio::test]
 async fn an_exit_reaches_clients_after_the_last_byte_and_the_event_log() {
     let server = serve(PtyOptions::default()).await;
     let (_, token) = device(&server.state, &[Scope::Terminal]).await;
@@ -727,6 +739,7 @@ async fn every_core_command_needs_its_scope() {
         "pty_resize",
         "pty_kill",
         "pty_start_claude",
+        "pty_start_review_shell",
         "get_agent_config",
     ] {
         let (status, _) = core(&server, &reader, command, id.clone()).await;
