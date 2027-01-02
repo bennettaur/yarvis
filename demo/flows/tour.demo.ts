@@ -14,10 +14,6 @@ test("tour", async ({ demo, page }) => {
   await expect(page.getByText("Priya Shah leads the payments team")).toBeVisible();
   await demo.shot("memory");
 
-  await demo.openTab("Dashboard");
-  await expect(page.getByText("reachable")).toBeVisible();
-  await demo.shot("dashboard");
-
   await demo.fireAlarm({
     label: "Checkout standup",
     fireAtMs: Date.now(),

@@ -20,7 +20,6 @@ export type Tab =
   | "factory"
   | "voice"
   | "field"
-  | "dashboard"
   | "settings";
 
 export interface NavItem {
@@ -53,12 +52,21 @@ export const NAV_ITEMS: NavItem[] = [
   { id: "factory", label: "Factory", icon: "factory", noDigit: true },
   { id: "voice", label: "Voice", icon: "voice" },
   { id: "field", label: "Agent Field", icon: "field" },
-  { id: "dashboard", label: "Dashboard", icon: "dashboard", pinBottom: true },
   { id: "settings", label: "Settings", icon: "settings", pinBottom: true },
 ];
 
 /** Where `App` keeps the open tab, which the crash screen reads to name the page. */
 export const ACTIVE_TAB_KEY = "yarvis.activeTab";
+
+export function isTab(value: unknown): value is Tab {
+  return NAV_ITEMS.some((item) => item.id === value);
+}
+
+/** The tab to open at launch: the last one open, or Chat if it's gone or none was saved. */
+export function savedTab(): Tab {
+  const saved = localStorage.getItem(ACTIVE_TAB_KEY);
+  return isTab(saved) ? saved : "chat";
+}
 
 export function tabLabel(tab: Tab): string {
   return NAV_ITEMS.find((i) => i.id === tab)?.label ?? tab;

@@ -22,6 +22,10 @@ describe("parseAppPlace", () => {
     expect(parseAppPlace("yarvis://tab/prs/")).toEqual({ kind: "tab", tab: "prs" });
   });
 
+  it("sends a link to the removed Dashboard page to Settings", () => {
+    expect(parseAppPlace("yarvis://tab/dashboard")).toEqual({ kind: "tab", tab: "settings" });
+  });
+
   it("reads the two guides", () => {
     expect(parseAppPlace("yarvis://setup")).toEqual({ kind: "setup" });
     expect(parseAppPlace("yarvis://tour")).toEqual({ kind: "tour" });
@@ -32,6 +36,7 @@ describe("parseAppPlace", () => {
     expect(parseAppPlace("yarvis://tab/nope")).toBeNull();
     expect(parseAppPlace("yarvis://tab/prs/extra")).toBeNull();
     expect(parseAppPlace("yarvis://setup/extra")).toBeNull();
+    expect(parseAppPlace("yarvis://setup/dashboard")).toBeNull();
     expect(parseAppPlace("https://example.test")).toBeNull();
     expect(parseAppPlace(undefined)).toBeNull();
   });
@@ -53,6 +58,8 @@ describe("the yarvis-guide specialist's link list", () => {
     expect(links.length).toBeGreaterThan(0);
     const unparsed = links.filter((link) => parseAppPlace(link) === null);
     expect(unparsed).toEqual([]);
+    // It still opens, for old replies, but the page it names is gone.
+    expect(links).not.toContain("yarvis://tab/dashboard");
   });
 
   it("names every Settings tab and every page", () => {

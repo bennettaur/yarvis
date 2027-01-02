@@ -46,7 +46,7 @@ The model can only use these widgets:
 | Pull requests | PullRequests (the full list) |
 | One PR (GitHub) | PrDescription, PrChecks, PrFileList, PrFileDiffs |
 | Work | WorkspaceList, Workspace, Terminal, Sessions |
-| Other | Chat, Settings (the same status view as the Dashboard) |
+| Other | Chat, Settings (read-only status: the server, the database and which provider keys are set) |
 
 The one-PR widgets take an owner, repo and number, and widgets for the same PR
 share their data. Clicking a file in a PrFileList jumps to it in the

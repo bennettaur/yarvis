@@ -1,6 +1,6 @@
 import Foundation
 
-// MARK: - Dashboard (server `/health`, `/api/status`, `/api/db/health`)
+// MARK: - System status (server `/health`, `/api/status`, `/api/db/health`)
 
 public struct ServerStatus: Codable, Sendable, Equatable {
     public struct Providers: Codable, Sendable, Equatable {
@@ -26,7 +26,7 @@ public struct DbHealth: Codable, Sendable, Equatable {
     public var reachable: Bool
 }
 
-/// One read of the Dashboard's System card.
+/// One read of the System card.
 public struct SystemStatus: Sendable, Equatable {
     /// Whether the server answered `/health`.
     public enum Health: String, Sendable, Equatable {
@@ -60,7 +60,7 @@ public func providerKeyLabel(_ present: Bool?) -> String {
 
 extension YarvisClient {
     /// Reads the server's health, then its status and database health. A
-    /// failed status or database read blanks both, as the web Dashboard does.
+    /// failed status or database read blanks both, as the web does.
     public func systemStatus() async -> SystemStatus {
         var out = SystemStatus()
         do {

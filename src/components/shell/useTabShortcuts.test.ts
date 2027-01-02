@@ -54,7 +54,6 @@ describe("tabShortcutDigit", () => {
   });
 
   it("gives nothing for the pinned-bottom tabs, which have no digit", () => {
-    expect(tabShortcutDigit("dashboard")).toBeNull();
     expect(tabShortcutDigit("settings")).toBeNull();
   });
 

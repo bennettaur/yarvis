@@ -41,9 +41,9 @@ import WipSection from "./WipSection";
 
 /**
  * The Settings tab — where the user configures credentials, custom LLM
- * providers, MCP servers, and tool policies. Health/status indicators stay on
- * the Dashboard tab. Sections are grouped into tabs so each one stays
- * self-contained and the page doesn't become an ever-growing scroll.
+ * providers, MCP servers, and tool policies. Sections are grouped into tabs so
+ * each one stays self-contained and the page doesn't become an ever-growing
+ * scroll.
  */
 export default function SettingsPanel({
   requestedTab = null,

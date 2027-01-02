@@ -209,9 +209,10 @@ rail on the left) and do these three things.
 
    The setup guide can't check AWS credentials, so with only Bedrock
    configured it keeps opening at launch until you finish or skip it.
-3. **Check it works.** Open **Dashboard** (bottom of the nav rail). **Database**
-   should say reachable, and your provider's dot should be lit. Then open
-   **Chat** (Cmd+1), pick the provider and a model at the top, and say hello.
+3. **Check it works.** Open the setup guide from the **Help** button and go to
+   its **Check it works** step. The database should say reachable, and your
+   provider's dot should be green. Then open **Chat** (Cmd+1), pick the
+   provider and a model at the top, and say hello.
 
 Secrets are saved to one Keychain item and never read back into the UI. To
 change one, save a new value over it.

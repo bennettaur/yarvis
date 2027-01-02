@@ -32,6 +32,8 @@ public enum YarvisPlace: Equatable, Sendable {
         case ("setup", nil): self = .setup
         case ("tour", nil): self = .tour
         case ("settings", let tab): self = .settings(tab)
+        // The Dashboard page is gone, but older chat replies still link to it.
+        case ("tab", "dashboard"?): self = .settings(nil)
         case ("tab", let tab?): self = .tab(tab)
         case ("workspace", let id?) where UUID(uuidString: id) != nil: self = .workspace(id: id.lowercased())
         case ("artifact", let id?) where UUID(uuidString: id) != nil: self = .artifact(id: id.lowercased())

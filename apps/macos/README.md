@@ -99,8 +99,8 @@ the app out.
 
 There is one main window, holding the one connection; closing it leaves
 the app signed in, and Window › Yarvis or any Go menu item brings it
-back. The sidebar lists the pages in the web UI's order, with Dashboard
-and Settings in their own group at the bottom; arrow keys move through
+back. The sidebar lists the pages in the web UI's order, with
+Settings in its own group at the bottom; arrow keys move through
 all of them. Under the pages, a Keep awake switch keeps the server's Mac
 from sleeping while idle, as the web nav's does. Cmd-1 to Cmd-9 open
 Chat, Omni, Terminal, Workspaces, Tasks, PRs, Issues, Memory and
@@ -171,8 +171,9 @@ Native:
   layout and conversation are kept on this Mac per server. Rows,
   columns, grids, panels, headings, text and dividers are native, as
   are the Tasks, Calendar, CalendarWeek, CalendarMonth, CalendarDay,
-  Memory, PullRequests, Sessions, Alarms, Settings (the Dashboard's
-  system status, as on the web), Chat (a new conversation each time a
+  Memory, PullRequests, Sessions, Alarms, Settings (the server's
+  health, whether the database is reachable and which provider keys are
+  set, as on the web), Chat (a new conversation each time a
   layout loads), WorkspaceList and Workspace widgets. Tasks, Memory,
   Sessions and Alarms share their page's state. The one-PR widgets
   (PrDescription, PrChecks, PrFileList, PrFileDiffs) and Terminal show a
@@ -522,9 +523,6 @@ Native:
   reaches a prompt's buttons only with Keyboard navigation on in System
   Settings; otherwise it reaches its text fields. A tool call waiting in the
   Omni Chat panel isn't shown there.
-- **Dashboard.** The server's health, whether the database is reachable,
-  and which provider keys are set, read every 5 seconds while it shows,
-  with a spinner until the first read answers.
 - **Settings.** Connection (this device, Sign Out), then the web's tabs
   in its order and with its labels, with approvals and the account
   before Devices:

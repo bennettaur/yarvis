@@ -38,7 +38,7 @@ const VIDEO_PLAYER = join(REPO_ROOT, "video", "dist");
 const FLOW_INTROS: Record<string, { title: string; blurb: string }> = {
   tour: {
     title: "A quick tour",
-    blurb: "Tasks, memory and the dashboard, then an alarm going off.",
+    blurb: "Tasks and memory, then an alarm going off.",
   },
   chat: {
     title: "Chat",

@@ -1,4 +1,4 @@
-import { NAV_ITEMS, type Tab } from "../components/shell/nav";
+import { isTab, type Tab } from "../components/shell/nav";
 import { isSettingsTabKey, type SettingsTabKey } from "./settingsTabs";
 
 /**
@@ -13,10 +13,6 @@ export type AppPlace =
   | { kind: "tour" };
 
 const SCHEME = "yarvis://";
-
-function isTab(value: string): value is Tab {
-  return NAV_ITEMS.some((item) => item.id === value);
-}
 
 /**
  * Reads a `yarvis://` link: `yarvis://settings/credentials`, `yarvis://settings`
@@ -35,6 +31,8 @@ export function parseAppPlace(href: string | undefined): AppPlace | null {
     if (name === undefined) return { kind: "tab", tab: "settings" };
     return isSettingsTabKey(name) ? { kind: "settings", tab: name } : null;
   }
+  // The Dashboard page is gone, but older chat replies still link to it.
+  if (section === "tab" && name === "dashboard") return { kind: "tab", tab: "settings" };
   if (section === "tab" && name !== undefined && isTab(name)) return { kind: "tab", tab: name };
   return null;
 }
