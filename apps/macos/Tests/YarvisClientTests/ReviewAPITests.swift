@@ -160,6 +160,19 @@ private let workspaceJSON = #"""
         #expect(body?["side"] == .string("LEFT"))
     }
 
+    @Test func aLineCommentPostsAtTheCommitItWasOpenedAtOrNotAtAll() async throws {
+        let (c, id) = client(200, #"{"ok":true,"placement":"line"}"#)
+        let target = CommentTarget(side: .right, line: 9, startLine: 4, seen: SeenCommits(headSha: sha))
+        _ = try await postLineComment(client: c, ref: gh, path: "a.ts", target: target, body: "b")
+        let (_, body) = try only(id)
+        #expect(body == .object(["path": .string("a.ts"), "line": .number(9), "body": .string("b"),
+                                 "startLine": .number(4), "headSha": .string(sha)]))
+        await #expect(throws: ReviewRefused.self) {
+            _ = try await postLineComment(client: c, ref: gh, path: "a.ts",
+                                          target: CommentTarget(side: .right, line: 9, seen: SeenCommits()), body: "b")
+        }
+    }
+
     @Test func aQuestionSendsTheCommitItsLinesWereReadAt() async throws {
         let (c, id) = client(200, """
         {"id":"i1","path":"a.ts","startLine":2,"endLine":3,"headSha":"\(sha)","question":"why?",

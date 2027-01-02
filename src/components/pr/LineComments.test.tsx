@@ -9,6 +9,7 @@ import type {
   PrFile,
   PrRef,
   ReviewThread,
+  SeenCommits,
 } from "../../lib/pr/types";
 import { fakeExpansion } from "../../test/expansion";
 import { resetPrApi, stubPrApi } from "../../test/prApi";
@@ -25,6 +26,10 @@ import { DiffBody } from "./PrFileDiffs";
 import { clearReplyDrafts } from "./useThreadActions";
 
 const sent: NewComment[] = [];
+/** The commits each comment was sent with. */
+const sentSeen: (SeenCommits | undefined)[] = [];
+/** The commits the harness's diff is showing. */
+let shown: SeenCommits | undefined;
 /** Thread writes as the server receives them: method, path and body. */
 const threadWrites: { path: string; body: unknown }[] = [];
 
@@ -81,7 +86,7 @@ function Harness({
   threads: ReviewThread[];
   onComments: (comments: LineComments) => void;
 }) {
-  const comments = useLineComments(prRef, file, threads);
+  const comments = useLineComments(prRef, file, threads, shown, (line) => `text ${line}`);
   onComments(comments);
   return createElement(LineCommentBlock, { side, line, comments });
 }
@@ -123,10 +128,17 @@ let view: ReturnType<typeof mount>;
 beforeEach(() => {
   clearReplyDrafts();
   sent.length = 0;
+  sentSeen.length = 0;
+  shown = undefined;
   threadWrites.length = 0;
   post = record;
   threadWriteStatus = 200;
-  stubPrApi({ postPrComment: (_ref, comment) => post(comment) });
+  stubPrApi({
+    postPrComment: (_ref, comment, seen) => {
+      sentSeen.push(seen);
+      return post(comment);
+    },
+  });
   view = mount(4);
 });
 
@@ -282,6 +294,63 @@ describe("useLineComments", () => {
     comments.openComposer("LEFT", 9, true);
     comments = await view.render([]);
     expect(comments.composer).toEqual({ side: "LEFT", line: 9 });
+  });
+
+  describe("when the diff moves to a newer commit while a comment is open", () => {
+    const old = { headSha: "a".repeat(40) };
+    const newer = { headSha: "b".repeat(40) };
+
+    async function openAtOldThenMove() {
+      shown = old;
+      (await view.render([])).openComposer("RIGHT", 4);
+      await view.render([]);
+      shown = newer;
+      return view.render([]);
+    }
+
+    it("posts at the commit the lines were picked on", async () => {
+      await openAtOldThenMove();
+      expect(view.host.textContent).toContain("Commenting on line 4 at aaaaaaa");
+      typeInto(view.host.querySelector("textarea") as HTMLTextAreaElement, "looks off");
+      const comment = () =>
+        Array.from(view.host.querySelectorAll("button")).find((b) => b.textContent === "Comment");
+      await waitFor(() => comment()?.disabled === false, "the Comment button");
+      comment()?.click();
+      await waitFor(() => sent.length === 1, "the comment to be sent");
+      expect(sentSeen).toEqual([old]);
+      await settle();
+      // Line 4 of the newer file is other code, so no copy hangs there.
+      expect((await view.render([])).pending).toEqual([]);
+    });
+
+    it("takes a posted comment off the line once the diff moves on", async () => {
+      shown = old;
+      const comments = await view.render([]);
+      await comments.submit({ ...right(4), seen: old }, "looks off");
+      expect((await view.render([])).pending.map((p) => p.body)).toEqual(["looks off"]);
+      shown = newer;
+      expect((await view.render([])).pending).toEqual([]);
+    });
+
+    it("offers no suggested change, which would quote the newer file", async () => {
+      const comments = await openAtOldThenMove();
+      expect(comments.composer && comments.suggestionFor(comments.composer)).toBeNull();
+      expect(comments.suggestionFor({ ...right(4), seen: newer })).toBe("text 4");
+    });
+
+    it("starts a new comment rather than growing the old one across commits", async () => {
+      (await openAtOldThenMove()).openComposer("RIGHT", 9, true);
+      expect((await view.render([])).composer).toEqual({ ...right(9), seen: newer });
+    });
+
+    it("keeps the commit a drag started on", async () => {
+      shown = old;
+      (await view.render([])).startDrag("RIGHT", 4);
+      shown = newer;
+      await view.render([]);
+      window.dispatchEvent(new Event("mouseup"));
+      expect((await view.render([])).composer).toEqual({ ...right(4), seen: old });
+    });
   });
 });
 

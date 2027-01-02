@@ -95,21 +95,21 @@ final class ReviewAnnotationStore {
     /// because they aren't part of the diff.
     private(set) var movedToFile: [String: CommentTarget] = [:]
 
-    /// Opens the composer on the action's lines, or grows an open one on the
-    /// same side to reach them.
-    func openComposer(path: String, for action: CodeLineAction) {
+    /// Opens the composer on the action's lines, shown at `seen`, or grows an
+    /// open one on the same side to reach them.
+    func openComposer(path: String, for action: CodeLineAction, seen: SeenCommits) {
         movedToFile[path] = nil
         composers[path] = composerTarget(composers[path], side: action.side, lines: action.startLine...action.endLine,
-                                         extend: action.extend)
+                                         extend: action.extend, seen: seen)
     }
 
     func closeComposer(path: String) { composers[path] = nil }
 
     func dismissMoved(path: String) { movedToFile[path] = nil }
 
-    /// This session's comments on `path` that no thread carries yet.
-    func pendingComments(path: String, threads: [PrThread]) -> [PostedLineComment] {
-        pendingLineComments(posted[path] ?? [], threads: threads)
+    /// This session's comments on the lines of `path` on screen that no thread carries yet.
+    func pendingComments(path: String, threads: [PrThread], shown: SeenCommits) -> [PostedLineComment] {
+        commentsOnScreen(pendingLineComments(posted[path] ?? [], threads: threads), shownHead: shown.headSha)
     }
 
     func settleComments(path: String, threads: [PrThread]) {
@@ -120,9 +120,7 @@ final class ReviewAnnotationStore {
 
     func submitComment(_ pr: any PrProviderSource, path: String, target: CommentTarget, body: String) async throws {
         if let refusal = pr.reviewRefusal { throw ReviewRefused(errorDescription: refusal) }
-        let comment = NewPrComment(path: path, line: target.line, body: body, side: target.side,
-                                   startLine: target.startLine)
-        let result = try await pr.client.postPrComment(pr.ref, comment, seen: pr.seen)
+        let result = try await postLineComment(client: pr.client, ref: pr.ref, path: path, target: target, body: body)
         pr.invalidateLastReview()
         if result.placement == .file {
             movedToFile[path] = target

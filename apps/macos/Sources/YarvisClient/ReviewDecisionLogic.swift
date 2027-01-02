@@ -366,15 +366,16 @@ public struct RequestChangesOutcome: Sendable, Equatable {
 /// The verdict is sent only once every comment is up, so a failure never
 /// leaves it pointing at comments that aren't there. Drafts in `posted` are
 /// skipped; a draft without a path and line is never posted as a line
-/// comment, since its text is already in `summary`.
+/// comment, since its text is already in `summary`. `reportSeen` is the head the
+/// report's line numbers count in, and `seen` the one the verdict is on.
 public func sendChangesRequest(client: YarvisClient, ref: PrRef, chosen: [DraftComment], summary: String,
-                           seen: SeenCommits, posted: Set<String>) async -> RequestChangesOutcome {
+                           seen: SeenCommits, reportSeen: SeenCommits, posted: Set<String>) async -> RequestChangesOutcome {
     var posted = posted
     var landed: [DraftComment] = []
     do {
         for d in chosen {
             guard let path = d.path, let line = d.line, !posted.contains(d.id) else { continue }
-            _ = try await client.postPrComment(ref, NewPrComment(path: path, line: line, body: d.body), seen: seen)
+            _ = try await client.postPrComment(ref, NewPrComment(path: path, line: line, body: d.body), seen: reportSeen)
             posted.insert(d.id)
             landed.append(d)
         }

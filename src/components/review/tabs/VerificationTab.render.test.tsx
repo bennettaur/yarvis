@@ -228,14 +228,16 @@ async function mount(
   state: VerificationChecklist,
   evidence: VerificationEvidence = NO_EVIDENCE,
   drafts: Partial<ReviewDraft>[] = [],
+  shown: TabContext = ctx,
 ) {
+  const { pr } = shown;
   // Every read the tab makes comes from the cache, so none reaches a client.
   primeCache(verificationKey(pr.id), state);
   primeCache(evidenceKey(pr.id), evidence);
   primeCache(draftsKey(pr.id, pr.headSha, state), { drafts });
   primeCache(changedFilesKey(pr) ?? "", { headSha: "", mergeBaseSha: "", files: [] });
   primeCache(treeKey(pr) ?? "", { headSha: "", paths: [] });
-  const mounted = await mountForInteraction(createElement(VerificationTab, { ctx }));
+  const mounted = await mountForInteraction(createElement(VerificationTab, { ctx: shown }));
   unmount = mounted.unmount;
   return mounted.host;
 }
@@ -911,7 +913,10 @@ describe("VerificationTab", () => {
         ],
       },
     };
-    const host = await mount(checklist({ items: answered(report), report }));
+    // The workspace has moved on, and the older head's report is still on screen.
+    const moved = { ...ctx, pr: { ...pr, headSha: "f".repeat(40) } };
+    const state = checklist({ items: answered(report), report });
+    const host = await mount(state, NO_EVIDENCE, [], moved);
     button(host, "Ask a follow-up")?.click();
     const box = () => host.querySelector<HTMLInputElement>('[aria-label="Follow-up question"]');
     await waitFor(() => box() !== null, "the question box");
@@ -920,6 +925,48 @@ describe("VerificationTab", () => {
     button(host, "Ask")?.click();
     await waitFor(() => textOf(host.innerHTML).includes("New commits were pushed"), "the refusal");
     expect(asked).toMatchObject({ path: "src/a.ts", startLine: 4, headSha: HEAD });
+  });
+
+  it("posts the report's comments at the head it read once the workspace has moved on", async () => {
+    const comments: (SeenCommits | undefined)[] = [];
+    const verdicts: (SeenCommits | undefined)[] = [];
+    stubPrApi({
+      postPrComment: async (_ref, _comment, seen) => {
+        comments.push(seen);
+        return { ok: true, placement: "line" };
+      },
+      applyReviewAction: async (_ref, _action, _body, seen) => {
+        verdicts.push(seen);
+      },
+    });
+    stubSidecarApi({ sidecarFetch: async () => new Response(JSON.stringify({ drafts: [] })) });
+    const report: VerificationReport = {
+      ...goodReport,
+      bugs: {
+        status: "issues",
+        findings: [
+          { title: "Long name", detail: "d", severity: "high", path: "src/a.ts", line: 4 },
+        ],
+      },
+    };
+    const moved = { ...ctx, pr: { ...pr, headSha: "f".repeat(40) } };
+    const state = checklist({ items: answered(report), report });
+    // Posting a finding reads the checklist again.
+    reread = state;
+    const host = await mount(state, NO_EVIDENCE, [], moved);
+    primeCache(changedFilesKey(moved.pr) ?? "", {
+      headSha: moved.pr.headSha,
+      mergeBaseSha: "",
+      files: [{ path: "src/a.ts", status: "modified", additions: 1, deletions: 0, binary: false }],
+    });
+    button(host, "Post to PR")?.click();
+    await waitFor(() => comments.length === 1, "the finding's comment");
+    button(host, "Request changes")?.click();
+    await waitFor(() => button(host, "Request changes (1)") !== undefined, "the drafted comment");
+    button(host, "Request changes (1)")?.click();
+    await waitFor(() => verdicts.length === 1, "the verdict");
+    expect(comments).toEqual([{ headSha: HEAD }, { headSha: HEAD }]);
+    expect(verdicts[0]?.headSha).toBe(moved.pr.headSha);
   });
 
   it("shows the verdicts saved on the run the report shows, and saves new ones against it", async () => {
@@ -1409,7 +1456,7 @@ describe("findingPoster", () => {
 
   // A finding is model-written from the PR's code, so the workspace's agent
   // must read it fenced rather than as the user's own request.
-  it("adds the finding to the linked workspace marked as a report finding", async () => {
+  it("adds the finding to the linked workspace, naming its PR and marked as a report finding", async () => {
     const added: { workspaceId: string; input: CreateReviewCommentInput }[] = [];
     stubReviewComments({
       createReviewComment: async (workspaceId, input) => {
@@ -1428,7 +1475,7 @@ describe("findingPoster", () => {
           path: "src/cache.ts",
           startLine: 12,
           endLine: 12,
-          body: quoted,
+          body: `Raised on PR octo/repo#7\n\n${quoted}`,
           source: "verification",
         },
       },

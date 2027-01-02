@@ -20,11 +20,14 @@ public struct CommentTarget: Hashable, Sendable {
     public var side: DiffSide
     public var line: Int
     public var startLine: Int?
+    /// The commits on screen when the lines were picked, which their numbers count in.
+    public var seen: SeenCommits?
 
-    public init(side: DiffSide, line: Int, startLine: Int? = nil) {
+    public init(side: DiffSide, line: Int, startLine: Int? = nil, seen: SeenCommits? = nil) {
         self.side = side
         self.line = line
         self.startLine = startLine
+        self.seen = seen
     }
 
     public var anchor: ZoneAnchor { ZoneAnchor(side: side, line: line) }
@@ -91,12 +94,15 @@ public func isLineShaded(side: DiffSide, line: Int, drag: CodeLineRange?, select
         || composing?.contains(side: side, line: line) == true
 }
 
-/// The lines the composer covers after a comment action on `lines`. With
-/// `extend` it grows the open composer, if that is on the same side.
+/// The lines the composer covers after a comment action on `lines`, shown at
+/// `seen`. With `extend` it grows the open composer, if that is on the same
+/// side of the same commit.
 public func composerTarget(_ current: CommentTarget?, side: DiffSide, lines: ClosedRange<Int>,
-                           extend: Bool) -> CommentTarget {
-    var target = CommentTarget(side: side, line: lines.lowerBound)
-    if extend, let current, current.side == side { target = extendTarget(current, to: lines.lowerBound) }
+                           extend: Bool, seen: SeenCommits? = nil) -> CommentTarget {
+    var target = CommentTarget(side: side, line: lines.lowerBound, seen: seen)
+    if extend, let current, current.side == side, current.seen?.headSha == seen?.headSha {
+        target = extendTarget(current, to: lines.lowerBound)
+    }
     return extendTarget(target, to: lines.upperBound)
 }
 
@@ -104,7 +110,16 @@ public func composerTarget(_ current: CommentTarget?, side: DiffSide, lines: Clo
 public func extendTarget(_ current: CommentTarget, to line: Int) -> CommentTarget {
     let first = min(current.startLine ?? current.line, current.line, line)
     let last = max(current.line, line)
-    return first < last ? CommentTarget(side: current.side, line: last, startLine: first) : current
+    return first < last
+        ? CommentTarget(side: current.side, line: last, startLine: first, seen: current.seen) : current
+}
+
+/// What a comment covers, when the line it hangs under doesn't say it. `shownHead`
+/// is the commit on screen; a comment opened at a different one names it.
+public func composerLabel(_ target: CommentTarget, shownHead: String?) -> String? {
+    let lines = "Commenting on \(describeLines(line: target.line, side: target.side, startLine: target.startLine))"
+    if let sha = target.seen?.headSha, sha != shownHead { return "\(lines) at \(sha.prefix(7))" }
+    return needsLineLabel(side: target.side, startLine: target.startLine) ? lines : nil
 }
 
 private func fileName(_ side: DiffSide) -> String { side == .left ? "old" : "new" }
@@ -196,6 +211,12 @@ public func pendingLineComments(_ posted: [PostedLineComment], threads: [PrThrea
     }
 }
 
+/// The ones posted on the commit on screen. A comment on an older commit has
+/// no line to wait under in the newer one.
+public func commentsOnScreen(_ posted: [PostedLineComment], shownHead: String?) -> [PostedLineComment] {
+    posted.filter { $0.target.seen?.headSha == shownHead }
+}
+
 /// A file's placed threads by the side and line they hang below.
 public func threadsByAnchor(_ threads: [PrThread]) -> [ZoneAnchor: [PrThread]] {
     var map: [ZoneAnchor: [PrThread]] = [:]
@@ -276,10 +297,11 @@ public func linesText(_ content: String, start: Int, end: Int) -> String {
 
 /// The current text of the lines a comment covers, for a suggested change.
 /// Nil where one can't be applied (GitHub applies a `suggestion` block only to
-/// the new file's lines, and Azure Repos isn't offered one) or a line's text
-/// isn't known.
-public func suggestionText(ref: PrRef, target: CommentTarget, lineText: (Int) -> String?) -> String? {
-    guard case .github = ref, target.side == .right else { return nil }
+/// the new file's lines, and Azure Repos isn't offered one), a line's text isn't
+/// known, or the lines on screen (`shownHead`) aren't the comment's commit.
+public func suggestionText(ref: PrRef, target: CommentTarget, shownHead: String?,
+                           lineText: (Int) -> String?) -> String? {
+    guard case .github = ref, target.side == .right, target.seen?.headSha == shownHead else { return nil }
     var lines: [String] = []
     // A composer's range is always ordered, but a backwards one would trap.
     for line in (target.startLine ?? target.line)...max(target.startLine ?? target.line, target.line) {
@@ -287,6 +309,26 @@ public func suggestionText(ref: PrRef, target: CommentTarget, lineText: (Int) ->
         lines.append(text)
     }
     return lines.joined(separator: "\n")
+}
+
+/// Why an action on a PR wasn't sent.
+public struct ReviewRefused: LocalizedError {
+    public let errorDescription: String?
+    public init(errorDescription: String?) { self.errorDescription = errorDescription }
+}
+
+/// Posts a comment at the commit its lines were picked at, which can be older
+/// than the one on screen by the time it is sent.
+public func postLineComment(client: YarvisClient, ref: PrRef, path: String, target: CommentTarget,
+                            body: String) async throws -> PostedComment {
+    // Without the commit, the line could mean something else on the newest one.
+    guard let seen = target.seen, seen.headSha != nil else {
+        throw ReviewRefused(errorDescription: "The commit of this diff isn't known, so the comment could land on "
+            + "the wrong line. Copy it, close this box, reload the diff, then comment on the lines again.")
+    }
+    let comment = NewPrComment(path: path, line: target.line, body: body, side: target.side,
+                               startLine: target.startLine)
+    return try await client.postPrComment(ref, comment, seen: seen)
 }
 
 /// `body` with a `suggestion` block for `lines` added on a line of its own.

@@ -12,6 +12,9 @@ struct ReviewFileAnnotations {
     let path: String
     /// The head's text, sent with a question so the agent sees what the reader sees.
     let headContent: String
+    /// The commits the lines on screen were read at. After a refresh the old
+    /// file stays up until the new one loads, so these can trail the PR's.
+    let seen: SeenCommits
     /// Providers take line comments only on files the PR changes.
     let canComment: Bool
     /// Nil where drafts don't show, which is everywhere but a changed file's diff.
@@ -24,7 +27,7 @@ struct ReviewFileAnnotations {
     /// Every line with something below it, for the code view to place.
     var slots: [CodeAnnotationSlot] {
         let inline = split.inline
-        var pending = store.pendingComments(path: path, threads: inline).map(\.target.anchor)
+        var pending = store.pendingComments(path: path, threads: inline, shown: seen).map(\.target.anchor)
         if let moved = store.movedToFile[path] { pending.append(moved.anchor) }
         let comments = commentAnchors(threads: inline, pending: pending, composer: store.composers[path]?.anchor)
             .map { CodeAnnotationSlot(kind: .comment, side: $0.side, line: $0.line) }
@@ -46,7 +49,7 @@ struct ReviewFileAnnotations {
             let headLines = splitFileLines(headContent)
             return AnyView(ReviewLineCommentBlock(
                 pr: context.pr, path: path, anchor: ZoneAnchor(side: slot.side, line: slot.line),
-                newLineText: { headLines.indices.contains($0 - 1) ? headLines[$0 - 1] : nil }))
+                shown: seen, newLineText: { headLines.indices.contains($0 - 1) ? headLines[$0 - 1] : nil }))
         case .insight:
             return AnyView(ReviewInsightBlock(context: context, path: path, line: slot.line))
         case .draft:
@@ -63,7 +66,7 @@ struct ReviewFileAnnotations {
                 store.setNotice("Comments go on files the pull request changes.", path: path)
                 return
             }
-            store.openComposer(path: path, for: action)
+            store.openComposer(path: path, for: action, seen: seen)
         case .ask:
             // An answer is stored against the head's line numbers, so a
             // question about the old file would come back on the wrong lines.
@@ -73,7 +76,7 @@ struct ReviewFileAnnotations {
             }
             store.openAsk(ReviewAsk(path: path, startLine: action.startLine, endLine: action.endLine,
                                     selection: linesText(headContent, start: action.startLine, end: action.endLine),
-                                    headSha: context.pr.seen.headSha))
+                                    headSha: seen.headSha))
         }
     }
 }
@@ -147,6 +150,8 @@ struct ReviewLineCommentBlock: View {
     let pr: any PrProviderSource
     let path: String
     let anchor: ZoneAnchor
+    /// The commits of the code on screen.
+    let shown: SeenCommits
     /// Reads a line of the new file, which a suggested change starts from.
     /// Without it there is no Suggest change.
     var newLineText: ((Int) -> String?)?
@@ -156,7 +161,7 @@ struct ReviewLineCommentBlock: View {
     var body: some View {
         let inline = splitThreads(pr.detail.value?.reviewThreads ?? [], path: path).inline
         let threads = threadsByAnchor(inline)[anchor] ?? []
-        let pending = store.pendingComments(path: path, threads: inline).filter { $0.target.anchor == anchor }
+        let pending = store.pendingComments(path: path, threads: inline, shown: shown).filter { $0.target.anchor == anchor }
         let moved = store.movedToFile[path].flatMap { $0.anchor == anchor ? $0 : nil }
         let composer = store.composers[path].flatMap { $0.anchor == anchor ? $0 : nil }
         VStack(alignment: .leading, spacing: 8) {
@@ -182,10 +187,10 @@ struct ReviewLineCommentBlock: View {
             }
             if let composer {
                 ReviewCommentComposer(
-                    label: needsLineLabel(side: composer.side, startLine: composer.startLine)
-                        ? "Commenting on \(describeLines(line: composer.line, side: composer.side, startLine: composer.startLine))"
-                        : nil,
-                    suggestion: newLineText.flatMap { suggestionText(ref: pr.ref, target: composer, lineText: $0) }
+                    label: composerLabel(composer, shownHead: shown.headSha),
+                    suggestion: newLineText.flatMap {
+                        suggestionText(ref: pr.ref, target: composer, shownHead: shown.headSha, lineText: $0)
+                    }
                 ) { body in
                     try await store.submitComment(pr, path: path, target: composer, body: body)
                 } cancel: {

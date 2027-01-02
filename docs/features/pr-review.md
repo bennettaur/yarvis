@@ -166,7 +166,12 @@ pushed; **Load new commits** brings in the diff, checks and viewed files. If the
 checks on screen are already for the new commits, that line says so. If a
 force-push removed the commit you are reading, GitHub refuses the review and
 Yarvis asks you to reload. An Azure DevOps vote covers the whole PR, new commits
-included, and the line says that instead.
+included, and the line says that instead. An approval on GitHub names the commit
+you read, but it still counts toward merging after a later push, unless the
+branch's rules dismiss stale approvals.
+
+A comment goes on the commit its lines were picked at. **Load new commits** asks
+you to finish a comment you are writing first.
 
 If a push lands while the diff itself is loading, Yarvis can't tell which commit
 it shows. Approving, requesting changes and commenting are refused until you

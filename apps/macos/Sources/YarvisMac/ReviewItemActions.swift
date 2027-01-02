@@ -292,7 +292,7 @@ struct ReviewItemActions: View {
         let start = target.lines?.start ?? line ?? 1
         let request = AskAboutLines(
             path: path, startLine: start, endLine: max(start, target.lines?.end ?? start), selection: "",
-            question: asked, headSha: ctx.context.pr.pr.headSha,
+            question: asked, headSha: ctx.context.pr.reportSeen.headSha,
             about: "\(target.sectionLabel): \(target.item.title)\n\(target.item.detail)")
         asking = true
         error = nil

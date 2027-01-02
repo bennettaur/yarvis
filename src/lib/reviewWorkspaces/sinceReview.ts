@@ -229,6 +229,18 @@ export function seenAt(
   return { headSha: pr.headSha, baseSha: pr.baseSha, mergeBaseSha: pr.mergeBaseSha };
 }
 
+/**
+ * The commits to send with something read at `headSha`, such as a file or a
+ * report. Once the checkout has moved past it, the PR's bases belong to the
+ * newer head, so they are left out.
+ */
+export function seenAtHead(
+  pr: Pick<ReviewWorkspacePr, "headSha" | "baseSha" | "mergeBaseSha">,
+  headSha: string | null | undefined,
+): SeenCommits {
+  return !headSha || headSha === pr.headSha ? seenAt(pr) : { headSha };
+}
+
 /** Why the review can't be sent: a PR still being cloned has no commit to put it on. */
 export function reviewRefusal(seen: SeenCommits): string | undefined {
   return seen.headSha

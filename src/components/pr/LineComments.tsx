@@ -21,6 +21,8 @@ export interface CommentTarget {
   side: DiffSide;
   line: number;
   startLine?: number;
+  /** The commits on screen when the lines were picked, which their numbers count in. */
+  seen?: SeenCommits;
 }
 
 const anchorKey = (side: DiffSide, line: number) => `${side}:${line}`;
@@ -73,6 +75,8 @@ export interface LineComments {
   inComposerRange: (side: DiffSide, line: number | null) => boolean;
   /** Text for a suggested change on these lines, or null where none is offered. */
   suggestionFor: (target: CommentTarget) => string | null;
+  /** What a comment covers, when the line it hangs under doesn't say it. */
+  labelFor: (target: CommentTarget) => string | undefined;
   closeComposer: () => void;
   submit: (target: CommentTarget, body: string) => Promise<void>;
   /** Reply and resolve for the threads this file shows. */
@@ -83,14 +87,19 @@ export interface LineComments {
 function extendTarget(current: CommentTarget, line: number): CommentTarget {
   const first = Math.min(current.startLine ?? current.line, current.line, line);
   const last = Math.max(current.line, line);
-  return first < last ? { side: current.side, line: last, startLine: first } : current;
+  return first < last ? { ...current, line: last, startLine: first } : current;
 }
 
 /** The range a drag from `anchor` to `line` covers. */
-function dragTarget(side: DiffSide, anchor: number, line: number): CommentTarget {
+function dragTarget(
+  side: DiffSide,
+  anchor: number,
+  line: number,
+  seen: SeenCommits | undefined,
+): CommentTarget {
   return anchor === line
-    ? { side, line }
-    : { side, line: Math.max(anchor, line), startLine: Math.min(anchor, line) };
+    ? { side, line, seen }
+    : { side, line: Math.max(anchor, line), startLine: Math.min(anchor, line), seen };
 }
 
 /**
@@ -114,9 +123,11 @@ export function useNewLineText(rows: readonly ExpandedRow[]): (line: number) => 
 
 /**
  * Owns one file's comment state, shared by whichever renderer is showing it.
- * `seen` is the head the renderer is showing, recorded as where the user
- * reviewed when they comment. `newLineText` reads a line of the new file, which
- * a suggested change starts from; without it there is no "Suggest change".
+ * `seen` is the head the renderer is showing. A comment keeps the head its lines
+ * were picked at, since the renderer can move on while it is written. That head
+ * is also recorded as where the user reviewed. `newLineText` reads a line of the
+ * new file, which a suggested change starts from; without it there is no
+ * "Suggest change".
  * `outdatedServer` says that `seen` lacks a commit because the server is too
  * old to send one.
  */
@@ -132,7 +143,7 @@ export function useLineComments(
   const threadActions = useThreadActions(prRef, threads);
   const [composer, setComposer] = useState<CommentTarget | null>(null);
   const [movedToFile, setMovedToFile] = useState<CommentTarget | null>(null);
-  // Every comment posted this session; `pending` below narrows it to the ones
+  // Every comment posted this session; `unechoed` below narrows it to the ones
   // the server hasn't echoed back yet.
   const [posted, setPosted] = useState<PostedComment[]>([]);
   const nextId = useRef(0);
@@ -141,7 +152,7 @@ export function useLineComments(
   // carry it. Matching on the body rather than clearing the whole list on any
   // thread change keeps the comment on screen when the provider hasn't caught
   // up yet — a read-after-write that misses it would otherwise blink it away.
-  const pending = useMemo(
+  const unechoed = useMemo(
     () =>
       posted.filter(
         (p) =>
@@ -159,15 +170,20 @@ export function useLineComments(
   // thread later stopped carrying the body — an outdated thread loses its line,
   // and `threadsByAnchor` skips it.
   useEffect(() => {
-    if (pending.length !== posted.length) setPosted(pending);
-  }, [pending, posted.length]);
+    if (unechoed.length !== posted.length) setPosted(unechoed);
+  }, [unechoed, posted.length]);
+
+  /** Whether the target's line numbers still count in the commit being shown. */
+  const isOnScreen = (target: CommentTarget) => target.seen?.headSha === seen?.headSha;
+  // A comment on an older commit has no line to wait under in the newer one.
+  const pending = unechoed.filter(isOnScreen);
 
   const submit = async (target: CommentTarget, body: string) => {
     // Without the commit, the line could mean something else on the newest one.
-    if (seen && !seen.headSha) {
+    if (target.seen && !target.seen.headSha) {
       if (outdatedServer) throw new Error(OUTDATED_SERVER);
       throw new Error(
-        "The commit of this diff isn't known, so the comment could land on the wrong line. Copy it, reload the diff, then post it.",
+        "The commit of this diff isn't known, so the comment could land on the wrong line. Copy it, close this box, reload the diff, then comment on the lines again.",
       );
     }
     const { placement } = await postPrComment(
@@ -180,7 +196,7 @@ export function useLineComments(
         ...(target.side === "LEFT" ? { side: "LEFT" as const } : {}),
         ...(target.startLine != null ? { startLine: target.startLine } : {}),
       },
-      seen,
+      target.seen,
     );
     invalidateLastReview(prRef);
     // A comment GitHub moved onto the whole file never comes back on this
@@ -203,7 +219,9 @@ export function useLineComments(
     // The note is about the last post only; starting another comment moves on from it.
     setMovedToFile(null);
     setComposer((current) =>
-      extend && current?.side === side ? extendTarget(current, line) : { side, line },
+      extend && current?.side === side && isOnScreen(current)
+        ? extendTarget(current, line)
+        : { side, line, seen },
     );
   };
 
@@ -211,7 +229,12 @@ export function useLineComments(
   // pointer handler. `dragged` mirrors it for the shading. The composer opens
   // only on release: opened during the drag, it would sit under the range's
   // last line, in the pointer's path, and take focus at every step.
-  const drag = useRef<{ side: DiffSide; anchor: number; over: number } | null>(null);
+  const drag = useRef<{
+    side: DiffSide;
+    anchor: number;
+    over: number;
+    seen?: SeenCommits;
+  } | null>(null);
   const [dragged, setDragged] = useState<CommentTarget | null>(null);
 
   const finishDrag = useCallback(() => {
@@ -220,7 +243,7 @@ export function useLineComments(
     drag.current = null;
     setDragged(null);
     setMovedToFile(null);
-    setComposer(dragTarget(current.side, current.anchor, current.over));
+    setComposer(dragTarget(current.side, current.anchor, current.over, current.seen));
   }, []);
 
   useEffect(() => {
@@ -233,7 +256,7 @@ export function useLineComments(
   }, [finishDrag]);
 
   const startDrag = (side: DiffSide, line: number) => {
-    drag.current = { side, anchor: line, over: line };
+    drag.current = { side, anchor: line, over: line, seen };
     setDragged({ side, line });
   };
 
@@ -246,7 +269,7 @@ export function useLineComments(
     }
     if (current.side !== side || current.over === line) return;
     current.over = line;
-    setDragged(dragTarget(side, current.anchor, line));
+    setDragged(dragTarget(side, current.anchor, line, current.seen));
   };
 
   const inComposerRange = (side: DiffSide, line: number | null) => {
@@ -263,6 +286,8 @@ export function useLineComments(
   // Azure Repos isn't offered one, since nothing here confirms it applies it.
   const suggestionFor = (target: CommentTarget) => {
     if (prRef.provider !== "github" || target.side !== "RIGHT" || !newLineText) return null;
+    // `newLineText` reads the file being shown, which can be newer than the target's lines.
+    if (!isOnScreen(target)) return null;
     const lines: string[] = [];
     for (let line = target.startLine ?? target.line; line <= target.line; line++) {
       const text = newLineText(line);
@@ -270,6 +295,14 @@ export function useLineComments(
       lines.push(text);
     }
     return lines.join("\n");
+  };
+
+  const labelFor = (target: CommentTarget) => {
+    const lines = `Commenting on ${describeLines(target)}`;
+    const sha = target.seen?.headSha;
+    // The box hangs under another commit's line, so name the one the comment is about.
+    if (sha && !isOnScreen(target)) return `${lines} at ${sha.slice(0, 7)}`;
+    return needsLineLabel(target) ? lines : undefined;
   };
 
   return {
@@ -283,6 +316,7 @@ export function useLineComments(
     dragOver,
     inComposerRange,
     suggestionFor,
+    labelFor,
     closeComposer: () => setComposer(null),
     submit,
     threadActions,
@@ -372,7 +406,7 @@ export function LineCommentBlock({
       )}
       {target && (
         <CommentComposer
-          label={needsLineLabel(target) ? `Commenting on ${describeLines(target)}` : undefined}
+          label={comments.labelFor(target)}
           suggestion={comments.suggestionFor(target) ?? undefined}
           onSubmit={(body) => comments.submit(target, body)}
           onCancel={comments.closeComposer}

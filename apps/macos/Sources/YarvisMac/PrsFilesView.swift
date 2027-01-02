@@ -358,6 +358,8 @@ private struct PrsFileCode: View {
     let headSha: String
 
     @State private var document: ReviewCodeDocument?
+    /// The commits `document` shows, which trail the page's while newer lines are built.
+    @State private var seen = SeenCommits()
     @State private var hasWholeFile = false
     @State private var height: CGFloat?
 
@@ -383,7 +385,7 @@ private struct PrsFileCode: View {
                     annotation: { slot in
                         AnyView(ReviewLineCommentBlock(pr: detail, path: path,
                                                        anchor: ZoneAnchor(side: slot.side, line: slot.line),
-                                                       newLineText: { document.new.line($0) }))
+                                                       shown: seen, newLineText: { document.new.line($0) }))
                     },
                     onLineAction: { perform($0) },
                     canAsk: false,
@@ -408,7 +410,7 @@ private struct PrsFileCode: View {
 
     private var slots: [CodeAnnotationSlot] {
         let inline = splitThreads(detail.detail.value?.reviewThreads ?? [], path: path).inline
-        let pending = store.pendingComments(path: path, threads: inline).map(\.target.anchor)
+        let pending = store.pendingComments(path: path, threads: inline, shown: seen).map(\.target.anchor)
             + (store.movedToFile[path].map { [$0.anchor] } ?? [])
         return commentAnchors(threads: inline, pending: pending, composer: store.composers[path]?.anchor)
             .map { CodeAnnotationSlot(kind: .comment, side: $0.side, line: $0.line) }
@@ -417,7 +419,7 @@ private struct PrsFileCode: View {
     private func perform(_ action: CodeLineAction) {
         guard action.kind == .comment else { return }
         store.setNotice(nil, path: path)
-        store.openComposer(path: path, for: action)
+        store.openComposer(path: path, for: action, seen: seen)
     }
 
     /// Shows the patch straight away, then the whole-file version once the head's text is in.
@@ -428,9 +430,11 @@ private struct PrsFileCode: View {
         let key = "pr:\(detail.ref.key):\(headSha):\(patch.hashValue):\(path)"
         // Plain values, for the cache's closures that run off the main actor.
         let (patch, path, client, ref, sha) = (patch, path, detail.client, detail.ref, headSha)
+        let loading = detail.seen
         let patchOnly = await prDocument(key: key, patch: patch, head: nil, path: path, split: split)
         if Task.isCancelled { return }
         document = patchOnly.document
+        seen = loading
         hasWholeFile = false
         guard file.hasHeadVersion, !headSha.isEmpty else { return }
         guard let head: String = try? await ReviewCodeCache.shared.value("prfile:\(key)", {

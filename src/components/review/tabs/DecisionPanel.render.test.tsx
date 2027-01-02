@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from "bun:test";
-import { createElement } from "react";
+import { act, createElement } from "react";
 import type { NewComment, PrRef, SeenCommits } from "../../../lib/pr/types";
 import type { ReviewDraft, ReviewDrafts } from "../../../lib/reviewWorkspaces/drafts";
 import {
@@ -129,15 +129,17 @@ async function mount(
     items?: ChecklistItem[];
     evidence?: EvidenceItem[];
     seen?: SeenCommits;
+    reportSeen?: SeenCommits;
     currentSections?: string[];
     failRecording?: boolean;
     reviewDrafts?: { data: ReviewDrafts | null; error: string | null };
   } = {},
 ) {
-  const mounted = await mountForInteraction(
+  const panel = (at: SeenCommits, reportAt = over.reportSeen ?? over.seen ?? seen) =>
     createElement(DecisionPanel, {
       prRef,
-      seen: over.seen ?? seen,
+      seen: at,
+      reportSeen: reportAt,
       page: pageOf(over.report ?? report, {
         evidence: over.evidence ?? green,
         items: over.items ?? ranAll,
@@ -154,10 +156,13 @@ async function mount(
           recorded.push(input);
         },
       },
-    }),
-  );
+    });
+  const mounted = await mountForInteraction(panel(over.seen ?? seen));
   unmount = mounted.unmount;
-  return { host: mounted.host };
+  return {
+    host: mounted.host,
+    moveTo: (...at: Parameters<typeof panel>) => mounted.rerender(panel(...at)),
+  };
 }
 
 const button = (host: Element, label: string) =>
@@ -196,6 +201,29 @@ describe("DecisionPanel", () => {
       },
     ]);
     await waitFor(() => textOf(host.innerHTML).includes("Changes requested."), "the status");
+  });
+
+  it("posts comments at the report's commit and the verdict at the one on screen", async () => {
+    const sent: [string, string | null | undefined][] = [];
+    stubPrApi({
+      postPrComment: async (_ref, _comment, at) => {
+        sent.push(["comment", at?.headSha]);
+        return { ok: true };
+      },
+      applyReviewAction: async (_ref, _action, _body, at) => {
+        sent.push(["verdict", at?.headSha]);
+      },
+    });
+    const read = "a".repeat(40);
+    const { host } = await mount({ reportSeen: { headSha: read } });
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => sent.length === 3, "the verdict");
+    expect(sent).toEqual([
+      ["comment", read],
+      ["comment", read],
+      ["verdict", seen.headSha],
+    ]);
   });
 
   const kept = () => recorded.map((r) => [r.runId, r.kind, r.item.title, r.action]);
@@ -348,6 +376,35 @@ describe("DecisionPanel", () => {
     expect(comments.map((c) => c.path)).toEqual(["src/users.ts", "src/http.ts"]);
   });
 
+  it("doesn't repeat posted comments when the page moves to a newer commit before a retry", async () => {
+    stubReview({ failComment: "src/http.ts" });
+    const { host, moveTo } = await mount();
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("line outside the diff"), "the error");
+
+    stubReview();
+    await act(async () => moveTo({ headSha: "b".repeat(40) }));
+    button(host, "Request changes (2)").click();
+    await waitFor(() => reviews.length > 0, "the verdict");
+    expect(comments.map((c) => c.path)).toEqual(["src/users.ts", "src/http.ts"]);
+  });
+
+  it("posts every comment again once the report is for a newer commit", async () => {
+    stubReview({ failComment: "src/http.ts" });
+    const { host, moveTo } = await mount();
+    await openRequestChanges(host);
+    button(host, "Request changes (2)").click();
+    await waitFor(() => textOf(host.innerHTML).includes("line outside the diff"), "the error");
+
+    stubReview();
+    const newer = { headSha: "b".repeat(40) };
+    await act(async () => moveTo(newer, newer));
+    button(host, "Request changes (2)").click();
+    await waitFor(() => reviews.length > 0, "the verdict");
+    expect(comments.map((c) => c.path)).toEqual(["src/users.ts", "src/users.ts", "src/http.ts"]);
+  });
+
   it("when only the verdict fails, a retry sends just the verdict", async () => {
     stubReview({ failVerdict: true });
     const { host } = await mount();
@@ -418,6 +475,7 @@ describe("DecisionPanel", () => {
       createElement(DecisionPanel, {
         prRef,
         seen,
+        reportSeen: seen,
         page: pageOf(r),
         report: r,
         evidence: green,

@@ -1,5 +1,4 @@
 import { memo } from "react";
-import { seenAt } from "../../../lib/reviewWorkspaces/sinceReview";
 import LoadingIndicator from "../../LoadingIndicator";
 import { MonacoFileView } from "../editor";
 import { useReviewNavigation } from "../navigation";
@@ -33,11 +32,10 @@ export default memo(function FileTab({
   const content = head.data?.content ?? "";
   const annotations = useFileAnnotations({
     prRef: ctx.prRef,
+    pr: ctx.pr,
     path,
-    headContent: content,
-    headSha: ctx.pr.headSha ?? "",
+    head: head.data,
     canComment: changedFile !== undefined && changedFile.status !== "deleted",
-    seen: seenAt(ctx.pr),
   });
 
   let body: React.ReactNode;

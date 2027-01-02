@@ -43,6 +43,8 @@ private struct ReviewChangedFileDiff: View {
     @State private var reveal = ReviewRevealState()
     @State private var document: ReviewCodeDocument?
     @State private var head: ReviewFileContent?
+    /// The commits `head` was read at.
+    @State private var seen: SeenCommits?
     @State private var base: ReviewFileContent?
     @State private var loadError: String?
     @State private var attempt = 0
@@ -63,6 +65,7 @@ private struct ReviewChangedFileDiff: View {
         // A hidden tab skips the per-render work; the code view keeps what it showed.
         let notes = context.isActive ? fileNotes(report, path: path) : []
         let annotations = ReviewFileAnnotations(context: context, path: path, headContent: head?.content ?? "",
+                                                seen: seen ?? pr.pr.seen,
                                                 canComment: true, draftActions: draftActions)
         VStack(spacing: 0) {
             toolbar
@@ -198,20 +201,29 @@ private struct ReviewChangedFileDiff: View {
             async let baseRead = hasBase ? ReviewCodeReads.file(context, path: basePath, side: .base) : nil
             async let headRead = hasHead ? ReviewCodeReads.file(context, path: path, side: .head) : nil
             let (b, h) = try await (baseRead, headRead)
-            base = b
-            head = h
-            loadError = nil
-            guard b?.binary != true, h?.binary != true, b?.tooLarge != true, h?.tooLarge != true else { return }
-            let oldKey = ReviewCodeReads.fileKey(context, path: basePath, side: .base)
-            let newKey = ReviewCodeReads.fileKey(context, path: path, side: .head)
+            // Set together with the document, so the text and commit always match the lines on screen.
+            func show() {
+                base = b
+                head = h
+                seen = context.pr.pr.seen.at(head: h?.sha)
+                loadError = nil
+            }
+            // A newer load has replaced this one, so leave what it shows alone.
+            if Task.isCancelled { return }
+            guard b?.binary != true, h?.binary != true, b?.tooLarge != true, h?.tooLarge != true else { return show() }
+            let oldKey = ReviewCodeReads.fileKey(context, path: basePath, side: .base, file: b)
+            let newKey = ReviewCodeReads.fileKey(context, path: path, side: .head, file: h)
             let split = context.diffMode == .split
             let (old, new, path) = (b?.content ?? "", h?.content ?? "", path)
             let built = await ReviewCodeCache.shared.document("\(oldKey)|\(newKey)|\(split)") {
                 .diff(oldKey: oldKey, old: old, newKey: newKey, new: new, path: path, split: split)
             }
+            if Task.isCancelled { return }
+            show()
             invisibleNote = built.pairs.contains(where: \.changed) ? nil : invisibleChangeNote(old: old, new: new)
             document = built
         } catch {
+            if Task.isCancelled { return }
             loadError = error.localizedDescription
         }
     }
@@ -227,6 +239,8 @@ struct ReviewFileTab: View {
     @State private var find = ReviewFindState()
     @State private var document: ReviewCodeDocument?
     @State private var head: ReviewFileContent?
+    /// The commits `head` was read at.
+    @State private var seen: SeenCommits?
     @State private var loadError: String?
     @State private var attempt = 0
 
@@ -236,6 +250,7 @@ struct ReviewFileTab: View {
         let pr = context.pr
         let changedFile = pr.changedFiles.value?.files.first { $0.path == path }
         let annotations = ReviewFileAnnotations(context: context, path: path, headContent: head?.content ?? "",
+                                                seen: seen ?? pr.pr.seen,
                                                 canComment: changedFile.map { $0.status != "deleted" } ?? false)
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -293,15 +308,25 @@ struct ReviewFileTab: View {
         guard context.pr.pr.headSha != nil else { return }
         do {
             let file = try await ReviewCodeReads.file(context, path: path, side: .head)
-            head = file
-            loadError = nil
-            guard !file.binary, !file.tooLarge else { return }
-            let key = ReviewCodeReads.fileKey(context, path: path, side: .head)
+            // Set together with the document, so the text and commit always match the lines on screen.
+            func show() {
+                head = file
+                seen = context.pr.pr.seen.at(head: file.sha)
+                loadError = nil
+            }
+            // A newer load has replaced this one, so leave what it shows alone.
+            if Task.isCancelled { return }
+            guard !file.binary, !file.tooLarge else { return show() }
+            let key = ReviewCodeReads.fileKey(context, path: path, side: .head, file: file)
             let (content, path) = (file.content, path)
-            document = await ReviewCodeCache.shared.document("file:\(key)") {
+            let built = await ReviewCodeCache.shared.document("file:\(key)") {
                 .file(key: key, content: content, path: path)
             }
+            if Task.isCancelled { return }
+            show()
+            document = built
         } catch {
+            if Task.isCancelled { return }
             loadError = error.localizedDescription
         }
     }

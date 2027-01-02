@@ -114,6 +114,13 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         })
     }
 
+    @Test func theBasesAreSentOnlyWithContentReadAtThePrsHead() {
+        let pr = SeenCommits(headSha: "b", baseSha: "c", mergeBaseSha: "d")
+        #expect(pr.at(head: "b") == pr)
+        #expect(pr.at(head: nil) == pr)
+        #expect(pr.at(head: "a") == SeenCommits(headSha: "a"))
+    }
+
     @Test func theComposerOpensOnTheDraggedLinesOrGrowsWithShift() {
         let open = CommentTarget(side: .right, line: 6)
         #expect(composerTarget(open, side: .right, lines: 9...12, extend: false)
@@ -125,6 +132,21 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
             == CommentTarget(side: .right, line: 6, startLine: 2))
         // The other side starts a new comment.
         #expect(composerTarget(open, side: .left, lines: 9...9, extend: true) == CommentTarget(side: .left, line: 9))
+    }
+
+    @Test func aCommentStaysAtTheCommitItWasOpenedAt() {
+        let (old, newer) = (SeenCommits(headSha: "aaaaaaaa1"), SeenCommits(headSha: "bbbbbbbb2"))
+        let atOld = CommentTarget(side: .right, line: 6, seen: old)
+        #expect(composerTarget(atOld, side: .right, lines: 9...9, extend: true, seen: old)
+            == CommentTarget(side: .right, line: 9, startLine: 6, seen: old))
+        #expect(composerTarget(atOld, side: .right, lines: 9...9, extend: true, seen: newer)
+            == CommentTarget(side: .right, line: 9, seen: newer))
+        #expect(composerLabel(atOld, shownHead: old.headSha) == nil)
+        #expect(composerLabel(atOld, shownHead: newer.headSha) == "Commenting on line 6 at aaaaaaa")
+        // The code on screen can't be suggested over an older commit's lines.
+        let github = PrRef.github(owner: "o", repo: "r", number: 1)
+        #expect(suggestionText(ref: github, target: atOld, shownHead: old.headSha, lineText: { _ in "a" }) == "a")
+        #expect(suggestionText(ref: github, target: atOld, shownHead: newer.headSha, lineText: { _ in "a" }) == nil)
     }
 
     @Test func aComposerContainsTheLinesItCovers() {
@@ -143,11 +165,11 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         let azure = PrRef.azure(org: "o", project: "p", repo: "r", prId: 1)
         let lines = [1: "a", 2: "c"]
         let range = CommentTarget(side: .right, line: 2, startLine: 1)
-        #expect(suggestionText(ref: github, target: range, lineText: { lines[$0] }) == "a\nc")
-        #expect(suggestionText(ref: azure, target: range, lineText: { lines[$0] }) == nil)
-        #expect(suggestionText(ref: github, target: CommentTarget(side: .left, line: 2), lineText: { lines[$0] }) == nil)
+        #expect(suggestionText(ref: github, target: range, shownHead: nil, lineText: { lines[$0] }) == "a\nc")
+        #expect(suggestionText(ref: azure, target: range, shownHead: nil, lineText: { lines[$0] }) == nil)
+        #expect(suggestionText(ref: github, target: CommentTarget(side: .left, line: 2), shownHead: nil, lineText: { lines[$0] }) == nil)
         // A line the diff isn't showing can't be suggested over.
-        #expect(suggestionText(ref: github, target: CommentTarget(side: .right, line: 3, startLine: 2), lineText: { lines[$0] }) == nil)
+        #expect(suggestionText(ref: github, target: CommentTarget(side: .right, line: 3, startLine: 2), shownHead: nil, lineText: { lines[$0] }) == nil)
     }
 
     @Test func appendsASuggestionOnItsOwnLine() {
@@ -191,6 +213,13 @@ private func insight(_ id: String, path: String = "a.ts", end: Int, sha: String 
         ]
         let pending = pendingLineComments(posted, threads: [thread("t", line: 5, bodies: ["nice\n"])])
         #expect(pending.map(\.id) == [1])
+    }
+
+    @Test func postedCommentsShowOnlyOnTheCommitTheyWerePostedOn() {
+        let target = CommentTarget(side: .right, line: 5, seen: SeenCommits(headSha: "old"))
+        let posted = [PostedLineComment(id: 0, target: target, body: "nice")]
+        #expect(commentsOnScreen(posted, shownHead: "old") == posted)
+        #expect(commentsOnScreen(posted, shownHead: "new").isEmpty)
     }
 
     @Test func splitsInlineFromOutdated() {

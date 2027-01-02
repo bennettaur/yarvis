@@ -28,12 +28,11 @@ extension PrProviderSource {
     var reviewRefusal: String? { nil }
 }
 
-struct ReviewRefused: LocalizedError {
-    let errorDescription: String?
-}
-
 extension ReviewPrModel: PrProviderSource {
     var seen: SeenCommits { pr.seen }
+    /// The commits the report's line numbers count in. After a refresh the old
+    /// report stays on screen until the new one is read.
+    var reportSeen: SeenCommits { pr.seen.at(head: checklist.value?.headSha) }
     var reviewRefusal: String? { pr.reviewRefusal }
     var mergePin: (head: String?, refusal: String?) { (pr.seen.headSha, nil) }
 }

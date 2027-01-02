@@ -361,7 +361,7 @@ final class ReviewVerificationModel: ReviewTabModel {
             return
         }
         posts[key] = .posting
-        let (client, ref, seen) = (client, ref, pr.pr.seen)
+        let (client, ref, seen) = (client, ref, pr.reportSeen)
         run("post:\(key)") { [self] in
             do {
                 let result = try await client.postPrComment(ref, NewPrComment(path: path, line: line, body: body), seen: seen)
@@ -381,7 +381,7 @@ final class ReviewVerificationModel: ReviewTabModel {
         run("add:\(key)") { [self] in
             do {
                 _ = try await client.addFindingToWorkspace(workspaceId: linked.id, workspaceRepoId: linked.workspaceRepoId,
-                                                           path: path, line: line, body: body)
+                                                           path: path, line: line, body: workspaceFindingBody(body, pr: ref))
                 posts[key] = .added
                 await record([input].compactMap { $0 }, pr)
             } catch {
@@ -434,14 +434,14 @@ final class ReviewVerificationModel: ReviewTabModel {
             return
         }
         deciding = true
-        let head = pr.pr.headSha ?? ""
+        let (seen, reportSeen) = (pr.pr.seen, pr.reportSeen)
+        let head = reportSeen.headSha ?? ""
         let already = postedIds(head: head)
-        let seen = pr.pr.seen
         // The runs the drafts came from; a check that finishes meanwhile would be a newer one.
         let items = pr.checklist.value?.items ?? []
         run("decide") { [self] in
             let outcome = await sendChangesRequest(client: client, ref: ref, chosen: chosen, summary: summary,
-                                                            seen: seen, posted: already)
+                                                            seen: seen, reportSeen: reportSeen, posted: already)
             requestPosted = (head, outcome.posted)
             if let error = outcome.error {
                 decisionError = error

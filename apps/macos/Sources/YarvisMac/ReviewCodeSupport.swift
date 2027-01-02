@@ -90,8 +90,10 @@ enum ReviewCodeReads {
         }
     }
 
-    static func fileKey(_ context: ReviewTabContext, path: String, side: ReviewFileSide) -> String {
-        let sha = (side == .head ? context.pr.pr.headSha : context.pr.pr.mergeBaseSha) ?? ""
+    /// Keyed by the commit `file` was read at, or the PR's where the side has no file.
+    static func fileKey(_ context: ReviewTabContext, path: String, side: ReviewFileSide,
+                        file: ReviewFileContent?) -> String {
+        let sha = file?.sha ?? (side == .head ? context.pr.pr.headSha : context.pr.pr.mergeBaseSha) ?? ""
         return "\(context.pr.prId):\(sha):\(side.rawValue):\(path)"
     }
 }

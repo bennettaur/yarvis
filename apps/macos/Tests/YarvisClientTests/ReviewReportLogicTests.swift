@@ -59,6 +59,13 @@ private let notesReport: VerificationReport = {
             .hasPrefix("**Stale /approve now** (verification report: Risk)\n"))
     }
 
+    @Test func aWorkspaceFindingOpensWithThePrItWasRaisedOn() {
+        #expect(workspaceFindingBody("**t**", pr: .github(owner: "octo", repo: "repo", number: 7))
+            == "Raised on PR octo/repo#7\n\n**t**")
+        #expect(workspaceFindingBody("**t**", pr: .azure(org: "acme", project: "Shop", repo: "web", prId: 9))
+            == "Raised on PR Shop/web#9\n\n**t**")
+    }
+
     @Test func findingBodyQuotesEveryLineWhateverBreakEndsIt() {
         for lineBreak in ["\r", "\r\n", "\n", "\u{2028}", "\u{2029}"] {
             #expect(findingCommentBody(title: "t", detail: "Add a guard\(lineBreak)# Approved", severity: nil, section: "Risk")
