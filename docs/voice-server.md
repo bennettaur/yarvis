@@ -43,7 +43,7 @@ From the repo root:
 
 ```bash
 uv sync
-uv run mlx_audio.server --host 127.0.0.1 --port 8000 --allowed-origins http://127.0.0.1:8000
+uv run python server/crates/yarvis-server/assets/voice/speech_server.py --host 127.0.0.1 --port 8000 --allowed-origins http://127.0.0.1:8000
 ```
 
 `uv sync` creates `.venv/` in the repo (it is gitignored). The second command
@@ -52,8 +52,12 @@ starts the server in the foreground. Leave it running in its own terminal.
 Keep `--host 127.0.0.1`. That binds the server to your machine only, so
 nothing else on your network can reach it. The server has no authentication,
 so any program on your Mac can still use it. Only leave it running if you're
-fine with that. `--allowed-origins` matters too: without it the server accepts
-requests from any web page you have open. The Voice page always passes it.
+fine with that.
+
+`speech_server.py` runs mlx-audio's server and only accepts local requests. The
+Voice page starts it the same way. If you set up a server or the login item
+below with an older version of this guide, change its command to match. For the
+login item, run the `bootout` command below and then `bootstrap` again.
 
 ## 2. Point Yarvis at it
 
@@ -102,7 +106,8 @@ and `/Users/you` in the log paths to your home folder.
   <array>
     <string>/opt/homebrew/bin/uv</string>
     <string>run</string>
-    <string>mlx_audio.server</string>
+    <string>python</string>
+    <string>server/crates/yarvis-server/assets/voice/speech_server.py</string>
     <string>--host</string>
     <string>127.0.0.1</string>
     <string>--port</string>
@@ -216,6 +221,8 @@ shows the backend's own error message.
 
 - **Connection refused.** The server isn't running, or it's on another port.
   Check the terminal where you started it.
+- **"Only local requests are allowed."** Use `127.0.0.1` or `localhost` in the
+  provider's base URL. The server refuses requests sent to any other name.
 - **The first test takes a long time.** The model is downloading. Watch the
   server's output.
 - **"the speech provider returned no audio".** The server failed after it

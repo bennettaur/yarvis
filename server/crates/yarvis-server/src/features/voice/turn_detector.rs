@@ -81,7 +81,7 @@ pub fn default_deps(settings: &SettingsStore) -> TurnDetectorDeps {
     let dir = settings_dir(settings);
     TurnDetectorDeps {
         spawn: Arc::new(spawn_child),
-        write_script: Arc::new(move || write_turn_server_script(&dir, TURN_SERVER_SCRIPT)),
+        write_script: Arc::new(move || write_script(&dir, "turn_server", TURN_SERVER_SCRIPT)),
         new_token: Arc::new(|| {
             rand::random::<[u8; 32]>()
                 .iter()
@@ -103,13 +103,14 @@ pub(super) fn settings_dir(settings: &SettingsStore) -> PathBuf {
         .unwrap_or_default()
 }
 
-/// Writes the server script to `<settings dir>/voice` and returns its path.
+/// Writes an embedded Python script to `<settings dir>/voice` and returns its
+/// path. `name` is its file name without the hash and extension.
 ///
 /// Instances share ~/.yarvis, so the file is named for its contents: two
 /// builds never run each other's script. Older builds' files are left in
 /// place, since one may still be running. Written to a temp file and renamed,
 /// so another instance's uv never reads half of it.
-pub fn write_turn_server_script(settings_dir: &Path, source: &str) -> io::Result<PathBuf> {
+pub(super) fn write_script(settings_dir: &Path, name: &str, source: &str) -> io::Result<PathBuf> {
     let dir = settings_dir.join("voice");
     std::fs::DirBuilder::new()
         .recursive(true)
@@ -118,7 +119,7 @@ pub fn write_turn_server_script(settings_dir: &Path, source: &str) -> io::Result
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
     let hash = Sha256::digest(source.as_bytes());
     let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    let file = dir.join(format!("turn_server.{}.py", &hex[..12]));
+    let file = dir.join(format!("{name}.{}.py", &hex[..12]));
     let temp = PathBuf::from(format!("{}.{}.tmp", file.display(), std::process::id()));
     let mut out = std::fs::OpenOptions::new()
         .write(true)
@@ -895,13 +896,13 @@ mod tests {
         assert_eq!(h.spawn_count(), 2);
     }
 
-    // writeTurnServerScript
+    // write_script
 
     #[test]
     fn names_the_file_for_its_contents_so_builds_never_share_one() {
         let dir = tempfile::tempdir().unwrap();
-        let one = write_turn_server_script(dir.path(), "print('one')\n").unwrap();
-        let two = write_turn_server_script(dir.path(), "print('two')\n").unwrap();
+        let one = write_script(dir.path(), "turn_server", "print('one')\n").unwrap();
+        let two = write_script(dir.path(), "turn_server", "print('two')\n").unwrap();
 
         let name = one.file_name().unwrap().to_string_lossy().into_owned();
         let hash = name
@@ -912,7 +913,7 @@ mod tests {
         assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()));
         assert_ne!(two, one);
         assert_eq!(
-            write_turn_server_script(dir.path(), "print('one')\n").unwrap(),
+            write_script(dir.path(), "turn_server", "print('one')\n").unwrap(),
             one
         );
         assert_eq!(std::fs::read_to_string(&one).unwrap(), "print('one')\n");
@@ -921,12 +922,12 @@ mod tests {
     #[test]
     fn keeps_the_script_private_to_the_user_even_in_a_folder_made_too_open() {
         let root = tempfile::tempdir().unwrap();
-        let file = write_turn_server_script(root.path(), "print('mode')\n").unwrap();
+        let file = write_script(root.path(), "turn_server", "print('mode')\n").unwrap();
         let dir = file.parent().unwrap();
         assert_eq!(dir.file_name().unwrap(), "voice");
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let file = write_turn_server_script(root.path(), "print('mode')\n").unwrap();
+        let file = write_script(root.path(), "turn_server", "print('mode')\n").unwrap();
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(dir), 0o700);
         assert_eq!(mode(&file), 0o600);

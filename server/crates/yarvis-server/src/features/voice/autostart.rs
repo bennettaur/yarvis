@@ -933,7 +933,10 @@ mod tests {
         f.exit(ExitInfo::code(0));
         wait_for_spawns(&f, 2).await;
         let args = f.world.lock().unwrap().spawned[1].0.clone();
-        assert!(args.contains(&"mlx_audio.server".to_string()));
+        assert!(
+            args.iter().any(|a| a.contains("/speech_server.")),
+            "{args:?}"
+        );
     }
 
     #[tokio::test]

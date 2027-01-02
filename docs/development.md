@@ -47,6 +47,7 @@ bun run demo                      # record screenshots and video of the UI (see 
 bun run test:affected             # the tests your change can reach (see Running tests)
 bun run test                      # every frontend test (src/) and dev-script test (scripts/)
 bun run voice:test-turns          # continuous voice's Python turn logic; needs uv
+bun run voice:test-server         # which requests the local speech server accepts; needs uv
 bun run typecheck                 # frontend tsc --noEmit
 bun run build                     # typecheck + vite build
 
@@ -853,8 +854,9 @@ server/         yarvis-server, a Cargo workspace (see docs/client-server.md)
       browser/       the browser tools, the side panel's chat and tab
                      listening, the browsing history, and the native-messaging host (`yarvis-server browser-host`)
       logs/          the redacted in-memory log tail Settings → Diagnostics reads
-    assets/voice/  the turn detector's Python script and the clip a
-                   speech-to-text model is tested with, embedded in the binary
+    assets/voice/  the turn detector's Python script, the speech server's
+                   launcher and the clip a speech-to-text model is tested
+                   with, embedded in the binary
   crates/yarvis-db/
     migrations/    sqlx migrations for the app schema (embedded by sqlx::migrate!)
     legacy_drizzle/ frozen Drizzle migrations that catch up an older database

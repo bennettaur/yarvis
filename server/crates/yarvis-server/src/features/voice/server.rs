@@ -4,7 +4,9 @@
 //!
 //! The server runs through `uvx` from pinned package specs rather than the
 //! repo's `pyproject.toml`, because a packaged app has no repo checkout to run
-//! `uv sync` in. Their versions come from `uv.lock`.
+//! `uv sync` in. Their versions come from `uv.lock`. It is started by
+//! `assets/voice/speech_server.py`, embedded for the same reason, which refuses
+//! requests from other sites' web pages.
 //!
 //! Only the instance that started a server stops it. Any other mlx-audio
 //! server on the port shows up as `external`: one another Yarvis instance
@@ -41,7 +43,7 @@ use super::processes::{
     spawn_error_message, speech_child_env,
 };
 use super::speech::assert_model_id;
-use super::turn_detector::{settings_dir, split_lines};
+use super::turn_detector::{settings_dir, split_lines, write_script};
 use crate::features::custom_providers::{
     CustomProviderInput, create_custom_provider, list_custom_providers,
 };
@@ -49,9 +51,14 @@ use crate::settings::{SectionError, SectionUpdate, SettingsStore};
 
 /// Exact versions, so a new release of these isn't installed untested. `uvx`
 /// still picks the versions of what they depend on. They match `uv.lock`, which
-/// `scripts/speechPackages.test.ts` checks.
+/// `scripts/speechPackages.test.ts` checks. After changing mlx-audio's, check that
+/// a running server still answers 403 to a request with another site's Origin:
+/// `speech_server.py` relies on how mlx-audio builds its app.
 const SERVER_PACKAGES: [&str; 2] = ["mlx-audio[server]==0.6.9", "misaki[en]==0.9.4"];
 const DOWNLOAD_PACKAGE: &str = "huggingface_hub==1.27.0";
+
+/// The script that starts mlx-audio, shipped inside the binary.
+const SPEECH_SERVER_SCRIPT: &str = include_str!("../../../assets/voice/speech_server.py");
 
 pub const DEFAULT_SPEECH_SERVER_PORT: u16 = 8000;
 
@@ -350,9 +357,34 @@ async fn command_output(program: &str, args: &[&str]) -> Option<String> {
     (output.status.success() && !out.is_empty()).then_some(out)
 }
 
-/// True when a listener's command line is mlx-audio's server.
+/// True when a listener's command line is mlx-audio's server, run directly or
+/// through `speech_server.py`. That is in a `voice` folder both in the repo and
+/// where it is written out, under a name with a hash in it.
 fn is_mlx_audio(command: Option<&str>) -> bool {
-    command.is_some_and(|c| c.contains("mlx_audio.server"))
+    command.is_some_and(|c| c.contains("mlx_audio.server") || c.contains("/voice/speech_server."))
+}
+
+/// The `uvx` arguments that run `script` where mlx-audio is installed.
+fn server_args(script: &Path, port: u16) -> Vec<String> {
+    let mut args = vec!["--python".to_string(), "3.12".into()];
+    for (i, spec) in SERVER_PACKAGES.iter().enumerate() {
+        args.push(if i == 0 { "--from" } else { "--with" }.into());
+        args.push((*spec).into());
+    }
+    args.extend([
+        "python".into(),
+        script.to_string_lossy().into_owned(),
+        // Loopback only: the server has no authentication.
+        "--host".into(),
+        "127.0.0.1".into(),
+        "--port".into(),
+        port.to_string(),
+        // Narrows mlx-audio's CORS headers, which name every origin by default.
+        // speech_server.py is what refuses requests.
+        "--allowed-origins".into(),
+        format!("http://127.0.0.1:{port}"),
+    ]);
+    args
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -746,25 +778,6 @@ impl LocalSpeechServer {
             return Ok(());
         }
 
-        let mut args = vec!["--python".to_string(), "3.12".into()];
-        for (i, spec) in SERVER_PACKAGES.iter().enumerate() {
-            args.push(if i == 0 { "--from" } else { "--with" }.into());
-            args.push((*spec).into());
-        }
-        args.extend([
-            "mlx_audio.server".into(),
-            // Loopback only: the server has no authentication.
-            "--host".into(),
-            "127.0.0.1".into(),
-            "--port".into(),
-            port.to_string(),
-            // mlx-audio allows every origin by default, which would let any
-            // web page the user opens drive the server. The probe sends no
-            // Origin at all.
-            "--allowed-origins".into(),
-            format!("http://127.0.0.1:{port}"),
-        ]);
-
         // Marked as ours before the spawn, so a uvx that fails fast can't
         // exit before its events are recognised.
         let id = {
@@ -787,14 +800,21 @@ impl LocalSpeechServer {
             });
             id
         };
-        let request = SpawnRequest {
-            program: "uvx".into(),
-            args,
-            env: speech_child_env(),
-            cwd: settings_dir(&self.settings),
-            keep_stdin: false,
-        };
-        match (self.deps.spawn)(request, self.server_sink(id)) {
+        let cwd = settings_dir(&self.settings);
+        let spawned = write_script(&cwd, "speech_server", SPEECH_SERVER_SCRIPT)
+            // Not the original kind: NotFound would be reported as uv missing.
+            .map_err(|e| io::Error::other(format!("write the speech server script: {e}")))
+            .and_then(|script| {
+                let request = SpawnRequest {
+                    program: "uvx".into(),
+                    args: server_args(&script, port),
+                    env: speech_child_env(),
+                    cwd,
+                    keep_stdin: false,
+                };
+                (self.deps.spawn)(request, self.server_sink(id))
+            });
+        match spawned {
             Ok(Some(pid)) => {
                 let stopped = {
                     let mut inner = self.lock();
@@ -1274,11 +1294,28 @@ mod tests {
             .map(|w| w[1].as_str())
             .collect();
         assert_eq!(packages, SERVER_PACKAGES);
-        assert!(args.contains(&"mlx_audio.server".to_string()));
         let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
+        let script = Path::new(after("python"));
+        assert!(script.starts_with(env.dir.path()));
+        assert_eq!(
+            std::fs::read_to_string(script).unwrap(),
+            SPEECH_SERVER_SCRIPT
+        );
+        assert!(is_mlx_audio(Some(&format!("python {}", script.display()))));
         assert_eq!(after("--host"), "127.0.0.1");
-        // mlx-audio's own default is every origin, which lets any web page drive it.
         assert_eq!(after("--allowed-origins"), "http://127.0.0.1:8000");
+    }
+
+    #[tokio::test]
+    async fn says_why_when_the_script_cant_be_written() {
+        let env = env();
+        std::fs::write(env.dir.path().join("voice"), "not a folder").unwrap();
+        let (server, spawned) = env.manager(|_| {});
+        let status = server.start().await.unwrap();
+        assert_eq!(status.state, SpeechServerState::Failed);
+        let error = status.error.unwrap();
+        assert!(error.contains("write the speech server script"), "{error}");
+        assert!(spawned.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1504,7 +1541,8 @@ mod tests {
             deps.probe = Arc::new(|_| ready(true));
             deps.listener_command = Arc::new(|_| {
                 ready(Some(
-                    "/usr/bin/python3 -m mlx_audio.server --port 8000".into(),
+                    "python server/crates/yarvis-server/assets/voice/speech_server.py --port 8000"
+                        .into(),
                 ))
             });
         });
@@ -1519,7 +1557,11 @@ mod tests {
         let env = env();
         let (server, spawned) = env.manager(|deps| {
             deps.probe = Arc::new(|_| ready(true));
-            deps.listener_command = Arc::new(|_| ready(Some("node vite --port 8000".into())));
+            deps.listener_command = Arc::new(|_| {
+                ready(Some(
+                    "python /src/other/speech_server.py --port 8000".into(),
+                ))
+            });
         });
         assert_eq!(
             server.start().await.unwrap().state,

@@ -20,6 +20,7 @@
     "test:affected": "bun run scripts/affected-tests.ts",
     "server:compile": "bun run scripts/compile-server.ts",
     "voice:test-turns": "uv run --quiet --script server/crates/yarvis-server/assets/voice/turn_server_test.py",
+    "voice:test-server": "uv run --quiet --script server/crates/yarvis-server/assets/voice/speech_server_test.py",
     "review:replay": "bun run scripts/review/replay.ts",
     "headsdown:replay": "cargo run --quiet --manifest-path server/Cargo.toml -p yarvis-server --bin yarvis-server --features testing -- heads-down-replay",
     "review:triage-eval": "cargo run --quiet --manifest-path server/Cargo.toml -p yarvis-server --bin yarvis-server --features testing -- review-triage-eval",

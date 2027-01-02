@@ -427,7 +427,8 @@ Each app folder's `AGENTS.md` repeats this for agents working only there.
   (`features/voice/config.rs`), not in the frontend, because the Telegram bot
   runs in the server and needs the same settings (#226).
   The Voice page (`src/components/voice/`) is for setting voice up, not for
-  talking: it runs the local mlx-audio server, keeps saved voices and their
+  talking: it runs the local mlx-audio server (through `speech_server.py`, which
+  refuses requests from other sites' web pages), keeps saved voices and their
   cloning clips, and has a studio for hearing text in several voices. The
   server owns the speech server process (`voice/server.rs`). Only one can
   listen on a port, so only the instance that started it may stop it; who
